@@ -61,18 +61,57 @@ fn fileopt(types: &[String]) -> Result<String, String> {
     Ok(options)
 }
 
-/// Looks for the bundled tools in the folders above the app.
+/// SHA-256 fingerprints of the programs and libraries in TestDisk 7.2 (64-bit).
+const TOOL_HASHES: &str = include_str!("tool_hashes.txt");
+
+/// These run with administrator rights, so every file Windows could load from their
+/// folder must be exactly the one listed.
+fn verify(folder: &Path, name: &str, hashes: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let known: BTreeMap<String, &str> = hashes
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .map(|(hash, file)| (file.trim().to_ascii_lowercase(), hash))
+        .collect();
+    let refuse = |file: &str| {
+        Err(format!(
+            "{file} in the tools folder is not the expected TestDisk 7.2 file, so nothing was run. \
+             Extract a fresh copy from cgsecurity.org."
+        ))
+    };
+    if !known.contains_key(&name.to_ascii_lowercase()) {
+        return refuse(name);
+    }
+    for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let lower = file.to_ascii_lowercase();
+        let loadable = [".exe", ".dll", ".local", ".manifest"];
+        if !loadable.iter().any(|end| lower.ends_with(end)) {
+            continue;
+        }
+        let Some(expected) = known.get(&lower) else {
+            return refuse(&file);
+        };
+        let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {file}: {e}"))?;
+        let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if actual != *expected {
+            return refuse(&file);
+        }
+    }
+    Ok(())
+}
+
+/// Looks for the bundled tools in the folders above the app, and checks them.
 fn tool(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    exe.ancestors()
-        .map(|dir| {
-            dir.join("tools")
-                .join("testdisk")
-                .join("testdisk-7.2")
-                .join(name)
-        })
-        .find(|path| path.is_file())
-        .ok_or_else(|| format!("{name} was not found in the tools folder."))
+    let folder = exe
+        .ancestors()
+        .map(|dir| dir.join("tools").join("testdisk").join("testdisk-7.2"))
+        .find(|dir| dir.join(name).is_file())
+        .ok_or_else(|| format!("{name} was not found in the tools folder."))?;
+    verify(&folder, name, TOOL_HASHES)?;
+    Ok(folder.join(name))
 }
 
 /// Opens a program in its own window with an administrator prompt. Values travel
@@ -389,6 +428,8 @@ mod tests {
     fn hidden_photorec_recovers_from_an_image() {
         let program = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(r"..\..\tools\testdisk\testdisk-7.2\photorec_win.exe");
+        verify(program.parent().unwrap(), "photorec_win.exe", TOOL_HASHES).unwrap();
+        verify(program.parent().unwrap(), "testdisk_win.exe", TOOL_HASHES).unwrap();
         let dir = std::env::temp_dir().join(format!("dewako scan test {}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = include_bytes!("../icons/128x128.png");
@@ -422,6 +463,25 @@ mod tests {
         assert!(logged);
         assert_eq!(found.files, 1);
         assert_eq!(found.by_type.get("png"), Some(&1));
+    }
+
+    #[test]
+    fn changed_or_added_tool_files_are_refused() {
+        let dir = std::env::temp_dir().join(format!("dewako hash test {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.exe"), "abc").unwrap();
+        // The published SHA-256 of "abc".
+        let list = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a.exe\r\n";
+        let good = verify(&dir, "a.exe", list);
+        std::fs::write(dir.join("planted.dll"), "x").unwrap();
+        let added = verify(&dir, "a.exe", list);
+        std::fs::remove_file(dir.join("planted.dll")).unwrap();
+        std::fs::write(dir.join("a.exe"), "abd").unwrap();
+        let changed = verify(&dir, "a.exe", list);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(good.is_ok());
+        assert!(added.is_err());
+        assert!(changed.is_err());
     }
 
     #[test]
