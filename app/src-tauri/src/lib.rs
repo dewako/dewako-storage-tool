@@ -232,6 +232,34 @@ $drives = foreach ($d in Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId }) {
 ConvertTo-Json -InputObject @($drives) -Depth 5 -Compress
 "#;
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    safe fn GetLogicalDrives() -> u32;
+}
+
+/// Which physical disks and drive letters exist right now, one bit each. It is cheap
+/// enough to ask several times a second, and needs no administrator rights.
+#[tauri::command(async)]
+fn drive_signature() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Asking for no access at all only checks that the disk is there.
+        let disks = (0..32).fold(0, |bits, n| {
+            let found = std::fs::OpenOptions::new()
+                .access_mode(0)
+                .share_mode(7)
+                .open(format!(r"\\.\PhysicalDrive{n}"))
+                .is_ok();
+            bits | (u32::from(found) << n)
+        });
+        (disks, GetLogicalDrives())
+    }
+    #[cfg(not(windows))]
+    (0, 0)
+}
+
 #[tauri::command(async)]
 fn list_drives() -> Result<Value, String> {
     if !cfg!(windows) {
@@ -321,6 +349,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_drives,
+            drive_signature,
             read_smart,
             self_test,
             save_report,

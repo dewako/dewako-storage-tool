@@ -532,7 +532,11 @@ export default function App() {
   }
 
   const refresh = useCallback(async () => {
-    if (reading.current) return; // overlapping reads would raise the same alert twice
+    // Overlapping reads would raise the same alert twice, so run once more afterwards.
+    if (reading.current) {
+      again.current = true;
+      return;
+    }
     reading.current = true;
     setBusy(true);
     try {
@@ -561,8 +565,54 @@ export default function App() {
     } finally {
       reading.current = false;
       setBusy(false);
+      if (again.current) {
+        again.current = false;
+        refresh();
+      }
     }
   }, []);
+
+  const again = useRef(false);
+  const [plugged, setPlugged] = useState("");
+
+  // Notice drives being plugged in or removed within about half a second.
+  useEffect(() => {
+    let last: [number, number] | undefined;
+    let timer = 0;
+    let stopped = false;
+    async function watch() {
+      try {
+        const now = await invoke<[number, number]>("drive_signature");
+        if (last && (now[0] !== last[0] || now[1] !== last[1])) {
+          const added = (now[0] & ~last[0]) || (now[1] & ~last[1]);
+          const removed = (last[0] & ~now[0]) || (last[1] & ~now[1]);
+          setPlugged(added ? "🔌 Drive connected" : removed ? "⏏️ Drive removed" : "Drives changed");
+          // A removed disk's number can be reused, so its old reading must go.
+          const present = now[0];
+          setReadings((all) => Object.fromEntries(
+            Object.entries(all).filter(([id]) => (present >>> Number(id)) & 1),
+          ));
+          refresh();
+          window.dispatchEvent(new Event("drives-changed"));
+        }
+        last = now;
+      } catch (e) {
+        console.error(e);
+      }
+      if (!stopped) timer = window.setTimeout(watch, 500);
+    }
+    watch();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!plugged) return;
+    const timer = setTimeout(() => setPlugged(""), 3000);
+    return () => clearTimeout(timer);
+  }, [plugged]);
 
   const testing = Object.values(readings).some((r) => r.smart?.self_test.running);
 
@@ -578,6 +628,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
         <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Tool</h1>
         {drives.map((d) => {

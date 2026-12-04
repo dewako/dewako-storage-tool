@@ -94,6 +94,9 @@ aside button.credit:hover:enabled { box-shadow: none; }
 .bar.health b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; }
 aside { width: 270px; }
 
+.toast { position: fixed; z-index: 30; right: 16px; bottom: 16px; pointer-events: none; }
+.toast span { display: block; padding: 10px 16px; border-radius: 10px; background: linear-gradient(120deg, #1f4fd1, #7a3fd0); color: #fff; font-weight: 700; box-shadow: 0 8px 24px rgb(0 0 0 / .3); }
+
 /* Playful touches. All of them stop when the system asks for reduced motion. */
 .mood { margin-left: auto; flex: none; width: 130px; border: 0; background: none; text-align: center; }
 .mood span { display: block; font-size: 56px; animation: boing .6s; }

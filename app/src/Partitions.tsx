@@ -290,6 +290,10 @@ export default function Partitions() {
       .catch((e) => setMessage(String(e)));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    window.addEventListener("drives-changed", load);
+    return () => window.removeEventListener("drives-changed", load);
+  }, [load]);
 
   const disk = disks.find((d) => d.number === picked?.disk);
   const part = disk?.partitions.find((p) => p.offset === picked?.offset);
