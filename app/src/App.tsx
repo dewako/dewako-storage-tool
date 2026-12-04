@@ -325,6 +325,24 @@ function Gauge({ percent, color }: { percent?: number; color?: string }) {
   );
 }
 
+/** A face for the drive's health. Clicking it makes the drive say something. */
+function Mood({ percent }: { percent?: number }) {
+  const [says, setSays] = useState(0);
+  const [face, lines]: [string, string[]] =
+    percent == null ? ["🤔", ["I can't tell how I feel.", "My health data is a mystery."]]
+      : percent >= 95 ? ["😎", ["Feeling fantastic!", "Still got it.", "Not a scratch on me."]]
+        : percent >= 80 ? ["😊", ["Doing well, thanks for asking.", "A few miles on me, all good."]]
+          : percent >= 60 ? ["😐", ["I've had better days.", "A backup would be nice."]]
+            : percent >= 30 ? ["😟", ["I'm not feeling great.", "Please back me up soon."]]
+              : ["🤒", ["Back up my data now!", "Time to find my replacement."]];
+  return (
+    <button type="button" className="mood" title="Poke the drive" onClick={() => setSays((n) => n + 1)}>
+      <span key={says} aria-hidden="true">{face}</span>
+      <small aria-live="polite">{says ? lines[(says - 1) % lines.length] : "Poke me"}</small>
+    </button>
+  );
+}
+
 function SaveReport({ drive, reading }: { drive: Drive; reading?: Reading }) {
   const [message, setMessage] = useState("");
   async function write() {
@@ -376,6 +394,7 @@ function Overview({ drive, reading }: { drive: Drive; reading?: Reading }) {
         )}
         <small>Windows reports this drive as {drive.status}.</small>
         </div>
+        <Mood key={drive.id} percent={s?.health.percent} />
       </div>
       <div className="grid">
         <Tile label="❤ Health" value={s ? `${s.health.percent}%` : "—"} fill={s?.health.percent} color={g?.color} />

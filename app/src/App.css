@@ -93,4 +93,29 @@ aside button.credit:hover:enabled { box-shadow: none; }
 .bar.health { position: relative; height: 20px; border-radius: 6px; }
 .bar.health b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000, 0 0 2px #000; }
 aside { width: 270px; }
+
+/* Playful touches. All of them stop when the system asks for reduced motion. */
+.mood { margin-left: auto; flex: none; width: 130px; border: 0; background: none; text-align: center; }
+.mood span { display: block; font-size: 56px; animation: boing .6s; }
+.mood:hover span { animation: wiggle .5s infinite; }
+nav button span { display: inline-block; margin-right: .35em; }
+nav button:hover span { animation: wiggle .5s; }
+main .card { animation: rise .35s backwards; }
+.grid .card:nth-child(2) { animation-delay: .05s; }
+.grid .card:nth-child(3) { animation-delay: .1s; }
+.grid .card:nth-child(4) { animation-delay: .15s; }
+.grid .card:nth-child(n+5) { animation-delay: .2s; }
+.grid .card:hover { transform: translateY(-4px) scale(1.02); transition: transform .15s; }
+.gauge circle.value { animation: draw 1s ease-out; }
+.bar i { animation: grow .9s ease-out; }
+.brand:hover { animation: wiggle .5s; }
+@keyframes boing { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } }
+@keyframes wiggle { 25% { transform: rotate(-10deg); } 75% { transform: rotate(10deg); } }
+@keyframes rise { from { opacity: 0; translate: 0 14px; } }
+@keyframes draw { from { stroke-dasharray: 0 100; } }
+@keyframes grow { from { width: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .mood span, .mood:hover span, nav button:hover span, main .card, .gauge circle.value, .bar i, .brand:hover { animation: none; }
+  .grid .card:hover { transform: none; }
+}
 aside button.credit { font-size: .85em; white-space: nowrap; flex-shrink: 0; padding-inline: 0; margin-inline: -8px;background-image: linear-gradient(90deg, #ff3b6b, #ff7a18, #ffb300, #c6e000, #2ecc71, #00c2d1, #2f7fe0, #6a5cff, #9a5ce0, #ff4fd8, #ff3b6b); }
