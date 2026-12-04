@@ -8,3 +8,4 @@ target/
 dist/
 *.log
 .env*
+*.vhdx
