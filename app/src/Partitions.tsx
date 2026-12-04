@@ -47,6 +47,28 @@ function Popup({ onClose, children }: { onClose: () => void; children: React.Rea
   );
 }
 
+/**
+ * Windows reports no progress for these operations, so the percentage is estimated
+ * from the time elapsed. It stays below 100 until the operation has really finished.
+ */
+function Progress({ done }: { done: boolean }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (done) return;
+    const timer = setInterval(() => setSeconds((s) => s + 0.5), 500);
+    return () => clearInterval(timer);
+  }, [done]);
+  const percent = done ? 100 : Math.floor(95 * (1 - Math.exp(-seconds / 20)));
+  return (
+    <div>
+      <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+        <i style={{ width: `${percent}%`, background: "var(--series, #4a63d8)" }} />
+      </div>
+      <small>{done ? "100%" : `About ${percent}% (estimated)`}</small>
+    </div>
+  );
+}
+
 /** Why a partition cannot take the free space after it, or "" when it can. */
 function noExtend(disk: Disk, part: Part) {
   if (blocked(disk, part)) return blocked(disk, part);
@@ -186,6 +208,7 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         <button disabled={busy || confirm.trim().toLowerCase() !== "yes"} onClick={apply}>Apply</button>
       </div>
       {message && <div>{message}</div>}
+      {(busy || message === "Done.") && <Progress done={!busy} />}
     </div>
   );
 }
@@ -198,7 +221,7 @@ export default function Partitions() {
   const [start, setStart] = useState<{ action: string; n: number }>({ action: "", n: 0 });
   const [size, setSize] = useState("");
   const [popup, setPopup] = useState(false);
-  const [info, setInfo] = useState<{ title: string; text: string } | null>(null);
+  const [info, setInfo] = useState<{ title: string; text: string; busy?: boolean } | null>(null);
 
   useEffect(() => {
     if (!menu) return;
@@ -251,7 +274,7 @@ export default function Partitions() {
       "unrecoverable, so do not do this if you still need to recover something.",
     )) return;
     const title = `${kind === "check" ? "File system check" : "Optimize"} of ${p.letter}:`;
-    setInfo({ title, text: "Working. This can take a long time; keep the app open." });
+    setInfo({ title, text: "Working. Do not unplug the drive.", busy: true });
     try {
       const text = await invoke<string>("partition_tool", { letter: p.letter, tool: kind });
       setInfo({ title, text: text || "Finished." });
@@ -341,6 +364,7 @@ export default function Partitions() {
         <Popup key={info.title} onClose={() => setInfo(null)}>
           <h2>{info.title}</h2>
           <pre>{info.text}</pre>
+          {info.busy && <Progress done={false} />}
         </Popup>
       )}
       {disk && (() => {
