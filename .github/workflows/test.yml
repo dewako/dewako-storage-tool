@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      # Type-checks the front end and creates dist/, which the Rust build needs.
+      - run: npm run build
+      - run: node --test tests/*.test.ts
+        shell: bash
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml

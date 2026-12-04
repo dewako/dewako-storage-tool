@@ -2,6 +2,14 @@
 
 A Windows desktop app for checking drive health, recovering data and managing partitions. Built with Tauri 2, React/TypeScript and Rust. By Shuaib Hunzai.
 
+[![Tests](https://github.com/dewako/dewako-storage-tool/actions/workflows/test.yml/badge.svg)](https://github.com/dewako/dewako-storage-tool/actions/workflows/test.yml)
+
+![Drive health overview](docs/screenshots/overview.png)
+
+| S.M.A.R.T. attributes | Partitions |
+|---|---|
+| ![S.M.A.R.T. table](docs/screenshots/smart.png) | ![Partition layout](docs/screenshots/partitions.png) |
+
 ## Features
 
 - S.M.A.R.T. health, temperature and attributes for HDD, SSD and NVMe drives, with self-tests
