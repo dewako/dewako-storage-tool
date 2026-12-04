@@ -53,3 +53,7 @@ node --test tests/*.test.ts
 ```powershell
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+## License
+
+[MIT](LICENSE) © 2026 Shuaib Hunzai. TestDisk and PhotoRec are separate programs under the GPL.
