@@ -1,0 +1,394 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { AdminButton } from "./Imaging";
+import { resizeRange } from "./resize";
+
+type Part = {
+  number: number; offset: number; size: number; type: string; letter: string;
+  label: string; fs: string; free: number | null; locked: boolean;
+};
+type Disk = {
+  number: number; id: string; model: string; size: number; style: string; system: boolean;
+  readonly: boolean; largest_free: number; partitions: Part[];
+};
+
+const gb = (b: number) => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
+const name = (p: Part) => `${p.letter ? `${p.letter}: ` : ""}${p.label || p.type}`;
+const NAMES: Record<string, string> = {
+  format: "Format (erases the partition)", delete: "Delete (erases the partition)", resize: "Resize",
+  letter: "Change drive letter", label: "Change label", create: "Create partition",
+  initialize: "Initialise disk", unletter: "Remove drive letter",
+};
+
+type Menu = { x: number; y: number; disk: Disk; part?: Part };
+
+/** Why changes are off for this disk or partition, or "" when they are allowed. */
+const blocked = (disk: Disk, part?: Part) =>
+  disk.system ? "The Windows disk is locked." : disk.readonly ? "This disk is read-only."
+    : part?.locked ? "This partition is protected." : "";
+
+const actionsFor = (disk: Disk, part?: Part) =>
+  disk.style === "RAW" ? ["initialize"]
+    : !part ? ["create"]
+      : [...(part.fs === "NTFS" ? ["resize"] : []), "format", "letter",
+        ...(part.letter ? ["unletter"] : []), "label", "delete"];
+
+/** A window over the page. Esc or Close dismisses it. */
+function Popup({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!ref.current?.open) ref.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={ref} className="popup" onClose={onClose}>
+      {children}
+      <button type="button" onClick={onClose}>Close</button>
+    </dialog>
+  );
+}
+
+/** Why a partition cannot take the free space after it, or "" when it can. */
+function noExtend(disk: Disk, part: Part) {
+  if (blocked(disk, part)) return blocked(disk, part);
+  if (part.fs !== "NTFS") return `Windows can resize and extend only NTFS, and this is ${part.fs || "unreadable"}.`;
+  const { current, max } = resizeRange(part, disk.partitions, disk.size);
+  return max - current < 8 ? "There is no free space directly after this partition." : "";
+}
+
+/** The draggable right edge of the selected partition. Dragging 300 px covers the whole range. */
+function Edge({ disk, part, value, onStart, onChange }: {
+  disk: Disk; part: Part; value: string; onStart: () => void; onChange: (v: string) => void;
+}) {
+  const { min, current, max } = resizeRange(part, disk.partitions, disk.size);
+  const now = value ? Number(value) : current;
+  const set = (mb: number) => onChange(String(Math.min(max, Math.max(min, Math.round(mb)))));
+  const from = useRef<{ x: number; mb: number } | null>(null);
+  return (
+    <div className="edge" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize partition"
+      aria-valuemin={min} aria-valuemax={max} aria-valuenow={now}
+      title="Drag left to shrink, right to grow. Arrow keys work too."
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        from.current = { x: e.clientX, mb: now };
+        onStart();
+      }}
+      onPointerMove={(e) => {
+        if (from.current) set(from.current.mb + ((e.clientX - from.current.x) * (max - min)) / 300);
+      }}
+      onPointerUp={() => { from.current = null; }}
+      onPointerCancel={() => { from.current = null; }}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        onStart();
+        set(now + (e.key === "ArrowLeft" ? -1 : 1) * Math.max(1, Math.round((max - min) / 100)));
+      }}>
+      ⋮
+      {value && <span>{gb(now * 1048576)}</span>}
+    </div>
+  );
+}
+
+/** Step or type the new size. Only the end of a partition can move. */
+function Resize({ disk, part, value, onChange }: {
+  disk: Disk; part: Part; value: string; onChange: (v: string) => void;
+}) {
+  const { min, current, max } = resizeRange(part, disk.partitions, disk.size);
+  const now = value ? Number(value) : current;
+  const set = (mb: number) => onChange(String(Math.min(max, Math.max(min, Math.round(mb)))));
+  const step = Math.min(1024, Math.max(1, Math.round((max - min) / 100)));
+  return (
+    <div>
+      <div className="row">
+        <button type="button" aria-label="Make smaller" disabled={now <= min} onClick={() => set(now - step)}>◀ Smaller</button>
+        <button type="button" aria-label="Make bigger" disabled={now >= max} onClick={() => set(now + step)}>Bigger ▶</button>
+      </div>
+      <div className="row">
+        <label>
+          New size in MB
+          <input type="text" inputMode="numeric" value={value} placeholder={String(current)}
+            onChange={(e) => onChange(e.currentTarget.value)} />
+        </label>
+        <small>
+          Now {gb(current * 1048576)} → {gb(now * 1048576)}. Smallest {gb(min * 1048576)} (space in use),
+          largest {gb(max * 1048576)} (free space right after it). Windows may not allow all of this range.
+        </small>
+      </div>
+    </div>
+  );
+}
+
+function Operation({ disk, part, start, size, setSize, onDone }: {
+  disk: Disk; part?: Part; start?: string; size: string; setSize: (v: string) => void; onDone: () => void;
+}) {
+  const actions = actionsFor(disk, part);
+  const [action, setAction] = useState(start && actions.includes(start) ? start : actions[0]);
+  const [fs, setFs] = useState("NTFS");
+  const [label, setLabel] = useState("");
+  const [letter, setLetter] = useState("");
+  const [style, setStyle] = useState("GPT");
+  const [confirm, setConfirm] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function apply() {
+    setBusy(true);
+    setMessage("Working. Do not unplug the drive.");
+    try {
+      await invoke("apply_partition", {
+        request: {
+          action, disk: disk.number, id: disk.id, partition: part?.number, offset: part?.offset,
+          size_mb: size ? Math.floor(Number(size)) : null, fs, label, letter, style, confirm,
+        },
+      });
+      setMessage("Done.");
+      setConfirm("");
+      onDone();
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const input = (title: string, value: string, set: (v: string) => void, hint = "") => (
+    <label>{title}<input type="text" value={value} placeholder={hint} onChange={(e) => set(e.currentTarget.value)} /></label>
+  );
+  const select = (title: string, value: string, set: (v: string) => void, options: string[]) => (
+    <label>
+      {title}
+      <select value={value} onChange={(e) => set(e.currentTarget.value)}>
+        {options.map((o) => <option key={o} value={o}>{NAMES[o] ?? o}</option>)}
+      </select>
+    </label>
+  );
+  const target = part ? `${name(part)} (${gb(part.size)})` : `disk ${disk.number}`;
+
+  return (
+    <div className="card">
+      <h2>Change {target} on {disk.model}</h2>
+      <div className="row">
+        {select("Operation", action, setAction, actions)}
+        {(action === "format" || action === "create") && select("File system", fs, setFs, ["NTFS", "exFAT", "FAT32"])}
+        {["format", "create", "label"].includes(action) && input("Label", label, setLabel)}
+        {action === "letter" && input("New letter", letter, setLetter, "F")}
+        {action === "create" && input("Size in MB", size, setSize, "all free space")}
+        {action === "initialize" && select("Partition style", style, setStyle, ["GPT", "MBR"])}
+      </div>
+      {action === "resize" && part && <Resize disk={disk} part={part} value={size} onChange={setSize} />}
+      <div>
+        <b>Preview:</b> {NAMES[action]} on {target}, {disk.model}, {gb(disk.size)}.
+        {["format", "delete"].includes(action) && " All files on it will be lost."}
+        {action === "resize" && " Back up first. Power loss during a resize can destroy data."}
+      </div>
+      <div className="row">
+        {input(`Type YES to change ${target} on ${disk.model}`, confirm, setConfirm)}
+        <button disabled={busy || confirm.trim().toLowerCase() !== "yes"} onClick={apply}>Apply</button>
+      </div>
+      {message && <div>{message}</div>}
+    </div>
+  );
+}
+
+export default function Partitions() {
+  const [disks, setDisks] = useState<Disk[]>([]);
+  const [picked, setPicked] = useState<{ disk: number; offset: number | null } | null>(null);
+  const [message, setMessage] = useState("Reading disks…");
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [start, setStart] = useState<{ action: string; n: number }>({ action: "", n: 0 });
+  const [size, setSize] = useState("");
+  const [popup, setPopup] = useState(false);
+  const [info, setInfo] = useState<{ title: string; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", key);
+    };
+  }, [menu]);
+
+  const select = (diskNumber: number, offset: number | null) => {
+    setPopup(false);
+    if (picked?.disk !== diskNumber || picked.offset !== offset) setSize("");
+    setPicked({ disk: diskNumber, offset });
+  };
+
+  function openMenu(e: React.MouseEvent, d: Disk, p?: Part) {
+    e.preventDefault();
+    // A menu opened from the keyboard has no pointer position.
+    const box = e.currentTarget.getBoundingClientRect();
+    const x = Math.min(e.clientX || box.left, window.innerWidth - 260);
+    const y = Math.min(e.clientY || box.bottom, window.innerHeight - 560);
+    select(d.number, p?.offset ?? null);
+    setMenu({ x, y: Math.max(8, y), disk: d, part: p });
+  }
+
+  const properties = (d: Disk, p: Part) => setInfo({
+    title: `Properties of ${name(p)}`,
+    text: [
+      `Disk ${d.number}: ${d.model} (${d.style})`, `Partition number: ${p.number}`, `Type: ${p.type}`,
+      `File system: ${p.fs || "none Windows can read"}`, `Starts at: ${gb(p.offset)}`, `Size: ${gb(p.size)}`,
+      `Free: ${p.fs && p.free != null ? gb(p.free) : "unknown"}`,
+    ].join("\n"),
+  });
+
+  /** Prepares a resize to the largest size. Nothing changes until YES and Apply. */
+  function extend(d: Disk, p: Part) {
+    select(d.number, p.offset);
+    setSize(String(resizeRange(p, d.partitions, d.size).max));
+    setPopup(true);
+    setStart((s) => ({ action: "resize", n: s.n + 1 }));
+  }
+
+  async function tool(p: Part, kind: "check" | "optimize") {
+    if (kind === "optimize" && !window.confirm(
+      `Optimize ${p.letter}:? This trims an SSD or defragments a hard disk. It can make deleted files on it ` +
+      "unrecoverable, so do not do this if you still need to recover something.",
+    )) return;
+    const title = `${kind === "check" ? "File system check" : "Optimize"} of ${p.letter}:`;
+    setInfo({ title, text: "Working. This can take a long time; keep the app open." });
+    try {
+      const text = await invoke<string>("partition_tool", { letter: p.letter, tool: kind });
+      setInfo({ title, text: text || "Finished." });
+      load();
+    } catch (e) {
+      setInfo({ title, text: String(e) });
+    }
+  }
+
+  const load = useCallback(() => {
+    invoke<Disk[]>("disk_layout")
+      .then((d) => { setDisks(d); setMessage(""); })
+      .catch((e) => setMessage(String(e)));
+  }, []);
+  useEffect(load, [load]);
+
+  const disk = disks.find((d) => d.number === picked?.disk);
+  const part = disk?.partitions.find((p) => p.offset === picked?.offset);
+
+  return (
+    <>
+      <div className="row">
+        <button onClick={load}>Reload layout</button>
+        <AdminButton />
+        <small>Right-click a partition for more. Changes need administrator rights. Back up first.</small>
+      </div>
+      {message && <div className="card">{message}</div>}
+      {disks.map((d) => (
+        <div className="card" key={d.number} data-drive={d.number % 5}>
+          <h2>
+            Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
+            {d.system && " · 🔒 Windows disk, locked"}
+            {d.readonly && " · read-only"}
+          </h2>
+          <div className="parts">
+            {d.partitions.map((p) => {
+              const selected = picked?.disk === d.number && picked.offset === p.offset;
+              const resizable = selected && p.fs === "NTFS" && !blocked(d, p);
+              const range = resizeRange(p, d.partitions, d.size);
+              const bytes = resizable && size ? Number(size) * 1048576 : p.size;
+              // The edge follows the mouse: 300 px stands for the whole allowed range.
+              const shift = resizable && size && range.max > range.min
+                ? ((Number(size) - range.current) * 300) / (range.max - range.min) : 0;
+              const used = p.fs && p.free != null && p.size > 0 ? p.size - p.free : null;
+              const share = (n: number, of: number) => `${((n / of) * 100).toFixed(1)}%`;
+              return (
+                <Fragment key={p.offset}>
+                  <button style={{ flexGrow: Math.max(p.size / d.size, 0.08), flexBasis: Math.max(0, shift) }}
+                    className={selected ? "on" : ""}
+                    onClick={() => select(d.number, p.offset)}
+                    onContextMenu={(e) => openMenu(e, d, p)}>
+                    <b>{name(p)}</b>
+                    <small>{gb(bytes)} {p.fs}</small>
+                    <small>{share(bytes, d.size)} of disk</small>
+                    {used != null && <small>Used {gb(used)} ({share(used, bytes)})</small>}
+                    {bytes !== p.size && <small><b>New size: {share(bytes, p.size)} of {gb(p.size)}</b></small>}
+                    {used != null && (
+                      <div className="bar"><i style={{ width: share(Math.min(used, bytes), bytes), background: "var(--series)" }} /></div>
+                    )}
+                  </button>
+                  {resizable && (
+                    <Edge disk={d} part={p} value={size} onChange={setSize}
+                      onStart={() => setStart((s) => (s.action === "resize" ? s : { action: "resize", n: s.n + 1 }))} />
+                  )}
+                  {shift < 0 && (
+                    <div className="freed" style={{ width: -shift }}>
+                      <small>Free<br />{gb(p.size - bytes)}<br />{share(p.size - bytes, d.size)}</small>
+                    </div>
+                  )}
+                </Fragment>
+              );
+            })}
+            {(d.largest_free > 8 * 1048576 || d.style === "RAW") && (
+              <button style={{ flexGrow: Math.max(d.largest_free / d.size, 0.08) }}
+                className={picked?.disk === d.number && picked.offset === null ? "on" : ""}
+                onClick={() => select(d.number, null)}
+                onContextMenu={(e) => openMenu(e, d)}>
+                <b>{d.style === "RAW" ? "Not initialised" : "Free space"}</b>
+                <small>{gb(d.style === "RAW" ? d.size : d.largest_free)}</small>
+                <small>{(((d.style === "RAW" ? d.size : d.largest_free) / d.size) * 100).toFixed(1)}% of disk</small>
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
+      {info && (
+        <Popup key={info.title} onClose={() => setInfo(null)}>
+          <h2>{info.title}</h2>
+          <pre>{info.text}</pre>
+        </Popup>
+      )}
+      {disk && (() => {
+        const form = blocked(disk, part)
+          ? <div className="card">{blocked(disk, part)} It cannot be changed here.</div>
+          : <Operation key={`${disk.id}:${picked?.offset}:${start.n}`} disk={disk} part={part} start={start.action} size={size} setSize={setSize}
+          onDone={() => { setSize(""); load(); }} />;
+        return popup ? <Popup onClose={() => setPopup(false)}>{form}</Popup> : form;
+      })()}
+      {menu && (
+        <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.part && <button role="menuitem" onClick={() => properties(menu.disk, menu.part!)}>Properties</button>}
+          {menu.part?.letter && (
+            <>
+              <button role="menuitem" onClick={() => tool(menu.part!, "check")}>Check file system</button>
+              <button role="menuitem" onClick={() => tool(menu.part!, "optimize")}>Optimize (TRIM / defragment)…</button>
+            </>
+          )}
+          {menu.part && (
+            <>
+              <button role="menuitem" disabled={!!noExtend(menu.disk, menu.part)}
+                onClick={() => extend(menu.disk, menu.part!)}>
+                Extend into free space…
+              </button>
+              {noExtend(menu.disk, menu.part) && <small>{noExtend(menu.disk, menu.part)}</small>}
+            </>
+          )}
+          {!menu.part && menu.disk.style !== "RAW" && (
+            <>
+              {menu.disk.partitions.filter((p) => !noExtend(menu.disk, p)).map((p) => (
+                <button key={p.offset} role="menuitem" onClick={() => extend(menu.disk, p)}>
+                  Merge free space into {name(p)}…
+                </button>
+              ))}
+              {!menu.disk.partitions.some((p) => !noExtend(menu.disk, p)) && (
+                <small>No NTFS partition sits directly before free space, so it cannot be merged.</small>
+              )}
+            </>
+          )}
+          {actionsFor(menu.disk, menu.part).map((a) => (
+            <button key={a} role="menuitem" disabled={!!blocked(menu.disk, menu.part)}
+              onClick={() => { setSize(""); setPopup(true); setStart((s) => ({ action: a, n: s.n + 1 })); }}>
+              {NAMES[a]}…
+            </button>
+          ))}
+          {blocked(menu.disk, menu.part) && <small>{blocked(menu.disk, menu.part)}</small>}
+        </div>
+      )}
+    </>
+  );
+}

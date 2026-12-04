@@ -1,0 +1,414 @@
+//! Drive access and health scoring. Nothing here writes user data; the only
+//! commands sent to a drive besides reads are start/abort of its own self-test.
+mod imaging;
+mod partition;
+mod recovery;
+mod undelete;
+
+use serde::Serialize;
+use serde_json::Value;
+use std::process::Command;
+
+#[derive(Serialize)]
+struct Health {
+    percent: u8,
+    reasons: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Smart {
+    health: Health,
+    temperature: Option<i64>,
+    power_on_hours: Option<u64>,
+    bytes_written: Option<u64>,
+    attributes: Vec<Value>,
+    passed: bool,
+    self_test: SelfTest,
+}
+
+#[derive(Serialize)]
+struct SelfTest {
+    running: bool,
+    remaining: Option<u64>,
+    status: Option<String>,
+    short_minutes: Option<u64>,
+    extended_minutes: Option<u64>,
+    log: Vec<TestEntry>,
+}
+
+#[derive(Serialize)]
+struct TestEntry {
+    kind: String,
+    result: String,
+    hours: Option<u64>,
+}
+
+fn self_test_info(j: &Value) -> SelfTest {
+    let ata = &j["ata_smart_data"]["self_test"];
+    let nvme = &j["nvme_self_test_log"];
+    // ATA: high nibble 0xF means in progress. NVMe: non-zero current operation.
+    let ata_running = ata["status"]["value"]
+        .as_u64()
+        .is_some_and(|v| v >> 4 == 0xF);
+    let nvme_running = nvme["current_self_test_operation"]["value"]
+        .as_u64()
+        .is_some_and(|v| v != 0);
+    let remaining = if ata_running {
+        ata["status"]["remaining_percent"].as_u64()
+    } else if nvme_running {
+        nvme["current_self_test_completion_percent"]
+            .as_u64()
+            .map(|done| 100u64.saturating_sub(done))
+    } else {
+        None
+    };
+
+    let ata_log = &j["ata_smart_self_test_log"];
+    let table = ata_log["extended"]["table"]
+        .as_array()
+        .or_else(|| ata_log["standard"]["table"].as_array())
+        .or_else(|| nvme["table"].as_array());
+    let text = |v: &Value| v["string"].as_str().unwrap_or("Unknown").to_string();
+    let log = table
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let is_nvme = !e["self_test_code"].is_null();
+            TestEntry {
+                kind: text(if is_nvme {
+                    &e["self_test_code"]
+                } else {
+                    &e["type"]
+                }),
+                result: text(if is_nvme {
+                    &e["self_test_result"]
+                } else {
+                    &e["status"]
+                }),
+                hours: e[if is_nvme {
+                    "power_on_hours"
+                } else {
+                    "lifetime_hours"
+                }]
+                .as_u64(),
+            }
+        })
+        .collect();
+
+    SelfTest {
+        running: ata_running || nvme_running,
+        remaining,
+        status: ata["status"]["string"].as_str().map(String::from),
+        short_minutes: ata["polling_minutes"]["short"].as_u64(),
+        extended_minutes: ata["polling_minutes"]["extended"].as_u64(),
+        log,
+    }
+}
+
+/// Our own transparent rules, not any vendor's formula.
+fn score(j: &Value) -> Health {
+    let mut percent: i64 = 100;
+    let mut reasons = Vec::new();
+    let nvme = &j["nvme_smart_health_information_log"];
+
+    if let Some(used) = j["endurance_used"]["current_percent"]
+        .as_i64()
+        .or_else(|| nvme["percentage_used"].as_i64())
+    {
+        percent -= used.clamp(0, 100);
+        if used > 0 {
+            reasons.push(format!("{used}% of rated write endurance used"));
+        }
+    }
+
+    for a in j["ata_smart_attributes"]["table"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let raw = a["raw"]["value"].as_i64().unwrap_or(0);
+        let (label, base) = match a["id"].as_u64() {
+            Some(5) => ("reallocated sectors", 5),
+            Some(197) => ("pending sectors", 10),
+            Some(198) => ("uncorrectable sectors", 10),
+            _ => continue,
+        };
+        if raw > 0 {
+            percent -= (base + raw.min(100) / 2).min(50);
+            reasons.push(format!("{raw} {label}"));
+        }
+    }
+
+    if let Some(errors) = nvme["media_errors"].as_i64().filter(|e| *e > 0) {
+        percent -= 20;
+        reasons.push(format!("{errors} media errors"));
+    }
+    if let (Some(spare), Some(limit)) = (
+        nvme["available_spare"].as_i64(),
+        nvme["available_spare_threshold"].as_i64(),
+    ) {
+        if spare < limit {
+            percent = percent.min(20);
+            reasons.push(format!(
+                "spare capacity {spare}% is below the {limit}% limit"
+            ));
+        }
+    }
+    if nvme["critical_warning"].as_i64().unwrap_or(0) != 0 {
+        percent = percent.min(30);
+        reasons.push("the drive reports a critical warning".into());
+    }
+    if j["smart_status"]["passed"].as_bool() == Some(false) {
+        percent = percent.min(10);
+        reasons.push("the drive reports that it is failing".into());
+    }
+
+    Health {
+        percent: percent.clamp(0, 100) as u8,
+        reasons,
+    }
+}
+
+fn parse_smart(j: &Value) -> Result<Smart, String> {
+    // Without a verdict from the drive there is nothing to score.
+    if j["smart_status"]["passed"].as_bool().is_none() {
+        let message = j["smartctl"]["messages"][0]["string"]
+            .as_str()
+            .unwrap_or("The drive returned no SMART data.");
+        return Err(message.to_string());
+    }
+    let attributes = j["ata_smart_attributes"]["table"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let block = j["logical_block_size"].as_u64().unwrap_or(512);
+    let bytes_written = j["nvme_smart_health_information_log"]["data_units_written"]
+        .as_u64()
+        .map(|units| units.saturating_mul(512_000))
+        .or_else(|| {
+            attributes
+                .iter()
+                .find(|a| a["id"] == 241 && a["name"].as_str().is_some_and(|n| n.contains("LBAs")))
+                .and_then(|a| a["raw"]["value"].as_u64())
+                .map(|lbas| lbas.saturating_mul(block))
+        });
+    Ok(Smart {
+        health: score(j),
+        temperature: j["temperature"]["current"].as_i64(),
+        power_on_hours: j["power_on_time"]["hours"].as_u64(),
+        bytes_written,
+        attributes,
+        passed: j["smart_status"]["passed"].as_bool().unwrap_or(false),
+        self_test: self_test_info(j),
+    })
+}
+
+/// Runs a program without flashing a console window.
+fn run_hidden(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+        .output()
+        .map_err(|e| format!("Could not run {program}: {e}"))
+}
+
+const DRIVE_QUERY: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$drives = foreach ($d in Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId }) {
+  $volumes = @(Get-Partition -DiskNumber $d.DeviceId -ErrorAction SilentlyContinue |
+    Where-Object DriveLetter | ForEach-Object {
+      $v = Get-Volume -DriveLetter $_.DriveLetter -ErrorAction SilentlyContinue
+      if ($v) { @{ letter = "$($_.DriveLetter):"; label = "$($v.FileSystemLabel)"; fs = "$($v.FileSystem)"; size = $v.Size; free = $v.SizeRemaining } }
+    })
+  @{ id = [int]$d.DeviceId; name = "$($d.FriendlyName)"; media = "$($d.MediaType)"; bus = "$($d.BusType)"
+     size = $d.Size; status = "$($d.HealthStatus)"; serial = "$($d.SerialNumber)".Trim(); firmware = "$($d.FirmwareVersion)"; volumes = $volumes }
+}
+ConvertTo-Json -InputObject @($drives) -Depth 5 -Compress
+"#;
+
+#[tauri::command(async)]
+fn list_drives() -> Result<Value, String> {
+    if !cfg!(windows) {
+        return Err("Only Windows is supported so far.".into());
+    }
+    // Full path, so a planted powershell.exe cannot be picked up when elevated.
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let out = run_hidden(
+        &shell,
+        &["-NoProfile", "-NonInteractive", "-Command", DRIVE_QUERY],
+    )?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("Unreadable drive list: {e}"))
+}
+
+fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
+    // Only the standard install folder is trusted, never PATH.
+    let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let smartctl = format!(r"{programs}\smartmontools\bin\smartctl.exe");
+    if !std::path::Path::new(&smartctl).exists() {
+        return Err("smartmontools is not installed.".into());
+    }
+    run_hidden(&smartctl, args)
+}
+
+#[tauri::command(async)]
+fn read_smart(id: u32) -> Result<Smart, String> {
+    let out = smartctl(&["-j", "-x", &format!("/dev/pd{id}")])?;
+    let json: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Unreadable smartctl output: {e}"))?;
+    parse_smart(&json)
+}
+
+fn self_test_args(action: &str) -> Result<&'static [&'static str], String> {
+    match action {
+        "short" => Ok(&["-t", "short"]),
+        "long" => Ok(&["-t", "long"]),
+        "abort" => Ok(&["-X"]),
+        _ => Err(format!("Unknown self-test action: {action}")),
+    }
+}
+
+#[tauri::command(async)]
+fn self_test(id: u32, action: String) -> Result<(), String> {
+    let device = format!("/dev/pd{id}");
+    let mut args = vec!["-j"];
+    args.extend_from_slice(self_test_args(&action)?);
+    args.push(&device);
+    let out = smartctl(&args)?;
+    // smartctl exit bits 0-2: bad command line, open failed, drive command failed.
+    if out.status.code().is_none_or(|code| code & 0b111 != 0) {
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        return Err(json["smartctl"]["messages"][0]["string"]
+            .as_str()
+            .unwrap_or("The drive refused the command. Try running as administrator.")
+            .to_string());
+    }
+    Ok(())
+}
+
+/// Writes a drive report to the file the user picked. Only .html is accepted.
+#[tauri::command]
+fn save_report(path: String, html: String) -> Result<(), String> {
+    let is_html = std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"));
+    if !is_html {
+        return Err("Save the report as an .html file.".into());
+    }
+    std::fs::write(&path, html).map_err(|e| format!("Could not save the report: {e}"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .on_window_event(|_, event| {
+            // A hidden scan must not outlive the app.
+            if let tauri::WindowEvent::Destroyed = event {
+                recovery::stop_scan();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_drives,
+            read_smart,
+            self_test,
+            save_report,
+            recovery::start_recovery,
+            recovery::scan_status,
+            recovery::stop_scan,
+            recovery::open_scan_folder,
+            imaging::start_image,
+            imaging::image_status,
+            imaging::cancel_image,
+            imaging::read_sector,
+            partition::disk_layout,
+            partition::apply_partition,
+            partition::partition_tool,
+            imaging::start_surface,
+            imaging::surface_status,
+            imaging::cancel_surface,
+            imaging::restart_as_admin,
+            imaging::is_admin,
+            undelete::undelete_scan,
+            undelete::undelete_recover
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn running_self_test_is_detected() {
+        let t = self_test_info(&json!({"ata_smart_data": {"self_test": {
+            "status": {"value": 249, "remaining_percent": 90}
+        }}}));
+        assert!(t.running);
+        assert_eq!(t.remaining, Some(90));
+        let done =
+            self_test_info(&json!({"ata_smart_data": {"self_test": {"status": {"value": 0}}}}));
+        assert!(!done.running);
+    }
+
+    #[test]
+    fn only_known_self_test_actions_are_accepted() {
+        assert!(self_test_args("short").is_ok());
+        assert!(self_test_args("-s off").is_err());
+    }
+
+    #[test]
+    fn clean_drive_scores_100() {
+        let h = score(&json!({"smart_status": {"passed": true}}));
+        assert_eq!(h.percent, 100);
+        assert!(h.reasons.is_empty());
+    }
+
+    #[test]
+    fn bad_sectors_lower_the_score() {
+        let h = score(&json!({"ata_smart_attributes": {"table": [
+            {"id": 5, "raw": {"value": 10}},
+            {"id": 197, "raw": {"value": 8}}
+        ]}}));
+        assert_eq!(h.percent, 76); // 100 - (5+5) - (10+4)
+        assert_eq!(h.reasons.len(), 2);
+    }
+
+    #[test]
+    fn failing_verdict_caps_the_score() {
+        assert_eq!(
+            score(&json!({"smart_status": {"passed": false}})).percent,
+            10
+        );
+    }
+
+    #[test]
+    fn nvme_wear_and_written_bytes() {
+        let s = parse_smart(&json!({
+            "smart_status": {"passed": true},
+            "nvme_smart_health_information_log": {"percentage_used": 7, "data_units_written": 2}
+        }))
+        .unwrap();
+        assert_eq!(s.health.percent, 93);
+        assert_eq!(s.bytes_written, Some(1_024_000));
+    }
+
+    #[test]
+    fn missing_verdict_is_an_error_not_a_healthy_drive() {
+        let j = json!({"smartctl": {"messages": [{"string": "Permission denied"}]}});
+        assert_eq!(parse_smart(&j).err().as_deref(), Some("Permission denied"));
+    }
+}

@@ -1,0 +1,10 @@
+# Third-party programs and installers are downloaded, not stored in the repository.
+downloads/
+tools/
+
+# Build output and dependencies (app/ has its own ignore files too).
+node_modules/
+target/
+dist/
+*.log
+.env*
