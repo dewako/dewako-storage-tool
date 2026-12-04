@@ -1,0 +1,55 @@
+# Dewako Storage Tool
+
+A Windows desktop app for checking drive health, recovering data and managing partitions. Built with Tauri 2, React/TypeScript and Rust. By Shuaib Hunzai.
+
+## Features
+
+- S.M.A.R.T. health, temperature and attributes for HDD, SSD and NVMe drives, with self-tests
+- Surface scan and surface map, hex view, drive imaging
+- Undelete by folder on NTFS, FAT32 and exFAT
+- Deep recovery with PhotoRec and TestDisk
+- Partition management: create, format, delete, resize, drive letters and labels
+- Printable drive report, light and dark themes
+
+## Warning
+
+Partition operations can destroy data. They have not been tested on real drives, so try them on a spare disk first and keep a backup. Always save recovered files to a different drive from the one you are recovering.
+
+## Requirements
+
+- Windows (tested on Windows 11). Several features need administrator rights.
+- [smartmontools](https://www.smartmontools.org/) 7.5, installed in its default location, for S.M.A.R.T. data
+- [TestDisk & PhotoRec](https://www.cgsecurity.org/wiki/TestDisk_Download) 7.2 for deep recovery, extracted so that this file exists:
+  `tools\testdisk\testdisk-7.2\photorec_win.exe`
+
+TestDisk and PhotoRec are GPL software by CGSecurity and are not included in this repository.
+
+## Build
+
+You need Node.js, Rust and the [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+
+```powershell
+cd app
+npm install
+npm run tauri dev
+```
+
+For a release build:
+
+```powershell
+npm run tauri build -- --no-bundle
+```
+
+The program is written to `app\src-tauri\target\release\app.exe`.
+
+## Tests
+
+From the `app` folder:
+
+```powershell
+node --test tests/*.test.ts
+```
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml
+```
