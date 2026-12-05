@@ -327,6 +327,13 @@ export default function Partitions() {
       .catch((e) => setMessage(String(e)));
   }, []);
   useEffect(load, [load]);
+  // A slow drive is shown from its last answer: keep asking until it answers again.
+  const waiting = disks.some((d) => d.slow || d.responding === false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [waiting, load]);
   useEffect(() => {
     window.addEventListener("drives-changed", load);
     return () => window.removeEventListener("drives-changed", load);
@@ -350,6 +357,15 @@ export default function Partitions() {
             {d.system && " · 🔒 Windows disk, locked"}
             {d.readonly && " · read-only"}
           </h2>
+          {d.responding === false && (
+            <small>This drive is not answering, so its partitions cannot be shown. Asking again every few seconds…</small>
+          )}
+          {d.slow && (
+            <small>
+              ⏳ This drive is answering slowly, so this is its last known layout, including changes made here.
+              It is read again every few seconds.
+            </small>
+          )}
           <div className="parts">
             {d.partitions.map((p) => {
               const selected = picked?.disk === d.number && picked.offset === p.offset;

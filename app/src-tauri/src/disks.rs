@@ -458,6 +458,13 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
         }
         _ => return facts,
     }
+    facts.parts = parts(l);
+    facts
+}
+
+/// The partitions in a raw drive layout, in disk order.
+fn parts(l: &[u8]) -> Vec<Part> {
+    let mut found = Vec::new();
     for i in 0..le32(l, 4) as usize {
         let Some(e) = l.get(48 + 144 * i..48 + 144 * (i + 1)) else { break };
         let (number, size) = (le32(e, 24), le64(e, 16));
@@ -470,10 +477,10 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
         } else {
             (mbr_kind(e[32]), e[33] != 0)
         };
-        facts.parts.push(Part { number, offset: le64(e, 8), size, kind, active });
+        found.push(Part { number, offset: le64(e, 8), size, kind, active });
     }
-    facts.parts.sort_by_key(|p| p.offset);
-    facts
+    found.sort_by_key(|p| p.offset);
+    found
 }
 
 /// The largest free gap, starting on a 1 MiB boundary, rounded down to whole MiB.
@@ -635,6 +642,25 @@ fn remember(disk: u32, facts: Option<Facts>) -> Option<Facts> {
         None => answers.remove(&disk),
     };
     facts
+}
+
+/// Records a disk's partition table as this app has just written it, so a disk that
+/// answers slowly is not shown with partitions it no longer has.
+pub(crate) fn note_layout(disk: u32, layout: &[u8]) {
+    let mut answers = ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((when, facts)) = answers.as_mut().and_then(|a| a.get_mut(&disk)) {
+        facts.parts = parts(layout);
+        *when = std::time::Instant::now();
+    }
+}
+
+/// Drops a disk's saved answer after a change this app could not read back, so the
+/// disk shows as not responding until it answers, rather than as it was.
+pub(crate) fn forget(disk: u32) {
+    let mut answers = ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(a) = answers.as_mut() {
+        a.remove(&disk);
+    }
 }
 
 fn recalled(disk: u32) -> Option<Facts> {
@@ -937,6 +963,27 @@ mod tests {
             ]
         );
         assert_eq!(largest_free(&f.parts, f.usable), 58 * MIB);
+    }
+
+    #[test]
+    fn a_written_layout_replaces_the_saved_partitions_of_a_slow_disk() {
+        let d = 9001;
+        let gpt_layout = |entries: &[Vec<u8>]| {
+            let mut l = vec![0u8; 48];
+            l[0] = 1;
+            l[4..8].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+            entries.iter().for_each(|e| l.extend(e));
+            l
+        };
+        let old = gpt_layout(&[entry(true, 1, 1 << 20, 100 << 20, &[0xA2; 16]), entry(true, 2, 101 << 20, 50 << 20, &[0xA2; 16])]);
+        remember(d, Some(Facts { parts: parts(&old), ..Facts::default() }));
+        let new = gpt_layout(&[entry(true, 2, 101 << 20, 50 << 20, &[0xA2; 16])]);
+        note_layout(d, &new);
+        let shown = recalled(d).unwrap();
+        assert!(shown.slow);
+        assert_eq!(shown.parts.iter().map(|p| p.offset).collect::<Vec<_>>(), vec![101 << 20]);
+        forget(d);
+        assert!(recalled(d).is_none());
     }
 
     #[test]

@@ -190,7 +190,7 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     let changed = with_new(&layout, offset, length, fs, sector, crate::clone::random_guid())
         .ok_or("The partition table has no room for another partition.")?;
     step(Some("Writing the partition table"));
-    write_layout(&disk, &changed)?;
+    write_layout(&disk, disk_number, &changed)?;
     let target = added_at(&disk, &Target { disk: disk_number, number: 0, offset, windows_id: windows_id.to_string() })?;
     let (volume, letters) = wait_for_volume(&target)?;
     step(Some("Giving it a drive letter"));
@@ -211,8 +211,11 @@ fn wait_for_volume(target: &Target) -> Result<(String, Vec<String>), String> {
         if let Some(found) = volume_on(target) {
             return Ok(found);
         }
-        if started.elapsed() > std::time::Duration::from_secs(20) {
-            return Err("Windows did not mount the partition, so it could not be formatted.".into());
+        // Windows adds volumes one at a time, after it has finished removing any old one,
+        // and a stalled drive elsewhere can hold that up for a minute or more.
+        if started.elapsed() > std::time::Duration::from_secs(180) {
+            return Err("Windows did not add the partition's volume within 3 minutes, so it is not formatted yet.                         Format it again once the drive answers."
+                .into());
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -236,10 +239,14 @@ fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-fn write_layout(disk: &File, layout: &[u8]) -> Result<(), String> {
+/// Writes disk `number`'s partition table and records the result for the screen.
+fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
     sys::ioctl(disk, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, layout, 0)
         .map_err(|e| format!("Could not write the partition table: {e}"))?;
     let _ = disks::reread(disk);
+    if let Ok(now) = read_layout(disk) {
+        disks::note_layout(number, &now);
+    }
     Ok(())
 }
 
@@ -275,7 +282,7 @@ pub fn delete(target: &Target) -> Result<(), String> {
         }
     }
     step(Some("Writing the partition table"));
-    write_layout(&disk, &changed)?;
+    write_layout(&disk, target.disk, &changed)?;
     if find(&read_layout(&disk)?, target).is_ok() {
         return Err("Windows kept the partition. Refresh and try again.".into());
     }
@@ -306,12 +313,12 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
         let _ = sys::remove_mount(&format!(r"{letter}\"));
     }
     step(Some("Replacing the partition"));
-    write_layout(&disk, &removed)?;
+    write_layout(&disk, target.disk, &removed)?;
     let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
     let fresh = read_layout(&disk).map_err(lost)?;
     let added = with_new(&fresh, target.offset, length, fs, sector_size(&disk)?, crate::clone::random_guid())
         .ok_or_else(|| lost("The partition could not be created again.".into()))?;
-    write_layout(&disk, &added).map_err(lost)?;
+    write_layout(&disk, target.disk, &added).map_err(lost)?;
     let new = added_at(&disk, target).map_err(lost)?;
     let (volume, _) = wait_for_volume(&new)?;
     for letter in &letters {

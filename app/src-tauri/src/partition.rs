@@ -340,6 +340,7 @@ fn apply(request: Request) -> Result<(), String> {
     let mut all = vec![("P_PART", String::new())];
     all.extend(env);
     let out = powershell(&format!("{GUARD}\n{command} | Out-Null"), &all)?;
+    crate::disks::forget(request.disk as u32);
     if out.status.success() {
         return Ok(());
     }
