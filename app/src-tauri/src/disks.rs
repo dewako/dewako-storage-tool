@@ -97,6 +97,21 @@ pub(crate) mod sys {
         fn LoadLibraryW(name: *const u16) -> isize;
         safe fn GetLogicalDrives() -> u32;
         fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
+        fn QueryDosDeviceW(name: *const u16, target: *mut u16, length: u32) -> u32;
+    }
+
+    /// The physical disk numbers Windows has right now. This only looks names up in
+    /// Windows' object table, so it sends nothing to any disk and cannot stall on one,
+    /// and a disk number left over from a drive that reset is not among them.
+    pub fn disk_numbers(below: u32) -> Vec<u32> {
+        let mut target = [0u16; 512];
+        (0..below)
+            .filter(|n| {
+                let name = wide(&format!("PhysicalDrive{n}"));
+                // SAFETY: the name is NUL-terminated; the buffer is passed with its length.
+                unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) != 0 }
+            })
+            .collect()
     }
 
     #[link(name = "advapi32")]
@@ -550,7 +565,10 @@ struct Scan {
 
 #[cfg(windows)]
 fn scan() -> Scan {
-    let disk_jobs: Vec<(String, Box<dyn FnOnce() -> Option<Facts> + Send>)> = (0..MAX_DISKS)
+    let numbers = sys::disk_numbers(MAX_DISKS);
+    let disk_jobs: Vec<(String, Box<dyn FnOnce() -> Option<Facts> + Send>)> = numbers
+        .iter()
+        .copied()
         .map(|n| (format!("disk {n}"), Box::new(move || remember(n, read_disk(n))) as Box<dyn FnOnce() -> _ + Send>))
         .collect();
     let names = sys::volume_names();
@@ -592,7 +610,8 @@ fn scan() -> Scan {
             disks
         });
     Scan {
-        disks: (0..MAX_DISKS)
+        disks: numbers
+            .into_iter()
             .zip(disks)
             // Some(None) is a disk that does not exist or has no media: left out.
             .filter_map(|(n, d)| match d {

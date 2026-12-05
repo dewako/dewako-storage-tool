@@ -32,7 +32,7 @@ type Smart = {
   };
 };
 type LogEntry = Alert & { t: number; drive: string };
-type Reading = { smart?: Smart; error?: string };
+type Reading = { smart?: Smart; error?: string; skipped?: boolean; reading?: boolean };
 type Point = { t: number; c: number };
 
 const size = (b: number) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`);
@@ -372,7 +372,7 @@ function SaveReport({ drive, reading }: { drive: Drive; reading?: Reading }) {
   );
 }
 
-function Overview({ drive, reading }: { drive: Drive; reading?: Reading }) {
+function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading; onRead: () => void }) {
   const s = reading?.smart;
   const g = s && grade(s.health.percent);
   const used = drive.volumes.reduce((n, v) => n + v.size - v.free, 0);
@@ -390,7 +390,15 @@ function Overview({ drive, reading }: { drive: Drive; reading?: Reading }) {
           </div>
         ) : (
           <div>
-            {reading?.error ? `Detailed health unavailable: ${reading.error}` : "Reading SMART data…"}
+            {reading?.skipped ? (
+              <>
+                Health data is not read automatically from USB drives: some USB adapters reset the
+                drive when asked, which makes everything else on it slow.{" "}
+                <button disabled={reading.reading} onClick={onRead}>
+                  {reading.reading ? "Reading…" : "Read health data once"}
+                </button>
+              </>
+            ) : reading?.error ? `Detailed health unavailable: ${reading.error}` : "Reading SMART data…"}
           </div>
         )}
         {drive.status && <small>Windows reports this drive as {drive.status}.</small>}
@@ -545,6 +553,12 @@ export default function App() {
       setDrives(list);
       setError("");
       await Promise.all(list.map(async (d) => {
+        // Health queries go through the USB adapter, and some adapters (JMicron JMS578
+        // among them) hang on them and reset the drive. USB drives are read only when asked.
+        if (d.bus === "USB") {
+          setReadings((all) => (all[d.id] && !all[d.id].skipped ? all : { ...all, [d.id]: { skipped: true } }));
+          return;
+        }
         let result: Reading;
         try {
           result = { smart: await invoke<Smart>("read_smart", { id: d.id }) };
@@ -575,6 +589,18 @@ export default function App() {
 
   const again = useRef(false);
   const [plugged, setPlugged] = useState("");
+
+  // A USB drive's health, read once because the user asked; refreshes keep this answer.
+  const readOnce = useCallback(async (d: Drive) => {
+    setReadings((all) => ({ ...all, [d.id]: { skipped: true, reading: true } }));
+    let result: Reading;
+    try {
+      result = { smart: await invoke<Smart>("read_smart", { id: d.id }) };
+    } catch (e) {
+      result = { error: String(e) };
+    }
+    setReadings((all) => ({ ...all, [d.id]: result }));
+  }, []);
 
   // Notice drives being plugged in or removed within about half a second.
   useEffect(() => {
@@ -645,7 +671,7 @@ export default function App() {
               {/* An empty track means the drive gave no S.M.A.R.T. data to score. */}
               <span className="bar health">
                 {s && <i style={{ width: `${s.health.percent}%`, background: grade(s.health.percent).color }} />}
-                <b>{s ? `${s.health.percent}% · ${grade(s.health.percent).label.slice(2)}` : "No health data"}</b>
+                <b>{s ? `${s.health.percent}% · ${grade(s.health.percent).label.slice(2)}` : readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}</b>
               </span>
             </button>
           );
@@ -671,7 +697,7 @@ export default function App() {
               ))}
             </nav>
             {tab < 3 && <SaveReport key={drive.id} drive={drive} reading={readings[drive.id]} />}
-            {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} />}
+            {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} onRead={() => readOnce(drive)} />}
             {tab === 1 && <SmartTable reading={readings[drive.id]} />}
             {tab === 2 && <Information drive={drive} />}
             {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}

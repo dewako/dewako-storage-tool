@@ -234,16 +234,9 @@ unsafe extern "system" {
 fn drive_signature() -> (u32, u32) {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Asking for no access at all only checks that the disk is there.
-        let disks = (0..32).fold(0, |bits, n| {
-            let found = std::fs::OpenOptions::new()
-                .access_mode(0)
-                .share_mode(7)
-                .open(format!(r"\\.\PhysicalDrive{n}"))
-                .is_ok();
-            bits | (u32::from(found) << n)
-        });
+        // Looks the names up without opening any disk: opening a shaky USB drive twice a
+        // second adds to what it has to answer.
+        let disks = disks::sys::disk_numbers(32).into_iter().fold(0, |bits, n| bits | (1u32 << n));
         (disks, GetLogicalDrives())
     }
     #[cfg(not(windows))]
