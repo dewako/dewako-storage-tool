@@ -6,7 +6,7 @@ import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { Alert, DEFAULT_LIMITS, findAlerts, Limits, newAlerts } from "./alerts";
 import Recovery from "./Recovery";
-import { HexView, ImageDrive, SurfaceMap } from "./Imaging";
+import { HexView, SurfaceMap } from "./Imaging";
 import { CloneDrive } from "./Clone";
 import Partitions from "./Partitions";
 import "./App.css";
@@ -467,8 +467,8 @@ function Information({ drive }: { drive: Drive }) {
   );
 }
 
-const ICONS = ["🏠", "🩺", "ℹ️", "🧪", "🔔", "♻️", "📀", "🧬", "🔢", "🗺️", "🧩"];
-const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Image", "Clone", "Hex view", "Surface map", "Partitions"];
+const ICONS = ["🏠", "🩺", "ℹ️", "🧪", "🔔", "♻️", "🧬", "🔢", "🗺️", "🧩"];
+const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions"];
 
 const AUTHOR_PAGE = "https://www.facebook.com/shuaibquli";
 const CONFETTI = ["#ff3b6b", "#ffb300", "#2ecc71", "#2f7fe0", "#9a5ce0", "#00c2d1"];
@@ -677,11 +677,10 @@ export default function App() {
             {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
             {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
             {tab === 5 && <Recovery key={drive.id} drive={drive} />}
-            {tab === 6 && <ImageDrive key={drive.id} drive={drive} />}
-            {tab === 7 && <CloneDrive key={drive.id} drive={drive} />}
-            {tab === 8 && <HexView key={drive.id} drive={drive} />}
-            {tab === 9 && <SurfaceMap key={drive.id} drive={drive} />}
-            {tab === 10 && <Partitions />}
+            {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}
+            {tab === 7 && <HexView key={drive.id} drive={drive} />}
+            {tab === 8 && <SurfaceMap key={drive.id} drive={drive} />}
+            {tab === 9 && <Partitions />}
           </>
         ) : (
           !error && <div className="card">{busy ? "Looking for drives…" : "No drives found."}</div>

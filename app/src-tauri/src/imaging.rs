@@ -13,6 +13,8 @@ pub(crate) const CHUNK: usize = 1 << 20;
 #[derive(Serialize, Clone, Default)]
 pub struct Progress {
     running: bool,
+    /// The drive being copied, so the screen can name it.
+    source: u32,
     done: u64,
     total: u64,
     bad_bytes: u64,
@@ -142,6 +144,7 @@ pub fn start_image(source: u32, folder: String) -> Result<(), String> {
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {
         running: true,
+        source,
         total,
         output,
         ..Progress::default()

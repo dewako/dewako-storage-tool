@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AdminButton } from "./Imaging";
+import { FolderField } from "./Recovery";
+import { CloneFlow } from "./CloneFlow";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
 type Drive = { id: number; name: string; size: number };
@@ -8,6 +10,10 @@ type Progress = {
   running: boolean; title: string; phase: string; done: number; total: number;
   bad_bytes: number; mismatched: number; message: string;
 };
+type ImageProgress = {
+  running: boolean; source: number; done: number; total: number; bad_bytes: number; output: string; message: string;
+};
+type Mode = "disk" | "partition" | "image";
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
 const letters = (d: Disk) => (d.partitions ?? []).filter((p) => p.letter).map((p) => `${p.letter}:`).join(" ");
@@ -23,7 +29,9 @@ const SLOW_WARNING =
   "can be very slow or stop partway. Try another cable or USB port first.";
 
 export function CloneDrive({ drive }: { drive: Drive }) {
-  const [mode, setMode] = useState<"disk" | "partition">("disk");
+  const [mode, setMode] = useState<Mode>("disk");
+  const [folder, setFolder] = useState("");
+  const [image, setImage] = useState<ImageProgress | null>(null);
   const [disks, setDisks] = useState<Disk[]>([]);
   const [target, setTarget] = useState("");
   const [sourcePart, setSourcePart] = useState("");
@@ -50,7 +58,10 @@ export function CloneDrive({ drive }: { drive: Drive }) {
     return () => clearInterval(timer);
   }, [waiting]);
   useEffect(() => {
-    const poll = () => invoke<Progress | null>("clone_status").then(setProgress).catch(console.error);
+    const poll = () => {
+      invoke<Progress | null>("clone_status").then(setProgress).catch(console.error);
+      invoke<ImageProgress | null>("image_status").then(setImage).catch(console.error);
+    };
     poll();
     const timer = setInterval(poll, 1000);
     return () => clearInterval(timer);
@@ -75,7 +86,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const targetDisk = mode === "disk" ? chosenDisk : chosenPart?.disk;
   const ready = !problem && confirm.trim().toUpperCase() === "ERASE";
 
-  function switchMode(next: "disk" | "partition") {
+  function switchMode(next: Mode) {
     setMode(next);
     setTarget("");
     setConfirm("");
@@ -84,7 +95,9 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   async function start() {
     setMessage("Checking…");
     try {
-      if (mode === "disk" && chosenDisk) {
+      if (mode === "image") {
+        await invoke("start_image", { source: drive.id, folder: folder.trim() });
+      } else if (mode === "disk" && chosenDisk) {
         await invoke("start_clone", {
           source: drive.id, target: chosenDisk.number, targetId: chosenDisk.id, confirm, newId, verify,
         });
@@ -104,6 +117,10 @@ export function CloneDrive({ drive }: { drive: Drive }) {
     }
   }
   const percent = progress?.total ? (progress.done / progress.total) * 100 : 0;
+  const imagePercent = image?.total ? (image.done / image.total) * 100 : 0;
+  const [fromText, toText] = (progress?.title ?? "").split(" → ");
+  const busy = !!(progress?.running || image?.running);
+  const nameOf = (n: number) => disks.find((d) => d.number === n)?.model ?? "";
 
   return (
     <>
@@ -113,8 +130,20 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         <div className="row" role="radiogroup" aria-label="What to clone">
           <label><input type="radio" checked={mode === "disk"} onChange={() => switchMode("disk")} /> Whole drive</label>
           <label><input type="radio" checked={mode === "partition"} onChange={() => switchMode("partition")} /> One partition</label>
+          <label><input type="radio" checked={mode === "image"} onChange={() => switchMode("image")} /> Image file</label>
         </div>
-        {mode === "disk" ? (
+        {mode === "image" ? (
+          <>
+            <small>
+              Copies the whole drive, unused space included, into one file. The destination needs at least the
+              drive's full size and must be on a different physical drive. Unreadable blocks become zeros.
+            </small>
+            <div className="row">
+              <FolderField title="Save the image to" value={folder} onChange={setFolder} />
+              <button disabled={!folder.trim() || busy} onClick={start}>Create image</button>
+            </div>
+          </>
+        ) : mode === "disk" ? (
           <small>
             Copies every sector, partitions and boot code included, onto another disk. <b>Everything on the target
             is erased.</b> The target must be at least as large and use the same sector size, because the partition
@@ -129,12 +158,13 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             during the copy, so close files open on it first.
           </small>
         )}
-        {source?.system && (mode === "disk" || fromPart?.locked) && (
+        {source?.system && mode !== "image" && (mode === "disk" || fromPart?.locked) && (
           <div>
             ⚠ Windows is running from this {mode === "disk" ? "drive" : "partition"}. Files change while it is copied,
             so the copy may be inconsistent. Close other programs first.
           </div>
         )}
+        {mode !== "image" && <>
         {mode === "partition" && (
           <label>
             Source partition
@@ -194,17 +224,21 @@ export function CloneDrive({ drive }: { drive: Drive }) {
               Type ERASE to wipe {targetText}
               <input type="text" value={confirm} onChange={(e) => setConfirm(e.currentTarget.value)} />
             </label>
-            <button disabled={!ready || progress?.running} onClick={start}>Start clone</button>
+            <button disabled={!ready || busy} onClick={start}>Start clone</button>
           </div>
         )}
+        </>}
         {message && <div>{message}</div>}
         <AdminButton />
       </div>
       {progress && (
         <div className="card">
           <h2>{progress.running ? progress.phase : "Last clone"}: {progress.title}</h2>
+          <CloneFlow
+            source={{ label: fromText || "Source", detail: "reading" }}
+            target={{ label: toText || "Target", detail: progress.phase === "Verifying" ? "comparing" : "writing" }}
+            percent={percent} running={progress.running} phase={progress.phase} />
           <div>{gb(progress.done)} of {gb(progress.total)} ({percent.toFixed(1)}%)</div>
-          <div className="bar"><i style={{ width: `${percent}%`, background: "var(--series)" }} /></div>
           <div>Unreadable: {progress.bad_bytes.toLocaleString()} bytes</div>
           {progress.phase !== "Copying" && <div>Differences found: {progress.mismatched.toLocaleString()} bytes</div>}
           {progress.message && <div>{progress.message}</div>}
@@ -212,6 +246,25 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             <div className="row">
               <button onClick={() => invoke("cancel_clone")}>Cancel</button>
               <small>Keep the app open until it finishes. A cancelled copy leaves the target unusable.</small>
+            </div>
+          )}
+        </div>
+      )}
+      {image && (
+        <div className="card">
+          <h2>{image.running ? "Making an image" : "Last image"}: Disk {image.source} → file</h2>
+          <CloneFlow
+            source={{ label: `Disk ${image.source}`, detail: nameOf(image.source) || "reading" }}
+            target={{ label: image.output.split("\\").pop() || "Image file", detail: "image file" }}
+            percent={imagePercent} running={image.running} phase="Copying" />
+          <div>{gb(image.done)} of {gb(image.total)} ({imagePercent.toFixed(1)}%)</div>
+          <div>Unreadable: {image.bad_bytes.toLocaleString()} bytes</div>
+          <small>{image.output}</small>
+          {image.message && <div>{image.message}</div>}
+          {image.running && (
+            <div className="row">
+              <button onClick={() => invoke("cancel_image")}>Cancel</button>
+              <small>Keep the app open until it finishes.</small>
             </div>
           )}
         </div>

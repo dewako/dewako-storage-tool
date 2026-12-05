@@ -1,13 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderField } from "./Recovery";
 
 type Drive = { id: number; name: string; size: number };
-type Progress = {
-  running: boolean; done: number; total: number; bad_bytes: number; output: string; message: string;
-};
-
-const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
 
 /** Offered only while the app lacks administrator rights. */
 export function AdminButton() {
@@ -121,64 +115,6 @@ export function SurfaceMap({ drive }: { drive: Drive }) {
         <div className="card">
           <h2>Read speed (MB/s)</h2>
           <SpeedChart speeds={mine.speeds.slice(0, mine.scanned)} />
-        </div>
-      )}
-    </>
-  );
-}
-
-export function ImageDrive({ drive }: { drive: Drive }) {
-  const [folder, setFolder] = useState("");
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    const poll = () => invoke<Progress | null>("image_status").then(setProgress).catch(console.error);
-    poll();
-    const timer = setInterval(poll, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  async function start() {
-    setMessage("Checking…");
-    try {
-      await invoke("start_image", { source: drive.id, folder: folder.trim() });
-      setMessage("");
-    } catch (e) {
-      setMessage(String(e));
-    }
-  }
-  const percent = progress?.total ? (progress.done / progress.total) * 100 : 0;
-
-  return (
-    <>
-      <div className="card">
-        <h2>Make an image of {drive.name} ({gb(drive.size)})</h2>
-        <small>
-          Copies the whole drive, unused space included, into one file. The destination needs at least the
-          drive's full size and must be on a different physical drive. Unreadable blocks become zeros.
-        </small>
-        <div className="row">
-          <FolderField title="Save the image to" value={folder} onChange={setFolder} />
-          <button disabled={!folder.trim() || progress?.running} onClick={start}>Create image</button>
-        </div>
-        {message && <div>{message}</div>}
-        <AdminButton />
-      </div>
-      {progress && (
-        <div className="card">
-          <h2>{progress.running ? "Copying" : "Last image"}</h2>
-          <div>{gb(progress.done)} of {gb(progress.total)} ({percent.toFixed(1)}%)</div>
-          <div className="bar"><i style={{ width: `${percent}%`, background: "var(--series)" }} /></div>
-          <div>Unreadable: {progress.bad_bytes.toLocaleString()} bytes</div>
-          <small>{progress.output}</small>
-          {progress.message && <div>{progress.message}</div>}
-          {progress.running && (
-            <div className="row">
-              <button onClick={() => invoke("cancel_image")}>Cancel</button>
-              <small>Keep the app open until it finishes.</small>
-            </div>
-          )}
         </div>
       )}
     </>
