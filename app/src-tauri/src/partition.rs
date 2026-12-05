@@ -263,8 +263,21 @@ pub fn disk_layout() -> Result<Value, String> {
     Ok(crate::disks::layout())
 }
 
+/// What the running change is doing, for the screen: {"step", "seconds"}.
+#[tauri::command]
+pub fn partition_step() -> Option<Value> {
+    crate::native::current_step().map(|(step, seconds)| serde_json::json!({"step": step, "seconds": seconds}))
+}
+
 #[tauri::command(async)]
 pub fn apply_partition(request: Request) -> Result<(), String> {
+    crate::native::step(Some("Checking the disk"));
+    let result = apply(request);
+    crate::native::step(None);
+    result
+}
+
+fn apply(request: Request) -> Result<(), String> {
     // One change at a time; each is checked against the layout as it is now.
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = BUSY

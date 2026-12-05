@@ -982,6 +982,13 @@ mod tests {
         let mut q = [0u8; 12];
         q[0] = 7;
         lap("seek penalty", sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &q, 12).is_ok());
+        if let Some(f) = read_disk(n) {
+            lap("read again", true);
+            println!("        {} {} id {}", f.model, f.style, f.windows_id);
+            for p in &f.parts {
+                println!("        #{} @{} MB {} MB {}", p.number, p.offset >> 20, p.size >> 20, p.kind);
+            }
+        }
     }
 
     #[test]

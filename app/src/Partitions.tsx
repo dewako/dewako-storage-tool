@@ -12,6 +12,8 @@ type Disk = {
   readonly: boolean; largest_free: number; partitions: Part[];
   /** False when the disk did not answer within a few seconds. */
   responding?: boolean;
+  /** Listed from its last answer, because it is answering slowly. */
+  slow?: boolean;
 };
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
@@ -59,20 +61,30 @@ function Popup({ onClose, children }: { onClose: () => void; children: React.Rea
  * Windows reports no progress for these operations, so the percentage is estimated
  * from the time elapsed. It stays below 100 until the operation has really finished.
  */
-function Progress({ done }: { done: boolean }) {
+function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
   const [seconds, setSeconds] = useState(0);
+  const [step, setStep] = useState<{ step: string; seconds: number } | null>(null);
   useEffect(() => {
     if (done) return;
     const timer = setInterval(() => setSeconds((s) => s + 0.5), 500);
     return () => clearInterval(timer);
   }, [done]);
+  useEffect(() => {
+    if (done || !steps) return;
+    const timer = setInterval(() => invoke<typeof step>("partition_step").then(setStep).catch(() => {}), 1000);
+    return () => clearInterval(timer);
+  }, [done, steps]);
   const percent = done ? 100 : Math.floor(95 * (1 - Math.exp(-seconds / 20)));
   return (
     <div>
       <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
         <i style={{ width: `${percent}%`, background: "var(--series, #4a63d8)" }} />
       </div>
-      <small>{done ? "100%" : `About ${percent}% (estimated)`}</small>
+      <small>
+        {done ? "100%" : step ? `${step.step}… ${step.seconds} s` : `About ${percent}% (estimated)`}
+        {!done && step && step.seconds >= 20 &&
+          " — the drive is answering slowly. Keep it plugged in; this can take several minutes."}
+      </small>
     </div>
   );
 }
@@ -213,6 +225,12 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         {["format", "delete"].includes(action) && " All files on it will be lost."}
         {action === "resize" && " Back up first. Power loss during a resize can destroy data."}
       </div>
+      {disk.slow && (
+        <div>
+          ⚠ This drive is answering slowly: it keeps resetting its connection. Changes still work, but each step
+          can pause for a minute. Another USB port or cable, or a USB 2.0 port, often stops the resets.
+        </div>
+      )}
       {guarded && (
         <div>
           ⚠ This is a protected <b>{part?.type}</b> partition. Windows hides these because they hold boot files,
@@ -227,7 +245,7 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         <button disabled={busy || confirm.trim().toUpperCase() !== word} onClick={apply}>Apply</button>
       </div>
       {message && <div>{message}</div>}
-      {(busy || message === "Done.") && <Progress done={!busy} />}
+      {(busy || message === "Done.") && <Progress done={!busy} steps />}
     </div>
   );
 }

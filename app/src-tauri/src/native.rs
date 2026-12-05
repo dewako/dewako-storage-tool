@@ -9,6 +9,19 @@ use crate::disks::{self, sys};
 #[cfg(windows)]
 use std::fs::File;
 
+/// What the running change is doing, and since when, for the screen to show. A drive
+/// that keeps resetting can make one step take minutes.
+static STEP: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+pub fn step(text: Option<&str>) {
+    *STEP.lock().unwrap_or_else(|p| p.into_inner()) = text.map(|t| (t.to_string(), std::time::Instant::now()));
+}
+
+/// The running step and the seconds it has taken so far.
+pub fn current_step() -> Option<(String, u64)> {
+    STEP.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(t, at)| (t.clone(), at.elapsed().as_secs()))
+}
+
 /// The partition a change is aimed at, as `partition::plan` checked it.
 pub struct Target {
     pub disk: u32,
@@ -176,9 +189,11 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     let (offset, length) = place(&layout, end, size).ok_or("There is not enough free space in one piece.")?;
     let changed = with_new(&layout, offset, length, fs, sector, crate::clone::random_guid())
         .ok_or("The partition table has no room for another partition.")?;
+    step(Some("Writing the partition table"));
     write_layout(&disk, &changed)?;
     let target = added_at(&disk, &Target { disk: disk_number, number: 0, offset, windows_id: windows_id.to_string() })?;
     let (volume, letters) = wait_for_volume(&target)?;
+    step(Some("Giving it a drive letter"));
     if letters.is_empty() {
         if let Some(letter) = sys::unused_letter() {
             let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
@@ -190,6 +205,7 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
 /// A new or changed data partition gets its volume a moment after the table changes.
 #[cfg(windows)]
 fn wait_for_volume(target: &Target) -> Result<(String, Vec<String>), String> {
+    step(Some("Waiting for Windows to add the volume"));
     let started = std::time::Instant::now();
     loop {
         if let Some(found) = volume_on(target) {
@@ -258,6 +274,7 @@ pub fn delete(target: &Target) -> Result<(), String> {
             let _ = sys::remove_mount(&format!(r"{letter}\"));
         }
     }
+    step(Some("Writing the partition table"));
     write_layout(&disk, &changed)?;
     if find(&read_layout(&disk)?, target).is_ok() {
         return Err("Windows kept the partition. Refresh and try again.".into());
@@ -288,6 +305,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     for letter in &letters {
         let _ = sys::remove_mount(&format!(r"{letter}\"));
     }
+    step(Some("Replacing the partition"));
     write_layout(&disk, &removed)?;
     let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
     let fresh = read_layout(&disk).map_err(lost)?;
@@ -337,6 +355,7 @@ fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
         }
     };
     let root = lent.clone().unwrap_or_else(|| format!(r"{}\", letters[0]));
+    step(Some("Formatting with Windows' formatter"));
     let mut result = format_ex(&root, fs, label);
     if result.as_ref().is_err_and(|e| e == IN_USE) {
         // Open files: unmount the volume, which closes them, and try once more. Only

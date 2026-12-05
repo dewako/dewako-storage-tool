@@ -347,6 +347,7 @@ pub fn run() {
             clone::cancel_clone,
             partition::disk_layout,
             partition::apply_partition,
+            partition::partition_step,
             partition::partition_tool,
             imaging::start_surface,
             imaging::surface_status,
