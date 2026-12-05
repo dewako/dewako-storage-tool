@@ -237,8 +237,10 @@ fn wait_for_volume(target: &Target, show: bool) -> Result<(String, Vec<String>),
 /// The file system this app writes itself for `fs`, or None to use Windows' formatter.
 #[cfg(windows)]
 fn own_plan(fs: &str, length: u64, offset: u64, sector: u64, label: &str) -> Result<Option<crate::fsformat::Plan>, String> {
-    let serial = u32::from_le_bytes(crate::clone::random_guid()[..4].try_into().unwrap_or_default());
+    let random = crate::clone::random_guid();
+    let serial = u32::from_le_bytes(random[..4].try_into().unwrap_or_default());
     match fs {
+        "NTFS" => crate::ntfs::ntfs(length, offset, sector, label, u64::from_le_bytes(random[8..16].try_into().unwrap_or_default())).map(Some),
         "exFAT" => crate::fsformat::exfat(length, offset, sector, label, serial).map(Some),
         "FAT32" => crate::fsformat::fat32(length, offset, sector, label, serial).map(Some),
         _ => Ok(None),

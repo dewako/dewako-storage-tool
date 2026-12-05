@@ -5,6 +5,7 @@ mod clone;
 mod disks;
 mod native;
 mod fsformat;
+mod ntfs;
 mod partition;
 mod recovery;
 mod undelete;

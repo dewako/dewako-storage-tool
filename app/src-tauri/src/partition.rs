@@ -651,6 +651,13 @@ mod tests {
         run("format", Some(&p), &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Ünïcode".into())));
         let p = mounted(second["offset"].as_u64().unwrap());
         check(&p, "exFAT", "Ünïcode");
+        run("format", Some(&p), &|r| (r.fs, r.label) = (Some("NTFS".into()), Some("Own NTFS".into())));
+        let p = mounted(second["offset"].as_u64().unwrap());
+        check(&p, "NTFS", "Own NTFS");
+        let p = mounted(first["offset"].as_u64().unwrap());
+        run("format", Some(&p), &|r| (r.fs, r.label) = (Some("NTFS".into()), Some("".into())));
+        let p = mounted(first["offset"].as_u64().unwrap());
+        check(&p, "NTFS", "");
     }
 
     #[test]

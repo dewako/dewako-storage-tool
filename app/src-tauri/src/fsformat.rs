@@ -7,36 +7,39 @@
 //! specification 1.03), with Windows' default cluster sizes. Like a quick format, only
 //! the file system's own structures are written; old data elsewhere is not erased.
 
-/// What to write, relative to the start of the partition. Zeroed ranges are written
-/// first, then the blocks.
+/// What to write, relative to the start of the partition: ranges filled with one byte
+/// value first, then the blocks.
 #[derive(Default, Debug)]
 pub struct Plan {
-    pub zero: Vec<(u64, u64)>,
+    pub fill: Vec<(u64, u64, u8)>,
     pub blocks: Vec<(u64, Vec<u8>)>,
 }
 
 impl Plan {
-    fn block(&mut self, at: u64, data: Vec<u8>) {
+    pub(crate) fn block(&mut self, at: u64, data: Vec<u8>) {
         self.blocks.push((at, data));
+    }
+    pub(crate) fn zero(&mut self, at: u64, length: u64) {
+        self.fill.push((at, length, 0));
     }
 }
 
-fn put16(b: &mut [u8], at: usize, v: u16) {
+pub(crate) fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
-fn put32(b: &mut [u8], at: usize, v: u32) {
+pub(crate) fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
-fn put64(b: &mut [u8], at: usize, v: u64) {
+pub(crate) fn put64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-const KIB: u64 = 1 << 10;
-const MIB: u64 = 1 << 20;
-const GIB: u64 = 1 << 30;
+pub(crate) const KIB: u64 = 1 << 10;
+pub(crate) const MIB: u64 = 1 << 20;
+pub(crate) const GIB: u64 = 1 << 30;
 
 /// The checksum exFAT uses for its boot region and up-case table.
-fn rotate_sum(sum: u32, byte: u8) -> u32 {
+pub(crate) fn rotate_sum(sum: u32, byte: u8) -> u32 {
     sum.rotate_right(1).wrapping_add(u32::from(byte))
 }
 
@@ -50,7 +53,7 @@ fn exfat_label(label: &str) -> Result<Vec<u16>, String> {
 }
 
 /// The up-case table: every UTF-16 unit mapped to its capital, uncompressed.
-fn upcase_table() -> Vec<u8> {
+pub(crate) fn upcase_table() -> Vec<u8> {
     let mut table = Vec::with_capacity(1 << 17);
     for unit in 0..=0xFFFFu32 {
         let upper = char::from_u32(unit)
@@ -123,9 +126,9 @@ pub fn exfat(bytes: u64, offset: u64, sector: u64, label: &str, serial: u32) -> 
 
     let mut plan = Plan::default();
     // Boot region and its backup, the FAT, and the system clusters start out zeroed.
-    plan.zero.push((0, 24 * sector));
-    plan.zero.push((fat_offset * sector, fat_length * sector));
-    plan.zero.push((at_cluster(2), used * cluster));
+    plan.zero(0, 24 * sector);
+    plan.zero(fat_offset * sector, fat_length * sector);
+    plan.zero(at_cluster(2), used * cluster);
 
     // Main boot region: boot sector, 8 extended boot sectors, OEM and reserved
     // sectors, then the checksum sector. The backup region repeats it.
@@ -271,8 +274,8 @@ pub fn fat32(bytes: u64, offset: u64, sector: u64, label: &str, serial: u32) -> 
     let data = reserved + 2 * fat_size;
 
     let mut plan = Plan::default();
-    plan.zero.push((0, data * sector));
-    plan.zero.push((data * sector, cluster)); // the root directory, cluster 2
+    plan.zero(0, data * sector);
+    plan.zero(data * sector, cluster); // the root directory, cluster 2
 
     let s = sector as usize;
     let mut boot = vec![0u8; s];
@@ -332,7 +335,7 @@ pub fn fat32(bytes: u64, offset: u64, sector: u64, label: &str, serial: u32) -> 
 }
 
 /// `data` grown to whole sectors with zeros.
-fn pad(mut data: Vec<u8>, sector: u64) -> Vec<u8> {
+pub(crate) fn pad(mut data: Vec<u8>, sector: u64) -> Vec<u8> {
     let s = sector as usize;
     data.resize(data.len().div_ceil(s) * s, 0);
     data
@@ -342,13 +345,13 @@ fn pad(mut data: Vec<u8>, sector: u64) -> Vec<u8> {
 /// must not be in the partition table while this runs, so no volume is using it.
 pub fn write<W: std::io::Write + std::io::Seek>(disk: &mut W, offset: u64, plan: &Plan) -> std::io::Result<()> {
     use std::io::SeekFrom;
-    let zeros = vec![0u8; MIB as usize];
-    for &(at, length) in &plan.zero {
+    for &(at, length, value) in &plan.fill {
+        let chunk = vec![value; MIB as usize];
         disk.seek(SeekFrom::Start(offset + at))?;
         let mut left = length;
         while left > 0 {
             let n = left.min(MIB) as usize;
-            disk.write_all(&zeros[..n])?;
+            disk.write_all(&chunk[..n])?;
             left -= n as u64;
         }
     }
