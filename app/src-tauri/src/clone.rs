@@ -32,6 +32,9 @@ fn job() -> std::sync::MutexGuard<'static, Option<Progress>> {
 
 #[derive(Debug, PartialEq)]
 struct Pair {
+    /// The source's Windows id when it can be taken offline during the copy, so its
+    /// volumes cannot change underneath it. The Windows disk itself has to stay online.
+    freeze: Option<String>,
     source_size: u64,
     target_size: u64,
     sector: u64,
@@ -94,7 +97,12 @@ fn check_pair(
     if !confirm.trim().eq_ignore_ascii_case("erase") {
         return Err("Type ERASE to confirm.".into());
     }
+    let freeze = match (src["system"].as_bool(), src["id"].as_str()) {
+        (Some(false), Some(id)) if !id.is_empty() => Some(id.to_string()),
+        _ => None,
+    };
     Ok(Pair {
+        freeze,
         source_size,
         target_size,
         sector,
@@ -252,6 +260,15 @@ fn finish<T: Read + Write + Seek>(
     put64(&mut primary, 48, backup_entries - 1);
     if let Some(id) = new_id {
         primary[56..72].copy_from_slice(&id);
+        // Windows names a GPT volume by its partition GUID; while two match, only one
+        // of them gets a drive letter. So each partition in use gets a new one too.
+        let size = le32(&primary, 84) as usize;
+        for entry in entries[..entry_bytes as usize].chunks_mut(size) {
+            if entry[..16].iter().any(|b| *b != 0) {
+                entry[16..32].copy_from_slice(&random_guid());
+            }
+        }
+        put32(&mut primary, 88, crc32(&entries[..entry_bytes as usize]));
     }
     let mut backup = primary.clone();
     put64(&mut backup, 24, last);
@@ -267,6 +284,7 @@ fn finish<T: Read + Write + Seek>(
     if old_backup != last && old_backup > 1 && old_backup < last {
         write_at(disk, old_backup * sector, &vec![0u8; ss])?;
     }
+    write_at(disk, entries_lba * sector, &entries)?;
     write_at(disk, backup_entries * sector, &entries)?;
     write_at(disk, last * sector, &backup)?;
     write_at(disk, sector, &primary)?;
@@ -342,9 +360,21 @@ pub fn start_clone(
     if current.as_ref().is_some_and(|p| p.running) {
         return Err("A clone is already running.".into());
     }
-    let mut src = open_drive(source)?;
-    take_offline(target, &target_id)?;
-    let mut dst = open_target(target)?;
+    if let Some(id) = &pair.freeze {
+        take_offline(source, id)?;
+    }
+    let setup = take_offline(target, &target_id)
+        .and_then(|()| Ok((open_drive(source)?, open_target(target)?)));
+    let (mut src, mut dst) = match setup {
+        Ok(handles) => handles,
+        Err(e) => {
+            if pair.freeze.is_some() {
+                bring_online(source);
+            }
+            bring_online(target);
+            return Err(e);
+        }
+    };
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {
         running: true,
@@ -407,7 +437,11 @@ pub fn start_clone(
             };
             Ok(format!("Finished.{note}{table}"))
         })();
-        drop(dst);
+        drop((src, dst));
+        // The source first: with an unchanged ID, Windows then keeps the copy offline.
+        if pair.freeze.is_some() {
+            bring_online(source);
+        }
         let online = bring_online(target);
         update(&|p| {
             p.running = false;
@@ -466,10 +500,10 @@ mod tests {
         let l = layout();
         assert_eq!(
             check_pair(&l, 1, 2, "BIG", "erase"),
-            Ok(Pair { source_size: 1000 * SS, target_size: 2000 * SS, sector: 512 })
+            Ok(Pair { freeze: Some("SRC".into()), source_size: 1000 * SS, target_size: 2000 * SS, sector: 512 })
         );
-        // The Windows disk can be the source but never the target.
-        assert!(check_pair(&l, 0, 2, "BIG", "ERASE").is_ok());
+        // The Windows disk can be the source, staying online, but never the target.
+        assert_eq!(check_pair(&l, 0, 2, "BIG", "ERASE").unwrap().freeze, None);
         assert!(check_pair(&l, 1, 0, "SYS", "ERASE").is_err());
         assert!(check_pair(&l, 1, 1, "SRC", "ERASE").is_err());
         assert!(check_pair(&l, 1, 3, "SMALL", "ERASE").is_err());
@@ -566,6 +600,12 @@ mod tests {
         let entries = |lba: u64| &disk[(lba * SS) as usize..((lba + ENTRIES) * SS) as usize];
         assert_eq!(entries(2), entries(199 - ENTRIES));
         assert_eq!(crc32(entries(2)), le32(primary, 88));
+        // The partition keeps its type and extent but gets a new unique GUID.
+        let (old, new) = (&source[2 * SS as usize..], entries(2));
+        assert_eq!(new[..16], old[..16]);
+        assert_ne!(new[16..32], old[16..32]);
+        assert_eq!(new[32..128], old[32..128]);
+        assert!(new[128..].iter().all(|b| *b == 0));
         // The old backup header is gone, the data is intact, the MBR covers the disk.
         assert!(disk[99 * SS as usize..100 * SS as usize].iter().all(|b| *b == 0));
         assert!(disk[34 * SS as usize..61 * SS as usize].iter().all(|b| *b == 0xAB));
@@ -596,6 +636,40 @@ mod tests {
         let mut dst = Cursor::new(vec![0u8; 100 * SS as usize]);
         assert_eq!(finish(&mut dst, SS, 100 * SS, Some([9; 16])).unwrap(), Table::Unknown);
         assert!(dst.into_inner().iter().all(|b| *b == 0));
+    }
+
+    /// Clones real disks, start to finish. Run elevated, on spare or virtual disks only:
+    /// set DEWAKO_CLONE_SOURCE and DEWAKO_CLONE_TARGET to disk numbers, then
+    /// `cargo test real_disk_clone -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_disk_clone() {
+        let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
+        let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        let layout = crate::partition::disk_layout().unwrap();
+        let id = layout
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["number"].as_u64() == Some(target.into()))
+            .and_then(|d| d["id"].as_str())
+            .unwrap()
+            .to_string();
+        start_clone(source, target, id, "ERASE".into(), true, true).unwrap();
+        let (clock, mut phase) = (std::time::Instant::now(), String::new());
+        while let Some(p) = clone_status().filter(|p| p.running) {
+            if p.phase != phase {
+                println!("{:>6.1}s {}", clock.elapsed().as_secs_f64(), p.phase);
+                phase = p.phase;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        println!("{:>6.1}s done", clock.elapsed().as_secs_f64());
+        let p = clone_status().unwrap();
+        println!("{}", p.message);
+        assert_eq!(p.done, p.total);
+        assert_eq!((p.bad_bytes, p.mismatched), (0, 0));
+        assert!(p.message.starts_with("Finished."));
     }
 
     /// A drive that fails any read touching `bad`.

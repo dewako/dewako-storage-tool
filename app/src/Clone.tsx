@@ -58,7 +58,8 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         <small>
           Copies every sector, partitions and boot code included, onto another disk. <b>Everything on the target
           is erased.</b> The target must be at least as large. Extra space is left unallocated; extend a partition
-          afterwards in the Partitions tab. Unreadable source blocks become zeros.
+          afterwards in the Partitions tab. Unreadable source blocks become zeros. Both disks are taken offline
+          while copying, so their drive letters disappear until it finishes; close any files open on them first.
         </small>
         {source?.system && (
           <div>
