@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Raw reads must be aligned; 4096 suits both 512 and 4K sector drives.
-const BLOCK: usize = 4096;
-const CHUNK: usize = 1 << 20;
+pub(crate) const BLOCK: usize = 4096;
+pub(crate) const CHUNK: usize = 1 << 20;
 
 #[derive(Serialize, Clone, Default)]
 pub struct Progress {
@@ -27,14 +27,14 @@ fn job() -> std::sync::MutexGuard<'static, Option<Progress>> {
     JOB.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_at<R: Read + Seek>(source: &mut R, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn read_at<R: Read + Seek>(source: &mut R, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
     source.seek(SeekFrom::Start(offset))?;
     source.read_exact(buffer)
 }
 
 /// Copies `total` bytes. A failed chunk is retried block by block; blocks that still
 /// fail are written as zeros and reported, so offsets in the image stay correct.
-fn copy_image<R: Read + Seek, W: Write>(
+pub(crate) fn copy_image<R: Read + Seek, W: Write>(
     source: &mut R,
     target: &mut W,
     total: u64,

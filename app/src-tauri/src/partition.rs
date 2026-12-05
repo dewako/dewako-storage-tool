@@ -14,7 +14,7 @@ $disks = foreach ($d in Get-Disk | Sort-Object Number) {
        locked = [bool]($_.IsBoot -or $_.IsSystem) }
   })
   @{ number = $d.Number; id = "$($d.UniqueId)"; model = "$($d.FriendlyName)".Trim(); size = $d.Size
-     style = "$($d.PartitionStyle)"; system = [bool]($d.IsBoot -or $d.IsSystem); readonly = [bool]$d.IsReadOnly
+     style = "$($d.PartitionStyle)"; sector = $d.LogicalSectorSize; system = [bool]($d.IsBoot -or $d.IsSystem); readonly = [bool]$d.IsReadOnly
      largest_free = $d.LargestFreeExtent; partitions = $parts }
 }
 ConvertTo-Json -InputObject @($disks) -Depth 5 -Compress
@@ -38,7 +38,7 @@ pub struct Request {
 }
 
 /// Every script rechecks the disk itself, immediately before acting.
-const GUARD: &str = r#"
+pub(crate) const GUARD: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $d = Get-Disk -Number ([int]$env:P_DISK)
@@ -233,7 +233,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     Ok((command, env))
 }
 
-fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Output, String> {
+pub(crate) fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Output, String> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut command = std::process::Command::new(shell);

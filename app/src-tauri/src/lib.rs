@@ -1,6 +1,7 @@
 //! Drive access and health scoring. Nothing here writes user data; the only
 //! commands sent to a drive besides reads are start/abort of its own self-test.
 mod imaging;
+mod clone;
 mod partition;
 mod recovery;
 mod undelete;
@@ -361,6 +362,9 @@ pub fn run() {
             imaging::image_status,
             imaging::cancel_image,
             imaging::read_sector,
+            clone::start_clone,
+            clone::clone_status,
+            clone::cancel_clone,
             partition::disk_layout,
             partition::apply_partition,
             partition::partition_tool,
