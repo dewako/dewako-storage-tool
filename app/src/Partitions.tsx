@@ -21,6 +21,7 @@ const NAMES: Record<string, string> = {
   format: "Format (erases the partition)", delete: "Delete (erases the partition)", resize: "Resize",
   letter: "Change drive letter", label: "Change label", create: "Create partition",
   initialize: "Initialise disk", unletter: "Remove drive letter",
+  split: "Create partition here (takes space from this one)",
 };
 
 type Menu = { x: number; y: number; disk: Disk; part?: Part };
@@ -39,7 +40,7 @@ const actionsFor = (disk: Disk, part?: Part) =>
   disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
       : isProtected(part) ? ["format", "delete"]
-      : [...(part.fs === "NTFS" ? ["resize"] : []), "format", "letter",
+      : [...(part.fs === "NTFS" ? ["resize", "split"] : []), "format", "letter",
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
 
 /** A window over the page. Esc or Close dismisses it. */
@@ -91,7 +92,7 @@ function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
 /** Why a partition cannot take the free space after it, or "" when it can. */
 function noExtend(disk: Disk, part: Part) {
   if (blocked(disk, part)) return blocked(disk, part);
-  if (part.fs !== "NTFS") return `Windows can resize and extend only NTFS, and this is ${part.fs || "unreadable"}.`;
+  if (part.fs !== "NTFS") return `Only NTFS can be resized and extended, and this is ${part.fs || "unreadable"}.`;
   const { current, max } = resizeRange(part, disk.partitions, disk.size);
   return max - current < 8 ? "There is no free space directly after this partition." : "";
 }
@@ -152,7 +153,7 @@ function Resize({ disk, part, value, onChange }: {
         </label>
         <small>
           Now {gb(current * 1048576)} → {gb(now * 1048576)}. Smallest {gb(min * 1048576)} (space in use),
-          largest {gb(max * 1048576)} (free space right after it). Windows may not allow all of this range.
+          largest {gb(max * 1048576)} (free space right after it). Files in the way are moved first.
         </small>
       </div>
     </div>
@@ -207,17 +208,19 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
   );
   const target = part ? `${name(part)} (${gb(part.size)})` : `disk ${disk.number}`;
   const guarded = isProtected(part);
-  const risky = guarded || ["format", "delete", "resize", "initialize"].includes(action);
+  const risky = guarded || ["format", "delete", "resize", "split", "initialize"].includes(action);
 
   return (
     <div className="card">
       <h2>Change {target} on {disk.model}</h2>
       <div className="row">
         {select("Operation", action, setAction, actions)}
-        {(action === "format" || action === "create") && select("File system", fs, setFs, ["NTFS", "exFAT", "FAT32"])}
-        {["format", "create", "label"].includes(action) && input("Label", label, setLabel)}
+        {["format", "create", "split"].includes(action) && select("File system", fs, setFs, ["NTFS", "exFAT", "FAT32"])}
+        {["format", "create", "split", "label"].includes(action) && input("Label", label, setLabel)}
         {action === "letter" && input("New letter", letter, setLetter, "F")}
         {action === "create" && input("Size in MB", size, setSize, "all free space")}
+        {action === "split" && part && input("New partition size in MB", size, setSize,
+          part.free != null ? `up to about ${Math.floor(Math.max(0, part.free - 32 * 1048576) / 1048576)} (its free space)` : "")}
         {action === "initialize" && select("Partition style", style, setStyle, ["GPT", "MBR"])}
       </div>
       {action === "resize" && part && <Resize disk={disk} part={part} value={size} onChange={setSize} />}
@@ -225,6 +228,8 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         <b>Preview:</b> {NAMES[action]} on {target}, {disk.model}, {gb(disk.size)}.
         {["format", "delete"].includes(action) && " All files on it will be lost."}
         {action === "resize" && " Back up first. Power loss during a resize can destroy data."}
+        {action === "split" && part && size && Number(size) > 0 &&
+          ` ${name(part)} shrinks to ${gb(part.size - Number(size) * 1048576)} and a new ${fs} partition of ${gb(Number(size) * 1048576)} is made after it. Its files stay. Back up first.`}
       </div>
       {disk.slow && (
         <div>
@@ -249,7 +254,7 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
           <h2>⚠ {NAMES[action]}?</h2>
           <p>
             {NAMES[action]} on <b>{target}</b>, {disk.model} ({gb(disk.size)}).{" "}
-            {action === "resize" ? "Back up first: power loss during a resize can destroy data."
+            {action === "resize" || action === "split" ? "Back up first: power loss during a resize can destroy data."
               : action === "initialize" ? "Everything on this disk will be lost."
               : action === "format" || action === "delete" ? "All files on it will be lost." : ""}
             {guarded && ` This is a protected ${part?.type} partition: a computer or recovery tool that relies on it may stop working.`}

@@ -6,6 +6,7 @@ mod disks;
 mod native;
 mod fsformat;
 mod ntfs;
+mod volresize;
 mod partition;
 mod recovery;
 mod undelete;

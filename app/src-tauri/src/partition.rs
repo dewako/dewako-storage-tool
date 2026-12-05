@@ -228,11 +228,29 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
                 .size_mb
                 .and_then(|mb| mb.checked_mul(1 << 20))
                 .ok_or("Enter the new size in MB.")?;
+            if bytes < 16 << 20 {
+                return Err("The smallest size is 16 MB.".into());
+            }
             env.push(("P_SIZE", bytes.to_string()));
-            "$s = Get-PartitionSupportedSize -DiskNumber $d.Number -PartitionNumber $p.PartitionNumber\n\
-             $n = [uint64]$env:P_SIZE\n\
-             if ($n -lt $s.SizeMin -or $n -gt $s.SizeMax) { throw \"Possible size: $([math]::Ceiling($s.SizeMin/1MB)) to $([math]::Floor($s.SizeMax/1MB)) MB.\" }\n\
-             Resize-Partition -InputObject $p -Size $n"
+            // Checked and done from Rust, through the disk and NTFS drivers.
+            "$null = $p"
+        }
+        "split" => {
+            if partition["fs"] != "NTFS" {
+                return Err("Only an NTFS partition can give up space for a new one.".into());
+            }
+            let bytes = request
+                .size_mb
+                .and_then(|mb| mb.checked_mul(1 << 20))
+                .ok_or("Enter the new partition's size in MB.")?;
+            if bytes < 8 << 20 || bytes + (16 << 20) > size {
+                return Err(format!("Choose 8 to {} MB.", size.saturating_sub(16 << 20) >> 20));
+            }
+            let (fs, label) = filesystem(request, bytes)?;
+            env.push(("P_SIZE", bytes.to_string()));
+            env.push(("P_FS", fs));
+            env.push(("P_LABEL", label));
+            "$null = $p"
         }
         other => return Err(format!("Unknown action: {other}")),
     };
@@ -321,6 +339,11 @@ fn apply(request: Request) -> Result<(), String> {
             "format" => return crate::native::format(&target, &value("P_FS"), &value("P_LABEL")),
             "letter" => return crate::native::set_letter(&target, &value("P_LETTER")),
             "unletter" => return crate::native::remove_letter(&target, &value("P_LETTER")),
+            "resize" => return crate::native::resize(&target, value("P_SIZE").parse().unwrap_or(0)),
+            "split" => {
+                let size = value("P_SIZE").parse().unwrap_or(0);
+                return crate::native::split(&target, size, &value("P_FS"), &value("P_LABEL"));
+            }
             _ => {}
         }
     }
@@ -656,6 +679,109 @@ mod tests {
         run("format", Some(&p), &|r| (r.fs, r.label) = (Some("NTFS".into()), Some("".into())));
         let p = mounted(first["offset"].as_u64().unwrap());
         check(&p, "NTFS", "");
+    }
+
+    /// Resizing NTFS with files on it, then making room for a new partition on a full
+    /// disk, on an empty spare or virtual disk of about 600 MB. chkdsk must stay clean and
+    /// every file must read back the same. Run elevated with DEWAKO_PART_DISK set:
+    /// `cargo test real_resize -- --ignored --nocapture --test-threads 1`.
+    #[test]
+    #[ignore]
+    fn real_resize() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let run = |action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
+            let d = disk();
+            let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                partition: part.and_then(|p| p["number"].as_u64()), offset: part.and_then(|p| p["offset"].as_u64()),
+                confirm: "yes".into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<7} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result
+        };
+        let mounted = |offset: u64| {
+            for _ in 0..120 {
+                if let Some(p) = disk()["partitions"].as_array().unwrap().iter()
+                    .find(|p| p["offset"].as_u64() == Some(offset) && p["letter"] != "" && p["fs"] != "") {
+                    return p.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} never mounted with a letter: {}", disk()["partitions"]);
+        };
+        let root = |p: &Value| format!("{}:\\", p["letter"].as_str().unwrap());
+        let content = |i: usize| (0..(i % 7 + 1) * 700_000).map(|b| (b * 31 + i * 7) as u8).collect::<Vec<u8>>();
+        let chkdsk = |p: &Value| {
+            println!("        {} {} MB, {} MB free", p["letter"], p["size"].as_u64().unwrap() >> 20, p["free"].as_u64().unwrap_or(0) >> 20);
+            let out = std::process::Command::new("chkdsk").arg(&root(p)[..2]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(0), "{text}");
+        };
+        let same = |p: &Value, files: &[usize]| {
+            for &i in files {
+                let got = std::fs::read(format!("{}data\\file{i}.bin", root(p))).unwrap();
+                assert!(got == content(i), "file{i} changed");
+            }
+        };
+        while let Some(p) = disk()["partitions"].as_array().unwrap().first().cloned() {
+            run("delete", Some(&p), &|r| r.confirm = "protected".into()).unwrap();
+        }
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (Some(300), Some("NTFS".into()), Some("Resized".into()))).unwrap();
+        let offset = disk()["partitions"].as_array().unwrap().iter()
+            .find(|p| ordinary(p["type"].as_str().unwrap())).unwrap()["offset"].as_u64().unwrap();
+        let p = mounted(offset);
+        if std::env::var("DEWAKO_WINDOWS_FORMAT").is_ok() {
+            // The same test on a volume Windows' own formatter wrote.
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &format!("Format-Volume -DriveLetter {} -FileSystem NTFS -NewFileSystemLabel Resized -Force",
+                    &root(&p)[..1])])
+                .output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+        let p = mounted(offset);
+        // Fill most of it, then free every other file, so files are left all over it.
+        std::fs::create_dir(format!("{}data", root(&p))).unwrap();
+        let mut files = Vec::new();
+        for i in 0..80 {
+            if std::fs::write(format!("{}data\\file{i}.bin", root(&p)), content(i)).is_err() {
+                break;
+            }
+            files.push(i);
+        }
+        files.retain(|i| i % 2 == 0 || std::fs::remove_file(format!("{}data\\file{i}.bin", root(&p))).is_err());
+        println!("        {} files kept", files.len());
+        chkdsk(&mounted(offset));
+        assert!(run("resize", Some(&p), &|r| r.size_mb = Some(20)).is_err(), "too small must be refused");
+        same(&mounted(offset), &files);
+        run("resize", Some(&p), &|r| r.size_mb = Some(200)).unwrap();
+        let p = mounted(offset);
+        assert_eq!(p["size"].as_u64().unwrap() >> 20, 200);
+        chkdsk(&p);
+        same(&p, &files);
+        run("resize", Some(&p), &|r| r.size_mb = Some(400)).unwrap();
+        let p = mounted(offset);
+        assert_eq!(p["size"].as_u64().unwrap() >> 20, 400);
+        chkdsk(&p);
+        same(&p, &files);
+        // Fill the rest of the disk, then make room for a new partition out of the first.
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (None, Some("exFAT".into()), Some("Rest".into()))).unwrap();
+        let p = mounted(offset);
+        run("split", Some(&p), &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Split".into()))).unwrap();
+        let p = mounted(offset);
+        assert!(p["size"].as_u64().unwrap() >> 20 <= 300);
+        chkdsk(&p);
+        same(&p, &files);
+        let new = disk()["partitions"].as_array().unwrap().iter()
+            .find(|q| q["offset"].as_u64().unwrap() > offset && q["size"].as_u64().unwrap() >> 20 == 100).cloned()
+            .expect("the new 100 MB partition");
+        let new = mounted(new["offset"].as_u64().unwrap());
+        assert_eq!(new["label"], "Split");
+        chkdsk(&new);
     }
 
     #[test]

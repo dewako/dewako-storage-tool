@@ -213,6 +213,111 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     format_volume(&target, fs, label)
 }
 
+/// Where partition `index` may grow to: the next partition's start, or where usable
+/// space ends. MBR entries count sectors in 32 bits.
+fn room_end(layout: &[u8], index: usize, disk_end: u64, sector: u64) -> u64 {
+    let start = le64(layout, HEAD + ENTRY * index + 8);
+    let limit = if gpt(layout) {
+        le64(layout, 24) + le64(layout, 32)
+    } else {
+        disk_end.min(start + u64::from(u32::MAX) * sector)
+    };
+    let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    (0..count)
+        .map(|i| &layout[HEAD + ENTRY * i..])
+        .filter(|e| le64(e, 16) > 0 && le64(e, 8) > start)
+        .map(|e| le64(e, 8))
+        .fold(limit, u64::min)
+}
+
+/// The table with entry `index` given a new length.
+fn with_length(layout: &[u8], index: usize, length: u64) -> Vec<u8> {
+    let mut out = layout.to_vec();
+    let at = HEAD + ENTRY * index;
+    out[at + 16..at + 24].copy_from_slice(&length.to_le_bytes());
+    out[at + 28] = 1; // RewritePartition
+    out
+}
+
+#[cfg(windows)]
+const IOCTL_DISK_GROW_PARTITION: u32 = 0x0007_C0D0;
+
+/// Grows or shrinks an NTFS partition to `new_length` bytes while it stays mounted,
+/// through the disk and NTFS drivers. Files in the space a shrink gives up are moved.
+#[cfg(windows)]
+pub fn resize(target: &Target, new_length: u64) -> Result<(), String> {
+    let disk = open_disk(target.disk)?;
+    let layout = read_layout(&disk)?;
+    let index = find(&layout, target)?;
+    if !gpt(&layout) && index >= 4 {
+        return Err("Logical partitions inside an extended partition cannot be resized here.".into());
+    }
+    let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
+        .map_err(|e| format!("Could not read the disk size: {e}"))?;
+    let (sector, disk_end) = (u64::from(le32(&geometry, 20)), le64(&geometry, 24));
+    let length = le64(&layout, HEAD + ENTRY * index + 16);
+    let new_length = new_length / sector * sector;
+    let (volume, letters) = volume_on(target).ok_or("Windows has not mounted this partition, so it cannot be resized.")?;
+    if new_length > length {
+        let end = room_end(&layout, index, disk_end, sector);
+        if target.offset + new_length > end {
+            return Err(format!("There is room for at most {} MB.", (end - target.offset) >> 20));
+        }
+        step(Some("Growing the partition"));
+        let mut request = [0u8; 16];
+        put32(&mut request, 0, target.number);
+        request[8..].copy_from_slice(&(new_length - length).to_le_bytes());
+        let volume = if sys::ioctl(&disk, IOCTL_DISK_GROW_PARTITION, &request, 0).is_err() {
+            write_layout(&disk, target.disk, &with_length(&layout, index, new_length))?;
+            remount(target, &letters)?
+        } else {
+            let _ = disks::reread(&disk);
+            volume
+        };
+        step(Some("Growing the file system"));
+        crate::volresize::extend(&volume, new_length / sector)?;
+    } else if new_length < length {
+        step(Some("Preparing to shrink"));
+        crate::volresize::shrink(&volume, new_length, &|s| step(Some(&s)))?;
+        step(Some("Writing the partition table"));
+        let fresh = read_layout(&disk)?;
+        let index = find(&fresh, target)?;
+        write_layout(&disk, target.disk, &with_length(&fresh, index, new_length))?;
+        remount(target, &letters)?;
+    }
+    if let Ok(now) = read_layout(&disk) {
+        disks::note_layout(target.disk, &now);
+    }
+    Ok(())
+}
+
+/// Windows takes a partition's volume away and adds it back when its table entry is
+/// rewritten, and the drive letters do not always follow: waits for it and gives them back.
+#[cfg(windows)]
+fn remount(target: &Target, letters: &[String]) -> Result<String, String> {
+    let (volume, given) = wait_for_volume(target, true)?;
+    for letter in letters.iter().filter(|l| !given.contains(l)) {
+        let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
+    }
+    Ok(volume)
+}
+
+/// Makes room on a full disk: shrinks the NTFS partition at `target` by `size` bytes
+/// and creates a new partition of that size in the space it gave up.
+#[cfg(windows)]
+pub fn split(target: &Target, size: u64, fs: &str, label: &str) -> Result<(), String> {
+    let layout = read_layout(&open_disk(target.disk)?)?;
+    let index = find(&layout, target)?;
+    let end = target.offset + le64(&layout, HEAD + ENTRY * index + 16);
+    // The shrunk partition ends on a 1 MiB boundary, so the new one starts right there.
+    let new_end = end.checked_sub(size).ok_or("That is larger than the partition.")? / MIB * MIB;
+    if new_end <= target.offset + 16 * MIB {
+        return Err("That leaves too little of the partition.".into());
+    }
+    resize(target, new_end - target.offset)?;
+    create(target.disk, &target.windows_id, Some(size), fs, label)
+}
+
 /// A new or changed data partition gets its volume a moment after the table changes.
 #[cfg(windows)]
 fn wait_for_volume(target: &Target, show: bool) -> Result<(String, Vec<String>), String> {
@@ -534,6 +639,14 @@ pub fn create(_: u32, _: &str, _: Option<u64>, _: &str, _: &str) -> Result<(), S
     Err("Only Windows is supported.".into())
 }
 #[cfg(not(windows))]
+pub fn resize(_: &Target, _: u64) -> Result<(), String> {
+    Err("Partitions can only be changed on Windows.".into())
+}
+#[cfg(not(windows))]
+pub fn split(_: &Target, _: u64, _: &str, _: &str) -> Result<(), String> {
+    Err("Partitions can only be changed on Windows.".into())
+}
+#[cfg(not(windows))]
 pub fn delete(_: &Target) -> Result<(), String> {
     Err("Only Windows is supported.".into())
 }
@@ -588,6 +701,22 @@ mod tests {
     }
 
     const GPT_ID: &str = "{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}";
+
+    #[test]
+    fn a_partition_grows_up_to_the_next_one_or_the_end() {
+        let mib = MIB;
+        let mut t = table(true, &[entry(true, 1, mib, 100 * mib), entry(true, 2, 300 * mib, 10 * mib)]);
+        t[24..32].copy_from_slice(&(34 * 512u64).to_le_bytes());
+        t[32..40].copy_from_slice(&(999 * mib).to_le_bytes());
+        assert_eq!(room_end(&t, 0, 1 << 40, 512), 300 * mib);
+        assert_eq!(room_end(&t, 1, 1 << 40, 512), 34 * 512 + 999 * mib);
+        let m = table(false, &[entry(false, 1, mib, 100 * mib)]);
+        assert_eq!(room_end(&m, 0, 500 * mib, 512), 500 * mib);
+        let longer = with_length(&t, 0, 200 * mib);
+        assert_eq!(le64(&longer, HEAD + 16), 200 * mib);
+        assert_eq!(longer[HEAD + 28], 1);
+        assert_eq!(le64(&longer, HEAD + ENTRY + 16), 10 * mib);
+    }
 
     #[test]
     fn a_gpt_entry_is_removed_and_the_rest_kept() {

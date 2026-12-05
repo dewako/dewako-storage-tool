@@ -209,6 +209,32 @@ pub(crate) mod sys {
         Ok(out)
     }
 
+    /// Like `ioctl`, but an answer that did not fit (ERROR_MORE_DATA) is returned as far
+    /// as it goes, with `true`, so the caller can ask for the rest.
+    pub fn ioctl_more(file: &File, code: u32, input: &[u8], output: usize) -> std::io::Result<(Vec<u8>, bool)> {
+        let mut out = vec![0u8; output];
+        let mut returned = 0u32;
+        // SAFETY: both buffers live for the whole call and their lengths are passed with them.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                code,
+                input.as_ptr().cast(),
+                input.len() as u32,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        let more = ok == 0 && std::io::Error::last_os_error().raw_os_error() == Some(234);
+        if ok == 0 && !more {
+            return Err(std::io::Error::last_os_error());
+        }
+        out.truncate(returned as usize);
+        Ok((out, more))
+    }
+
     /// Opens a device only to ask it questions; needs no administrator rights.
     pub fn query_handle(path: &str) -> std::io::Result<File> {
         OpenOptions::new().access_mode(0).share_mode(7).open(path)
