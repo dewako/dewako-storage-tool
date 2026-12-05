@@ -10,6 +10,8 @@ type Part = {
 type Disk = {
   number: number; id: string; model: string; size: number; style: string; system: boolean;
   readonly: boolean; largest_free: number; partitions: Part[];
+  /** False when the disk did not answer within a few seconds. */
+  responding?: boolean;
 };
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
@@ -24,7 +26,8 @@ type Menu = { x: number; y: number; disk: Disk; part?: Part };
 
 /** Why changes are off for this disk or partition, or "" when they are allowed. */
 const blocked = (disk: Disk, part?: Part) =>
-  disk.system ? "The Windows disk is locked." : disk.readonly ? "This disk is read-only."
+  disk.responding === false ? "This disk is not responding, so Windows cannot change it right now."
+  : disk.system ? "The Windows disk is locked." : disk.readonly ? "This disk is read-only."
     : part?.locked ? "This partition is protected." : "";
 
 const actionsFor = (disk: Disk, part?: Part) =>

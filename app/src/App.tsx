@@ -263,7 +263,7 @@ function reportSections(drive: Drive, reading?: Reading): Section[] {
   const sections: Section[] = [
     { title: "Drive", rows: [
       ["Model", drive.name], ["Type", drive.media], ["Interface", drive.bus], ["Capacity", size(drive.size)],
-      ["Serial number", drive.serial || "—"], ["Firmware", drive.firmware || "—"], ["Windows status", drive.status],
+      ["Serial number", drive.serial || "—"], ["Firmware", drive.firmware || "—"], ["Windows status", drive.status || "—"],
     ] },
     { title: "Volumes", head: ["Letter", "Label", "File system", "Size", "Free"],
       rows: drive.volumes.map((v) => [v.letter, v.label, v.fs, size(v.size), size(v.free)]) },
@@ -393,7 +393,7 @@ function Overview({ drive, reading }: { drive: Drive; reading?: Reading }) {
             {reading?.error ? `Detailed health unavailable: ${reading.error}` : "Reading SMART data…"}
           </div>
         )}
-        <small>Windows reports this drive as {drive.status}.</small>
+        {drive.status && <small>Windows reports this drive as {drive.status}.</small>}
         </div>
         <Mood key={drive.id} percent={s?.health.percent} />
       </div>
@@ -639,7 +639,7 @@ export default function App() {
               {d.name}
               <small>{d.media} · {d.bus} · {size(d.size)}</small>
               <small>
-                {s ? "" : `Windows: ${d.status}`}
+                {s || !d.status ? "" : `Windows: ${d.status}`}
                 {s?.temperature != null && `Temperature ${s.temperature} °C`}
               </small>
               {/* An empty track means the drive gave no S.M.A.R.T. data to score. */}

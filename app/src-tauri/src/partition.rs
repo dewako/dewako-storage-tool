@@ -3,23 +3,6 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-const LAYOUT: &str = r#"
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$disks = foreach ($d in Get-Disk | Sort-Object Number) {
-  $parts = @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Sort-Object Offset | ForEach-Object {
-    $v = $_ | Get-Volume -ErrorAction SilentlyContinue
-    @{ number = $_.PartitionNumber; offset = $_.Offset; size = $_.Size; type = "$($_.Type)"
-       letter = "$($_.DriveLetter)".Trim([char]0); label = "$($v.FileSystemLabel)"; fs = "$($v.FileSystem)"; free = $v.SizeRemaining
-       locked = [bool]($_.IsBoot -or $_.IsSystem) }
-  })
-  @{ number = $d.Number; id = "$($d.UniqueId)"; model = "$($d.FriendlyName)".Trim(); size = $d.Size
-     style = "$($d.PartitionStyle)"; sector = $d.LogicalSectorSize; system = [bool]($d.IsBoot -or $d.IsSystem); readonly = [bool]$d.IsReadOnly
-     largest_free = $d.LargestFreeExtent; partitions = $parts }
-}
-ConvertTo-Json -InputObject @($disks) -Depth 5 -Compress
-"#;
-
 #[derive(Deserialize, Clone, Default)]
 pub struct Request {
     action: String,
@@ -42,7 +25,8 @@ const GUARD: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $d = Get-Disk -Number ([int]$env:P_DISK)
-if ("$($d.UniqueId)" -ne $env:P_ID) { throw 'The disk changed. Refresh and try again.' }
+$wid = switch ("$($d.PartitionStyle)") { 'GPT' { "$($d.Guid)" } 'MBR' { "$($d.Signature)" } default { '' } }
+if ($wid -ne $env:P_ID -or "$($d.Size)" -ne $env:P_DSIZE) { throw 'The disk changed. Refresh and try again.' }
 if ($d.IsBoot -or $d.IsSystem) { throw 'The Windows disk is locked.' }
 if ($env:P_PART) {
   $p = Get-Partition -DiskNumber $d.Number -PartitionNumber ([int]$env:P_PART)
@@ -84,6 +68,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         .flatten()
         .find(|d| d["number"].as_u64() == Some(request.disk))
         .ok_or("That disk is no longer connected.")?;
+    if disk["responding"] == false {
+        return Err("This disk is not responding.".into());
+    }
     if request.id.is_empty() || disk["id"] != request.id.as_str() {
         return Err("The disk changed. Refresh and try again.".into());
     }
@@ -100,7 +87,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
 
     let mut env = vec![
         ("P_DISK", request.disk.to_string()),
-        ("P_ID", request.id.clone()),
+        // The disk's GPT GUID or MBR signature and size, as Get-Disk shows them.
+        ("P_ID", disk["windows_id"].as_str().unwrap_or("").to_string()),
+        ("P_DSIZE", disk["size"].as_u64().unwrap_or(0).to_string()),
     ];
     let partitions = disk["partitions"]
         .as_array()
@@ -211,8 +200,12 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         "label" => {
             let label = request.label.clone().unwrap_or_default();
             check_label(&label, if partition["fs"] == "NTFS" { 32 } else { 11 })?;
+            if partition["volume"].as_str().unwrap_or("").is_empty() {
+                return Err("This partition has no volume to label.".into());
+            }
             env.push(("P_LABEL", label));
-            "$p | Get-Volume | Set-Volume -NewFileSystemLabel \"$env:P_LABEL\""
+            // The guard checks the partition; the label itself is set from Rust.
+            "$null = $p"
         }
         "resize" => {
             if partition["fs"] != "NTFS" {
@@ -249,13 +242,10 @@ fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Outp
     command.output().map_err(|e| e.to_string())
 }
 
+/// Read from the drivers, so a stalled drive elsewhere cannot hold the layout up.
 #[tauri::command(async)]
 pub fn disk_layout() -> Result<Value, String> {
-    let out = powershell(LAYOUT, &[])?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("Unreadable disk layout: {e}"))
+    Ok(crate::disks::layout())
 }
 
 #[tauri::command(async)]
@@ -265,7 +255,23 @@ pub fn apply_partition(request: Request) -> Result<(), String> {
     let _guard = BUSY
         .try_lock()
         .map_err(|_| "Another change is still running.")?;
-    let (command, env) = plan(&request, &disk_layout()?)?;
+    let layout = disk_layout()?;
+    let (command, env) = plan(&request, &layout)?;
+    if request.action == "label" {
+        // Renaming cannot lose data, and plan has just matched the partition against a
+        // fresh layout, so this skips Windows' storage commands, which a stalled drive
+        // elsewhere can hold up for a minute.
+        let volume = layout
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["number"].as_u64() == Some(request.disk))
+            .flat_map(|d| d["partitions"].as_array().into_iter().flatten())
+            .find(|p| p["number"].as_u64() == request.partition && p["offset"].as_u64() == request.offset)
+            .and_then(|p| p["volume"].as_str())
+            .ok_or("The partition changed. Refresh and try again.")?;
+        return crate::disks::set_label(volume, request.label.as_deref().unwrap_or(""));
+    }
     // P_PART is cleared unless this request names a partition.
     let mut all = vec![("P_PART", String::new())];
     all.extend(env);
@@ -295,7 +301,8 @@ fn tool_script(letter: &str, tool: &str, layout: &Value) -> Result<&'static str,
     }
     match tool {
         "check" => Ok("Repair-Volume -DriveLetter $env:P_LETTER -Scan"),
-        "optimize" => Ok("Optimize-Volume -DriveLetter $env:P_LETTER -Verbose 4>&1"),
+        // defrag.exe does what Optimize-Volume does, without first listing every volume.
+        "optimize" => Ok(r#"& "$env:SystemRoot\System32\defrag.exe" "$($env:P_LETTER):" /O"#),
         other => Err(format!("Unknown tool: {other}")),
     }
 }
@@ -343,6 +350,54 @@ mod tests {
             confirm: "yes".into(),
             ..Request::default()
         }
+    }
+
+    /// Runs every change on a real spare or virtual disk, through the same path as the
+    /// app. Run elevated with DEWAKO_PART_DISK set to the disk number:
+    /// `cargo test real_partition_changes -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_partition_changes() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let ours = |d: &Value| {
+            d["partitions"].as_array().unwrap().iter()
+                .find(|p| p["type"] == "Basic" || p["type"] == "IFS").cloned()
+        };
+        let run = |action: &str, edit: &dyn Fn(&mut Request)| {
+            let d = disk();
+            let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                confirm: "yes".into(), ..Request::default() };
+            if let Some(p) = ours(&d) {
+                (r.partition, r.offset) = (p["number"].as_u64(), p["offset"].as_u64());
+            }
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<8} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result.unwrap();
+            let after = ours(&disk());
+            println!("         now: {}", after.as_ref().map_or("no partition".into(), |p| p.to_string()));
+            after
+        };
+        let made = run("create", &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Made".into()))).unwrap();
+        assert_eq!((made["fs"].as_str(), made["label"].as_str()), (Some("NTFS"), Some("Made")));
+        let named = run("label", &|r| r.label = Some("Renamed".into())).unwrap();
+        assert_eq!(named["label"], "Renamed");
+        let used: Vec<String> = disk_layout().unwrap().as_array().unwrap().iter()
+            .flat_map(|d| d["partitions"].as_array().unwrap().clone())
+            .filter_map(|p| p["letter"].as_str().map(String::from)).collect();
+        let free = ('M'..='Y').map(String::from).find(|l| !used.contains(l)).unwrap();
+        let lettered = run("letter", &|r| r.letter = Some(free.clone())).unwrap();
+        assert_eq!(lettered["letter"].as_str(), Some(free.as_str()));
+        let unlettered = run("unletter", &|_| {}).unwrap();
+        assert_eq!(unlettered["letter"], "");
+        let formatted = run("format", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Fresh".into()))).unwrap();
+        assert_eq!((formatted["fs"].as_str(), formatted["label"].as_str()), (Some("exFAT"), Some("Fresh")));
+        assert!(run("delete", &|_| {}).is_none());
     }
 
     #[test]

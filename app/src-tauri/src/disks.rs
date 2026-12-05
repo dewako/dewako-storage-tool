@@ -1,7 +1,8 @@
-//! A fast disk list read straight from the disk drivers, without Windows' storage
-//! management service. That service waits for every device, so one stalled USB drive
-//! can hold up the whole list for a minute. Here each disk gets its own short time
-//! limit, and a disk that does not answer is listed as not responding.
+//! Disks, partitions and volumes read straight from the drivers, without Windows'
+//! storage management service. That service rebuilds its picture of every device
+//! whenever one changes, and waits for all of them: one USB drive that keeps resetting
+//! makes any of its queries take about a minute. Here each disk and volume gets its own
+//! short time limit, and one that does not answer is shown as not responding.
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs::File;
@@ -9,9 +10,10 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// How long one disk or drive letter may take to answer.
+/// How long one disk or volume may take to answer.
 const LIMIT: Duration = Duration::from_secs(3);
 const MAX_DISKS: u32 = 64;
+const MIB: u64 = 1 << 20;
 
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
@@ -21,6 +23,10 @@ const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
 const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
 
+fn le16(b: &[u8], at: usize) -> u16 {
+    b.get(at..at + 2)
+        .map_or(0, |s| u16::from_le_bytes(s.try_into().unwrap_or_default()))
+}
 fn le32(b: &[u8], at: usize) -> u32 {
     b.get(at..at + 4)
         .map_or(0, |s| u32::from_le_bytes(s.try_into().unwrap_or_default()))
@@ -28,6 +34,22 @@ fn le32(b: &[u8], at: usize) -> u32 {
 fn le64(b: &[u8], at: usize) -> u64 {
     b.get(at..at + 8)
         .map_or(0, |s| u64::from_le_bytes(s.try_into().unwrap_or_default()))
+}
+
+/// A GUID in Windows' byte order, written the way Windows prints it.
+fn guid(b: &[u8]) -> String {
+    if b.len() < 16 {
+        return String::new();
+    }
+    let tail: String = b[8..16].iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{:08x}-{:04x}-{:04x}-{}-{}",
+        le32(b, 0),
+        le16(b, 4),
+        le16(b, 6),
+        &tail[..4],
+        &tail[4..]
+    )
 }
 
 #[cfg(windows)]
@@ -49,6 +71,22 @@ mod sys {
             returned: *mut u32,
             overlapped: *mut c_void,
         ) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            label: *mut u16,
+            label_size: u32,
+            serial: *mut u32,
+            max_name: *mut u32,
+            flags: *mut u32,
+            fs: *mut u16,
+            fs_size: u32,
+        ) -> i32;
+        fn GetDiskFreeSpaceExW(root: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+        fn SetVolumeLabelW(root: *const u16, label: *const u16) -> i32;
+        fn FindFirstVolumeW(name: *mut u16, length: u32) -> isize;
+        fn FindNextVolumeW(find: isize, name: *mut u16, length: u32) -> i32;
+        fn FindVolumeClose(find: isize) -> i32;
+        fn GetVolumePathNamesForVolumeNameW(volume: *const u16, names: *mut u16, length: u32, needed: *mut u32) -> i32;
     }
 
     #[link(name = "advapi32")]
@@ -62,6 +100,14 @@ mod sys {
             data: *mut c_void,
             size: *mut u32,
         ) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+    fn text(buffer: &[u16]) -> String {
+        let length = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..length])
     }
 
     pub fn ioctl(file: &File, code: u32, input: &[u8], output: usize) -> std::io::Result<Vec<u8>> {
@@ -94,7 +140,6 @@ mod sys {
 
     /// The volume Windows booted from, such as \Device\HarddiskVolume1.
     pub fn system_partition() -> Option<String> {
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (key, value) = (wide(r"SYSTEM\Setup"), wide("SystemPartition"));
         let mut buffer = [0u16; 260];
         let mut size = (buffer.len() * 2) as u32;
@@ -110,15 +155,87 @@ mod sys {
                 &mut size,
             )
         };
-        if status != 0 {
+        (status == 0).then(|| text(&buffer))
+    }
+
+    /// Every volume as `\\?\Volume{...}\`, with its drive letters such as `D:`. This asks
+    /// only Windows' mount manager, never a disk, so it cannot stall on one.
+    pub fn volume_names() -> Vec<(String, Vec<String>)> {
+        let mut found = Vec::new();
+        let mut name = [0u16; 64];
+        // SAFETY: the buffer is passed with its length in characters.
+        let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
+        if find == -1 {
+            return found;
+        }
+        loop {
+            let volume = text(&name);
+            let mut paths = vec![0u16; 1024];
+            let mut needed = 0u32;
+            let path = wide(&volume);
+            // SAFETY: the buffer is passed with its length in characters.
+            let ok = unsafe {
+                GetVolumePathNamesForVolumeNameW(path.as_ptr(), paths.as_mut_ptr(), paths.len() as u32, &mut needed)
+            };
+            let letters = if ok == 0 {
+                Vec::new()
+            } else {
+                paths
+                    .split(|c| *c == 0)
+                    .map(String::from_utf16_lossy)
+                    .take_while(|p| !p.is_empty())
+                    .filter(|p| p.len() == 3 && p.ends_with(":\\"))
+                    .map(|p| p[..2].to_string())
+                    .collect()
+            };
+            found.push((volume, letters));
+            // SAFETY: as above.
+            if unsafe { FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) } == 0 {
+                break;
+            }
+        }
+        // SAFETY: `find` came from FindFirstVolumeW.
+        unsafe { FindVolumeClose(find) };
+        found
+    }
+
+    /// Label, file system, size and free bytes of a volume root such as `D:\`.
+    pub fn volume(root: &str) -> Option<(String, String, u64, u64)> {
+        let root = wide(root);
+        let (mut label, mut fs) = ([0u16; 261], [0u16; 261]);
+        // SAFETY: every buffer is passed with its length in characters.
+        let named = unsafe {
+            GetVolumeInformationW(
+                root.as_ptr(),
+                label.as_mut_ptr(),
+                label.len() as u32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs.as_mut_ptr(),
+                fs.len() as u32,
+            )
+        };
+        if named == 0 {
             return None;
         }
-        let length = buffer.iter().position(|c| *c == 0).unwrap_or(0);
-        Some(String::from_utf16_lossy(&buffer[..length]))
+        let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+        // SAFETY: the three outputs are plain integers owned by this frame.
+        unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut available, &mut total, &mut free) };
+        Some((text(&label), text(&fs), total, free))
+    }
+
+    pub fn set_label(root: &str, label: &str) -> std::io::Result<()> {
+        let (root, label) = (wide(root), wide(label));
+        // SAFETY: both strings are NUL-terminated and live for the call.
+        if unsafe { SetVolumeLabelW(root.as_ptr(), label.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
-/// Runs `work` on its own thread and gives up after `LIMIT`. A disk that is still busy
+/// Runs `work` on its own thread and gives up after `LIMIT`. Something that is still busy
 /// with an earlier question is not asked again, so stalled threads cannot pile up.
 fn with_limit<T: Send + 'static>(key: String, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     static BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -137,6 +254,17 @@ fn with_limit<T: Send + 'static>(key: String, work: impl FnOnce() -> T + Send + 
     receive.recv_timeout(LIMIT).ok()
 }
 
+/// Runs several jobs at once, each with its own time limit.
+fn all_with_limit<T: Send + 'static>(
+    jobs: Vec<(String, Box<dyn FnOnce() -> T + Send + 'static>)>,
+) -> Vec<Option<T>> {
+    let handles: Vec<_> = jobs
+        .into_iter()
+        .map(|(key, work)| std::thread::spawn(move || with_limit(key, work)))
+        .collect();
+    handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+}
+
 fn text_at(descriptor: &[u8], offset: u32) -> String {
     let start = offset as usize;
     if start == 0 || start >= descriptor.len() {
@@ -149,6 +277,7 @@ fn text_at(descriptor: &[u8], offset: u32) -> String {
     String::from_utf8_lossy(&descriptor[start..end]).trim().to_string()
 }
 
+/// The names Get-PhysicalDisk uses, which the rest of the app expects.
 fn bus_name(code: u32) -> &'static str {
     match code {
         1 => "SCSI",
@@ -159,27 +288,71 @@ fn bus_name(code: u32) -> &'static str {
         11 => "SATA",
         12 => "SD",
         13 => "MMC",
-        15 => "Virtual",
+        15 => "File Backed Virtual",
         17 => "NVMe",
-        _ => "Other",
+        _ => "Unknown",
     }
 }
 
-/// What a disk's driver reports, before Windows-wide facts such as letters are added.
+/// The type names Get-Partition uses, which the partition checks rely on.
+fn gpt_kind(type_guid: &str) -> &'static str {
+    match type_guid {
+        "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => "Basic",
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae" => "Reserved",
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => "System",
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => "Recovery",
+        _ => "Unknown",
+    }
+}
+
+fn mbr_kind(code: u8) -> &'static str {
+    match code {
+        0x01 => "FAT12",
+        0x04 | 0x06 => "FAT16",
+        0x05 => "Extended",
+        0x07 => "IFS",
+        0x0B => "FAT32",
+        0x0C => "FAT32 XINT13",
+        0x0E => "XINT13",
+        0x0F => "XINT13 Extended",
+        0x27 => "Recovery",
+        _ => "Unknown",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Part {
+    number: u32,
+    offset: u64,
+    size: u64,
+    kind: &'static str,
+    /// The MBR active flag.
+    active: bool,
+}
+
+/// What a disk's driver reports.
 #[derive(Debug, Default, PartialEq)]
 struct Facts {
     model: String,
     serial: String,
+    firmware: String,
     bus: &'static str,
+    media: &'static str,
     size: u64,
     sector: u64,
     readonly: bool,
     style: &'static str,
+    /// The disk's GPT GUID or MBR signature in hex, part of the app's own disk id.
     disk_id: String,
+    /// The same, as Get-Disk prints it: GPT `{guid}` or the MBR signature in decimal.
+    windows_id: String,
+    /// Where partitions may go.
+    usable: (u64, u64),
+    parts: Vec<Part>,
 }
 
-/// Decodes the drive descriptor, geometry and layout replies.
-fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: bool) -> Facts {
+/// Decodes the driver replies for one disk.
+fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: bool, seek_penalty: Option<bool>) -> Facts {
     let vendor = text_at(descriptor, le32(descriptor, 12));
     let product = text_at(descriptor, le32(descriptor, 16));
     let model = if vendor.is_empty() || product.starts_with(&vendor) {
@@ -187,24 +360,75 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
     } else {
         format!("{vendor} {product}")
     };
-    let (style, disk_id) = match layout {
-        Some(l) if le32(l, 0) == 0 => ("MBR", format!("{:08X}", le32(l, 8))),
-        Some(l) if le32(l, 0) == 1 && l.len() >= 24 => (
-            "GPT",
-            l[8..24].iter().map(|b| format!("{b:02X}")).collect(),
-        ),
-        _ => ("RAW", String::new()),
-    };
-    Facts {
+    let size = le64(geometry, 24);
+    let sector = u64::from(le32(geometry, 20));
+    let mut facts = Facts {
         model,
         serial: text_at(descriptor, le32(descriptor, 24)),
+        firmware: text_at(descriptor, le32(descriptor, 20)),
         bus: bus_name(le32(descriptor, 28)),
-        size: le64(geometry, 24),
-        sector: u64::from(le32(geometry, 20)),
+        media: match seek_penalty {
+            Some(true) => "HDD",
+            Some(false) => "SSD",
+            None => "Unspecified",
+        },
+        size,
+        sector,
         readonly: !writable,
-        style,
-        disk_id,
+        style: "RAW",
+        usable: (sector, size),
+        ..Facts::default()
+    };
+    let Some(l) = layout else { return facts };
+    match le32(l, 0) {
+        0 => {
+            facts.style = "MBR";
+            facts.disk_id = format!("{:08X}", le32(l, 8));
+            facts.windows_id = le32(l, 8).to_string();
+        }
+        1 if l.len() >= 48 => {
+            facts.style = "GPT";
+            facts.disk_id = l[8..24].iter().map(|b| format!("{b:02X}")).collect();
+            facts.windows_id = format!("{{{}}}", guid(&l[8..24]));
+            let start = le64(l, 24);
+            facts.usable = (start, start + le64(l, 32));
+        }
+        _ => return facts,
     }
+    for i in 0..le32(l, 4) as usize {
+        let Some(e) = l.get(48 + 144 * i..48 + 144 * (i + 1)) else { break };
+        let (number, size) = (le32(e, 24), le64(e, 16));
+        // Unused MBR slots and extended containers have no number.
+        if number == 0 || size == 0 {
+            continue;
+        }
+        let (kind, active) = if le32(e, 0) == 1 {
+            (gpt_kind(&guid(&e[32..48])), false)
+        } else {
+            (mbr_kind(e[32]), e[33] != 0)
+        };
+        facts.parts.push(Part { number, offset: le64(e, 8), size, kind, active });
+    }
+    facts.parts.sort_by_key(|p| p.offset);
+    facts
+}
+
+/// The largest free gap, starting on a 1 MiB boundary, rounded down to whole MiB.
+fn largest_free(parts: &[Part], usable: (u64, u64)) -> u64 {
+    let mut cursor = usable.0;
+    let mut best = 0;
+    let mut gap = |from: u64, to: u64| {
+        let start = from.div_ceil(MIB) * MIB;
+        if to > start {
+            best = best.max((to - start) / MIB * MIB);
+        }
+    };
+    for p in parts {
+        gap(cursor, p.offset);
+        cursor = cursor.max(p.offset + p.size);
+    }
+    gap(cursor, usable.1);
+    best
 }
 
 #[cfg(windows)]
@@ -216,100 +440,253 @@ fn read_disk(number: u32) -> Option<Facts> {
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).ok()?;
     let layout = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024).ok();
     let writable = sys::ioctl(&disk, IOCTL_DISK_IS_WRITABLE, &[], 0).is_ok();
-    Some(decode(&descriptor, &geometry, layout.as_deref(), writable))
+    // StorageDeviceSeekPenaltyProperty: whether the drive has moving heads.
+    let mut query = [0u8; 12];
+    query[0] = 7;
+    let seek = sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &query, 12)
+        .ok()
+        .filter(|r| r.len() > 8)
+        .map(|r| r[8] != 0);
+    Some(decode(&descriptor, &geometry, layout.as_deref(), writable, seek))
 }
 
-/// The disks a volume lives on.
+/// Where a volume lives: (disk, starting offset) for each piece of it.
 #[cfg(windows)]
-fn volume_disks(path: &str) -> Option<Vec<u32>> {
+fn volume_extents(path: &str) -> Option<Vec<(u32, u64)>> {
     let volume = sys::query_handle(path).ok()?;
     let extents = sys::ioctl(&volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 32).ok()?;
     let count = le32(&extents, 0) as usize;
-    Some((0..count).map(|i| le32(&extents, 8 + 24 * i)).collect())
+    Some(
+        (0..count)
+            .map(|i| (le32(&extents, 8 + 24 * i), le64(&extents, 16 + 24 * i)))
+            .collect(),
+    )
 }
 
-/// Lists the disks, as a JSON array shaped like `partition::disk_layout`'s disks.
+struct Volume {
+    /// `\\?\Volume{...}\`
+    path: String,
+    letters: Vec<String>,
+    extents: Vec<(u32, u64)>,
+}
+
+struct Scan {
+    /// None when the disk did not answer in time.
+    disks: Vec<(u32, Option<Facts>)>,
+    volumes: Vec<Volume>,
+    /// The disks holding Windows and its boot partition; None if unknown.
+    system: Option<Vec<u32>>,
+}
+
 #[cfg(windows)]
-pub fn list() -> Value {
-    let disks: Vec<_> = (0..MAX_DISKS)
-        .map(|n| (n, std::thread::spawn(move || with_limit(format!("disk {n}"), move || read_disk(n)))))
+fn scan() -> Scan {
+    let disk_jobs: Vec<(String, Box<dyn FnOnce() -> Option<Facts> + Send>)> = (0..MAX_DISKS)
+        .map(|n| (format!("disk {n}"), Box::new(move || read_disk(n)) as Box<dyn FnOnce() -> _ + Send>))
         .collect();
-    let mut letters: Vec<(u32, String)> = Vec::new();
-    let present = {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            safe fn GetLogicalDrives() -> u32;
-        }
-        GetLogicalDrives()
-    };
-    let lookups: Vec<_> = (0..26u8)
-        .filter(|i| present & (1 << i) != 0)
-        .map(|i| {
-            let letter = format!("{}:", char::from(b'A' + i));
-            let path = format!(r"\\.\{letter}");
-            (letter.clone(), std::thread::spawn(move || with_limit(letter, move || volume_disks(&path))))
+    let names = sys::volume_names();
+    let volume_jobs: Vec<(String, Box<dyn FnOnce() -> Extents + Send>)> = names
+        .iter()
+        .map(|(path, _)| {
+            let device = path.trim_end_matches('\\').to_string();
+            (format!("extents {path}"), Box::new(move || volume_extents(&device)) as Box<dyn FnOnce() -> _ + Send>)
         })
         .collect();
-    for (letter, handle) in lookups {
-        for disk in handle.join().ok().flatten().flatten().unwrap_or_default() {
-            letters.push((disk, letter.clone()));
-        }
-    }
-
-    // The disks holding Windows and its boot partition. If they cannot be found,
-    // every disk counts as one, so nothing can be overwritten by mistake.
-    let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let boot = sys::system_partition().map(|p| format!(r"\\?\GLOBALROOT{p}"));
-    let found = with_limit("system".into(), move || {
-        let mut disks = volume_disks(&format!(r"\\.\{windows}"))?;
-        if let Some(boot) = boot {
-            disks.extend(volume_disks(&boot).unwrap_or_default());
-        }
-        Some(disks)
-    })
-    .flatten();
+    type Extents = Option<Vec<(u32, u64)>>;
+    let boot_job: Vec<(String, Box<dyn FnOnce() -> Extents + Send>)> = vec![(
+        "boot volume".to_string(),
+        Box::new(move || boot.and_then(|b| volume_extents(&b))) as Box<dyn FnOnce() -> _ + Send>,
+    )];
+    // All three groups run at the same time.
+    let (disks, (extents, boot)) = std::thread::scope(|s| {
+        let v = s.spawn(|| all_with_limit(volume_jobs));
+        let b = s.spawn(|| all_with_limit(boot_job));
+        let d = all_with_limit(disk_jobs);
+        (d, (v.join().unwrap_or_default(), b.join().unwrap_or_default()))
+    });
 
-    let mut list = Vec::new();
-    for (number, handle) in disks {
-        let system = found.as_ref().is_none_or(|d| d.contains(&number));
-        let facts = match handle.join().ok().flatten() {
-            // Out of time. Listed so the user can see it, but locked.
-            None => {
-                list.push(json!({"number": number, "responding": false, "model": "", "id": "",
-                    "size": 0, "sector": 0, "system": true, "readonly": true, "letters": []}));
-                continue;
-            }
-            // No such disk, or no media in it.
-            Some(None) => continue,
-            Some(Some(facts)) => facts,
-        };
-        let mine: Vec<&String> = letters.iter().filter(|(d, _)| *d == number).map(|(_, l)| l).collect();
-        list.push(json!({
-            "number": number,
-            "responding": true,
-            "id": format!("{}|{}|{}", facts.serial, facts.size, facts.disk_id),
-            "model": facts.model,
-            "serial": facts.serial,
-            "bus": facts.bus,
-            "size": facts.size,
-            "sector": facts.sector,
-            "style": facts.style,
-            "system": system,
-            "readonly": facts.readonly,
-            "letters": mine,
-        }));
+    let volumes: Vec<Volume> = names
+        .into_iter()
+        .zip(extents)
+        .map(|((path, letters), extents)| Volume { path, letters, extents: extents.flatten().unwrap_or_default() })
+        .collect();
+    let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+    let system = volumes
+        .iter()
+        .find(|v| v.letters.contains(&windows))
+        .filter(|v| !v.extents.is_empty())
+        .map(|v| {
+            let mut disks: Vec<u32> = v.extents.iter().map(|e| e.0).collect();
+            let boot: Vec<(u32, u64)> = boot.into_iter().next().flatten().flatten().unwrap_or_default();
+            disks.extend(boot.iter().map(|e| e.0));
+            disks
+        });
+    Scan {
+        disks: (0..MAX_DISKS)
+            .zip(disks)
+            // Some(None) is a disk that does not exist or has no media: left out.
+            .filter_map(|(n, d)| match d {
+                None => Some((n, None)),
+                Some(None) => None,
+                Some(Some(facts)) => Some((n, Some(facts))),
+            })
+            .collect(),
+        volumes,
+        system,
     }
-    Value::Array(list)
 }
 
 #[cfg(not(windows))]
+fn scan() -> Scan {
+    Scan { disks: Vec::new(), volumes: Vec::new(), system: None }
+}
+
+impl Scan {
+    /// If Windows' disks could not be found, every disk counts as one, so nothing
+    /// can be overwritten by mistake.
+    fn is_system(&self, disk: u32) -> bool {
+        self.system.as_ref().is_none_or(|d| d.contains(&disk))
+    }
+    fn letters(&self, disk: u32) -> Vec<&String> {
+        self.volumes
+            .iter()
+            .filter(|v| v.extents.iter().any(|e| e.0 == disk))
+            .flat_map(|v| &v.letters)
+            .collect()
+    }
+    fn volume_at(&self, disk: u32, offset: u64) -> Option<&Volume> {
+        self.volumes.iter().find(|v| v.extents.contains(&(disk, offset)))
+    }
+}
+
+fn app_id(facts: &Facts) -> String {
+    format!("{}|{}|{}", facts.serial, facts.size, facts.disk_id)
+}
+
+/// Lists the disks for the Clone tab.
 pub fn list() -> Value {
-    Value::Array(Vec::new())
+    let scan = scan();
+    let list = scan.disks.iter().map(|(number, facts)| match facts {
+        None => json!({"number": number, "responding": false, "model": "", "id": "",
+            "size": 0, "sector": 0, "system": true, "readonly": true, "letters": []}),
+        Some(f) => json!({
+            "number": number, "responding": true, "id": app_id(f), "model": f.model,
+            "serial": f.serial, "bus": f.bus, "size": f.size, "sector": f.sector,
+            "style": f.style, "system": scan.is_system(*number), "readonly": f.readonly,
+            "letters": scan.letters(*number),
+        }),
+    });
+    Value::Array(list.collect())
 }
 
 #[tauri::command(async)]
 pub fn fast_disks() -> Value {
     list()
+}
+
+/// Label, file system, size and free space for each volume root, read in parallel.
+/// A volume that does not answer in time gets None.
+pub fn volumes(roots: &[String]) -> Vec<Option<(String, String, u64, u64)>> {
+    #[cfg(windows)]
+    {
+        let jobs = roots
+            .iter()
+            .map(|root| {
+                let root = root.clone();
+                (format!("volume {root}"), Box::new(move || sys::volume(&root)) as Box<dyn FnOnce() -> _ + Send>)
+            })
+            .collect();
+        all_with_limit(jobs).into_iter().map(Option::flatten).collect()
+    }
+    #[cfg(not(windows))]
+    roots.iter().map(|_| None).collect()
+}
+
+/// The Partitions tab's layout, in the shape `partition::plan` checks.
+pub fn layout() -> Value {
+    let scan = scan();
+    let roots: Vec<String> = scan.volumes.iter().map(|v| v.path.clone()).collect();
+    let infos = volumes(&roots);
+    let info = |path: &str| roots.iter().position(|r| r == path).and_then(|i| infos[i].clone());
+    let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+
+    let list = scan.disks.iter().map(|(number, facts)| {
+        let Some(f) = facts else {
+            return json!({"number": number, "id": "", "model": "Not responding", "size": 0, "style": "",
+                "sector": 0, "system": false, "readonly": true, "responding": false,
+                "largest_free": 0, "partitions": []});
+        };
+        let system = scan.is_system(*number);
+        let parts: Vec<Value> = f
+            .parts
+            .iter()
+            .map(|p| {
+                let volume = scan.volume_at(*number, p.offset);
+                let letter = volume.and_then(|v| v.letters.first()).map(|l| l[..1].to_string());
+                let (label, fs, free) = match volume.and_then(|v| info(&v.path)) {
+                    Some((label, fs, _, free)) => (label, fs, json!(free)),
+                    None => (String::new(), String::new(), Value::Null),
+                };
+                let holds_windows = volume.is_some_and(|v| v.letters.contains(&windows));
+                json!({
+                    "number": p.number, "offset": p.offset, "size": p.size, "type": p.kind,
+                    "letter": letter.unwrap_or_default(), "volume": volume.map(|v| v.path.as_str()).unwrap_or(""),
+                    "label": label, "fs": fs, "free": free,
+                    "locked": p.kind == "System" || holds_windows || (system && p.active),
+                })
+            })
+            .collect();
+        json!({
+            "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
+            "size": f.size, "style": f.style, "sector": f.sector, "system": system,
+            "readonly": f.readonly, "responding": true,
+            "largest_free": if f.style == "RAW" { 0 } else { largest_free(&f.parts, f.usable) },
+            "partitions": parts,
+        })
+    });
+    Value::Array(list.collect())
+}
+
+/// The sidebar's drive list, in the shape it had when it came from Get-PhysicalDisk.
+pub fn drives() -> Value {
+    let scan = scan();
+    let lettered: Vec<&Volume> = scan.volumes.iter().filter(|v| !v.letters.is_empty()).collect();
+    let roots: Vec<String> = lettered.iter().map(|v| v.path.clone()).collect();
+    let infos = volumes(&roots);
+    let list = scan.disks.iter().map(|(number, facts)| {
+        let Some(f) = facts else {
+            return json!({"id": number, "name": format!("Disk {number}"), "media": "Unspecified",
+                "bus": "Unknown", "size": 0, "status": "Not responding", "serial": "", "firmware": "",
+                "volumes": []});
+        };
+        let mut vols = Vec::new();
+        for (v, info) in lettered.iter().zip(&infos) {
+            let (Some((label, fs, size, free)), true) = (info, v.extents.iter().any(|e| e.0 == *number)) else {
+                continue;
+            };
+            for letter in &v.letters {
+                vols.push(json!({"letter": letter, "label": label, "fs": fs, "size": size, "free": free}));
+            }
+        }
+        json!({
+            "id": number, "name": f.model, "media": f.media, "bus": f.bus, "size": f.size,
+            "status": "", "serial": f.serial, "firmware": f.firmware, "volumes": vols,
+        })
+    });
+    Value::Array(list.collect())
+}
+
+#[cfg(windows)]
+pub fn set_label(root: &str, label: &str) -> Result<(), String> {
+    let (root, label) = (root.to_string(), label.to_string());
+    with_limit(format!("volume {root}"), move || sys::set_label(&root, &label))
+        .ok_or("The volume did not answer.")?
+        .map_err(|e| format!("Could not change the label: {e}. (This needs administrator rights.)"))
+}
+
+#[cfg(not(windows))]
+pub fn set_label(_root: &str, _label: &str) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
 }
 
 /// Takes a disk offline or back online until the next restart, through the handle
@@ -333,7 +710,7 @@ pub fn reread(disk: &File) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn descriptor(vendor: &str, product: &str, serial: &str, bus: u32) -> Vec<u8> {
+    fn descriptor(vendor: &str, product: &str, revision: &str, serial: &str, bus: u32) -> Vec<u8> {
         let mut d = vec![0u8; 40];
         let add = |d: &mut Vec<u8>, at: usize, text: &str| {
             if text.is_empty() {
@@ -346,6 +723,7 @@ mod tests {
         };
         add(&mut d, 12, vendor);
         add(&mut d, 16, product);
+        add(&mut d, 20, revision);
         add(&mut d, 24, serial);
         d[28..32].copy_from_slice(&bus.to_le_bytes());
         d
@@ -358,53 +736,107 @@ mod tests {
         g
     }
 
+    /// GUID bytes for a GUID string, in Windows' byte order.
+    fn guid_bytes(text: &str) -> [u8; 16] {
+        let hex: String = text.chars().filter(|c| *c != '-').collect();
+        let b: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let mut out = [0u8; 16];
+        out[..4].copy_from_slice(&[b[3], b[2], b[1], b[0]]);
+        out[4..6].copy_from_slice(&[b[5], b[4]]);
+        out[6..8].copy_from_slice(&[b[7], b[6]]);
+        out[8..].copy_from_slice(&b[8..]);
+        out
+    }
+
+    fn entry(gpt: bool, number: u32, offset: u64, size: u64, kind: &[u8]) -> Vec<u8> {
+        let mut e = vec![0u8; 144];
+        e[0] = u8::from(gpt);
+        e[8..16].copy_from_slice(&offset.to_le_bytes());
+        e[16..24].copy_from_slice(&size.to_le_bytes());
+        e[24..28].copy_from_slice(&number.to_le_bytes());
+        e[32..32 + kind.len()].copy_from_slice(kind);
+        e
+    }
+
     #[test]
-    fn a_gpt_disk_is_decoded() {
+    fn guids_print_as_windows_prints_them() {
+        let text = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+        assert_eq!(guid(&guid_bytes(text)), text);
+    }
+
+    #[test]
+    fn a_gpt_disk_and_its_partitions_are_decoded() {
+        let disk_guid = "b5bcd2ba-3ad4-440f-8d63-6dc14124f8b1";
         let mut layout = vec![0u8; 48];
         layout[0] = 1;
-        layout[8..24].copy_from_slice(&[0xAB; 16]);
-        let facts = decode(
-            &descriptor("", "Samsung SSD 970  ", " S123 ", 17),
-            &geometry(512_110_190_592, 512),
+        layout[4] = 4;
+        layout[8..24].copy_from_slice(&guid_bytes(disk_guid));
+        layout[24..32].copy_from_slice(&17408u64.to_le_bytes());
+        layout[32..40].copy_from_slice(&(1000 * MIB).to_le_bytes());
+        // Out of order on purpose: the result is sorted by offset.
+        layout.extend(entry(true, 3, 200 * MIB, 300 * MIB, &guid_bytes("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")));
+        layout.extend(entry(true, 1, MIB, 100 * MIB, &guid_bytes("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")));
+        layout.extend(entry(true, 2, 101 * MIB, 16 * MIB, &guid_bytes("e3c9e316-0b5c-4db8-817d-f92df00215ae")));
+        layout.extend(entry(true, 4, 900 * MIB, 50 * MIB, &guid_bytes("de94bba4-06d1-4d40-a16a-bfd50179d6ac")));
+        let f = decode(
+            &descriptor("", "Samsung SSD 970  ", "2B2QEXM7", " S123 ", 17),
+            &geometry(1001 * MIB, 512),
             Some(&layout),
             true,
+            Some(false),
         );
-        assert_eq!(
-            facts,
-            Facts {
-                model: "Samsung SSD 970".into(),
-                serial: "S123".into(),
-                bus: "NVMe",
-                size: 512_110_190_592,
-                sector: 512,
-                readonly: false,
-                style: "GPT",
-                disk_id: "AB".repeat(16),
-            }
-        );
+        assert_eq!((f.model.as_str(), f.serial.as_str(), f.firmware.as_str()), ("Samsung SSD 970", "S123", "2B2QEXM7"));
+        assert_eq!((f.bus, f.media, f.style, f.readonly), ("NVMe", "SSD", "GPT", false));
+        assert_eq!(f.windows_id, format!("{{{disk_guid}}}"));
+        assert_eq!(f.usable, (17408, 17408 + 1000 * MIB));
+        let kinds: Vec<_> = f.parts.iter().map(|p| (p.number, p.kind)).collect();
+        assert_eq!(kinds, [(1, "System"), (2, "Reserved"), (3, "Basic"), (4, "Recovery")]);
+        // Gaps: 117..200 MiB (83), 500..900 MiB (400), 950 MiB..end (50).
+        assert_eq!(largest_free(&f.parts, f.usable), 400 * MIB);
     }
 
     #[test]
-    fn mbr_raw_and_vendor_names_are_decoded() {
-        let mut mbr = vec![0u8; 48];
-        mbr[8..12].copy_from_slice(&0x6106_EAAEu32.to_le_bytes());
-        let facts = decode(&descriptor("WD", "Elements", "", 7), &geometry(1000, 4096), Some(&mbr), false);
-        assert_eq!((facts.model.as_str(), facts.bus), ("WD Elements", "USB"));
-        assert_eq!((facts.style, facts.disk_id.as_str(), facts.readonly), ("MBR", "6106EAAE", true));
-        let raw = decode(&descriptor("", "Blank", "", 99), &geometry(1, 512), None, true);
-        assert_eq!((raw.style, raw.bus, raw.disk_id.as_str()), ("RAW", "Other", ""));
+    fn mbr_partitions_skip_empty_slots_and_containers() {
+        let mut layout = vec![0u8; 48];
+        layout[4] = 4;
+        layout[8..12].copy_from_slice(&0x6106_EAAEu32.to_le_bytes());
+        let mut ntfs = entry(false, 1, MIB, 100 * MIB, &[0x07]);
+        ntfs[33] = 1; // active
+        layout.extend(ntfs);
+        layout.extend(entry(false, 0, 101 * MIB, 50 * MIB, &[0x0F])); // extended container
+        layout.extend(entry(false, 5, 102 * MIB, 40 * MIB, &[0x0C]));
+        layout.extend(entry(false, 0, 0, 0, &[0])); // unused
+        let f = decode(&descriptor("WD", "Elements", "", "", 7), &geometry(200 * MIB, 512), Some(&layout), false, Some(true));
+        assert_eq!((f.model.as_str(), f.bus, f.media), ("WD Elements", "USB", "HDD"));
+        assert_eq!((f.style, f.disk_id.as_str(), f.windows_id.as_str()), ("MBR", "6106EAAE", "1627843246"));
+        assert!(f.readonly);
+        assert_eq!(
+            f.parts,
+            [
+                Part { number: 1, offset: MIB, size: 100 * MIB, kind: "IFS", active: true },
+                Part { number: 5, offset: 102 * MIB, size: 40 * MIB, kind: "FAT32 XINT13", active: false },
+            ]
+        );
+        assert_eq!(largest_free(&f.parts, f.usable), 58 * MIB);
     }
 
-    /// Prints this computer's disks and how long reading them took:
-    /// `cargo test print_disks -- --ignored --nocapture`.
+    #[test]
+    fn a_blank_disk_has_no_partitions() {
+        let f = decode(&descriptor("", "Blank", "", "", 99), &geometry(64 * MIB, 4096), None, true, None);
+        assert_eq!((f.style, f.bus, f.media, f.sector), ("RAW", "Unknown", "Unspecified", 4096));
+        assert!(f.parts.is_empty() && f.windows_id.is_empty());
+        assert_eq!(largest_free(&[], (4096, 64 * MIB)), 63 * MIB);
+    }
+
+    /// Prints this computer's disks and how long each list took:
+    /// `cargo test time_disk_lists -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn print_disks() {
-        let started = std::time::Instant::now();
-        let disks = list();
-        println!("{:.2}s", started.elapsed().as_secs_f64());
-        for d in disks.as_array().unwrap() {
-            println!("{d}");
+    fn time_disk_lists() {
+        for (name, read) in [("clone list", list as fn() -> Value), ("partition layout", layout), ("drive list", drives)] {
+            let started = std::time::Instant::now();
+            let value = read();
+            println!("{name} {:.1}s: {value}", started.elapsed().as_secs_f64());
         }
     }
 

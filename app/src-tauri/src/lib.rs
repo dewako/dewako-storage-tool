@@ -219,21 +219,6 @@ fn run_hidden(program: &str, args: &[&str]) -> Result<std::process::Output, Stri
         .map_err(|e| format!("Could not run {program}: {e}"))
 }
 
-const DRIVE_QUERY: &str = r#"
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$drives = foreach ($d in Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId }) {
-  $volumes = @(Get-Partition -DiskNumber $d.DeviceId -ErrorAction SilentlyContinue |
-    Where-Object DriveLetter | ForEach-Object {
-      $v = Get-Volume -DriveLetter $_.DriveLetter -ErrorAction SilentlyContinue
-      if ($v) { @{ letter = "$($_.DriveLetter):"; label = "$($v.FileSystemLabel)"; fs = "$($v.FileSystem)"; size = $v.Size; free = $v.SizeRemaining } }
-    })
-  @{ id = [int]$d.DeviceId; name = "$($d.FriendlyName)"; media = "$($d.MediaType)"; bus = "$($d.BusType)"
-     size = $d.Size; status = "$($d.HealthStatus)"; serial = "$($d.SerialNumber)".Trim(); firmware = "$($d.FirmwareVersion)"; volumes = $volumes }
-}
-ConvertTo-Json -InputObject @($drives) -Depth 5 -Compress
-"#;
-
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -262,22 +247,13 @@ fn drive_signature() -> (u32, u32) {
     (0, 0)
 }
 
+/// Read from the drivers, so a stalled drive cannot hold the list up.
 #[tauri::command(async)]
 fn list_drives() -> Result<Value, String> {
     if !cfg!(windows) {
         return Err("Only Windows is supported so far.".into());
     }
-    // Full path, so a planted powershell.exe cannot be picked up when elevated.
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
-    let out = run_hidden(
-        &shell,
-        &["-NoProfile", "-NonInteractive", "-Command", DRIVE_QUERY],
-    )?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("Unreadable drive list: {e}"))
+    Ok(disks::drives())
 }
 
 fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
