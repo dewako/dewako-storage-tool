@@ -123,6 +123,11 @@ main .card { animation: rise .35s backwards; }
 }
 aside button.credit { font-size: .85em; white-space: nowrap; flex-shrink: 0; padding-inline: 0; margin-inline: -8px;background-image: linear-gradient(90deg, #ff3b6b, #ff7a18, #ffb300, #c6e000, #2ecc71, #00c2d1, #2f7fe0, #6a5cff, #9a5ce0, #ff4fd8, #ff3b6b); }
 
+/* Clone: the switch that picks what to copy. */
+.switch { display: flex; flex-wrap: wrap; align-self: flex-start; width: max-content; max-width: 100%; gap: 4px; margin: 10px 0; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); }
+.switch button { border: 0; border-radius: 999px; padding: 6px 16px; white-space: nowrap; }
+.switch button.on { background: var(--series); box-shadow: none; color: #fff; font-weight: 600; }
+
 /* Clone: source and target rings with digits streaming between them. */
 .flow { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; }
 .flow-drive { flex: none; width: 170px; text-align: center; }

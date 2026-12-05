@@ -127,10 +127,11 @@ export function CloneDrive({ drive }: { drive: Drive }) {
       <div className="card">
         <h2>Clone {drive.name} ({gb(drive.size)})</h2>
         {source && <small>Source: {source.sector}-byte sectors, {source.partitions?.length ?? 0} partitions.</small>}
-        <div className="row" role="radiogroup" aria-label="What to clone">
-          <label><input type="radio" checked={mode === "disk"} onChange={() => switchMode("disk")} /> Whole drive</label>
-          <label><input type="radio" checked={mode === "partition"} onChange={() => switchMode("partition")} /> One partition</label>
-          <label><input type="radio" checked={mode === "image"} onChange={() => switchMode("image")} /> Image file</label>
+        <div className="switch" role="group" aria-label="What to clone">
+          {([["disk", "Whole drive"], ["partition", "One partition"], ["image", "Image file"]] as const).map(([m, text]) => (
+            <button key={m} className={mode === m ? "on" : ""} aria-pressed={mode === m}
+              onClick={() => { if (mode !== m) switchMode(m); }}>{text}</button>
+          ))}
         </div>
         {mode === "image" ? (
           <>
