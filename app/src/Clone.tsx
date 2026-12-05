@@ -20,9 +20,14 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState("");
 
+  const [loading, setLoading] = useState(false);
   const load = () => {
     setMessage("");
-    invoke<Disk[]>("disk_layout").then(setDisks).catch((e) => setMessage(String(e)));
+    setLoading(true);
+    invoke<Disk[]>("fast_disks")
+      .then(setDisks)
+      .catch((e) => setMessage(String(e)))
+      .finally(() => setLoading(false));
   };
   useEffect(load, []);
   useEffect(() => {
@@ -76,13 +81,15 @@ export function CloneDrive({ drive }: { drive: Drive }) {
                 const why = unsuitable(source, d);
                 return (
                   <option key={d.number} value={d.number} disabled={!!why}>
-                    Disk {d.number}: {d.model} ({gb(d.size)}){why && ` — ${why}`}
+                    {d.responding === false
+                      ? `Disk ${d.number} — Not responding`
+                      : `Disk ${d.number}: ${d.model} (${gb(d.size)})${d.letters?.length ? ` ${d.letters.join(" ")}` : ""}${why && ` — ${why}`}`}
                   </option>
                 );
               })}
             </select>
           </label>
-          <button onClick={load}>Refresh</button>
+          <button onClick={load} disabled={loading}>{loading ? "Reading…" : "Refresh"}</button>
         </div>
         <label>
           <input type="checkbox" checked={newId} onChange={(e) => setNewId(e.currentTarget.checked)} />

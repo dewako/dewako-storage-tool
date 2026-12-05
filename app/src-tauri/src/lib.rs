@@ -2,6 +2,7 @@
 //! commands sent to a drive besides reads are start/abort of its own self-test.
 mod imaging;
 mod clone;
+mod disks;
 mod partition;
 mod recovery;
 mod undelete;
@@ -362,6 +363,7 @@ pub fn run() {
             imaging::image_status,
             imaging::cancel_image,
             imaging::read_sector,
+            disks::fast_disks,
             clone::start_clone,
             clone::clone_status,
             clone::cancel_clone,

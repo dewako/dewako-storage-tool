@@ -32,9 +32,9 @@ fn job() -> std::sync::MutexGuard<'static, Option<Progress>> {
 
 #[derive(Debug, PartialEq)]
 struct Pair {
-    /// The source's Windows id when it can be taken offline during the copy, so its
-    /// volumes cannot change underneath it. The Windows disk itself has to stay online.
-    freeze: Option<String>,
+    /// Whether the source can be taken offline during the copy, so its volumes cannot
+    /// change underneath it. The Windows disk itself has to stay online.
+    freeze: bool,
     source_size: u64,
     target_size: u64,
     sector: u64,
@@ -58,6 +58,12 @@ fn check_pair(
     };
     let src = disk(source).ok_or("The source drive is no longer connected.")?;
     let dst = disk(target).ok_or("The target drive is no longer connected.")?;
+    if src["responding"] == false {
+        return Err("The source drive is not responding.".into());
+    }
+    if dst["responding"] == false {
+        return Err("The target drive is not responding.".into());
+    }
     if source == target {
         return Err("Choose a different drive as the target.".into());
     }
@@ -97,10 +103,7 @@ fn check_pair(
     if !confirm.trim().eq_ignore_ascii_case("erase") {
         return Err("Type ERASE to confirm.".into());
     }
-    let freeze = match (src["system"].as_bool(), src["id"].as_str()) {
-        (Some(false), Some(id)) if !id.is_empty() => Some(id.to_string()),
-        _ => None,
-    };
+    let freeze = src["system"].as_bool() == Some(false);
     Ok(Pair {
         freeze,
         source_size,
@@ -299,48 +302,29 @@ fn finish<T: Read + Write + Seek>(
 
 // ---- Windows side ----
 
-fn open_target(id: u32) -> Result<File, String> {
+fn open_disk(id: u32, what: &str) -> Result<File, String> {
     OpenOptions::new()
         .read(true)
         .write(true)
         .open(format!(r"\\.\PhysicalDrive{id}"))
         .map_err(|e| match e.kind() {
-            ErrorKind::PermissionDenied => "Writing to a disk needs administrator rights.".into(),
-            _ => format!("Could not open the target disk: {e}"),
+            ErrorKind::PermissionDenied => "Cloning needs administrator rights.".into(),
+            _ => format!("Could not open the {what} disk: {e}"),
         })
 }
 
-/// Takes the target offline, so Windows unmounts its volumes and lets raw writes through.
-fn take_offline(target: u32, id: &str) -> Result<(), String> {
-    let script = format!(
-        "{}\nSet-Disk -Number $d.Number -IsOffline $true",
-        crate::partition::GUARD
-    );
-    let env = [
-        ("P_DISK", target.to_string()),
-        ("P_ID", id.to_string()),
-        ("P_PART", String::new()),
-    ];
-    let out = crate::partition::powershell(&script, &env)?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let error = String::from_utf8_lossy(&out.stderr);
-    Err(format!(
-        "Could not take the target offline: {} (This needs administrator rights.)",
-        error.lines().next().unwrap_or("unknown error")
-    ))
+/// Offline until the next restart at most: Windows unmounts the disk's volumes, so
+/// nothing else writes to it, and raw writes are let through.
+fn take_offline(disk: &File, what: &str) -> Result<(), String> {
+    crate::disks::set_offline(disk, true)
+        .map_err(|e| format!("Could not take the {what} disk offline: {e}"))
 }
 
-/// Brings the target back online. Windows refuses while another disk has the same ID.
-fn bring_online(target: u32) -> bool {
-    let script = "$ErrorActionPreference = 'Stop'\n\
-        $d = Get-Disk -Number ([int]$env:P_DISK)\n\
-        if ($d.IsBoot -or $d.IsSystem) { throw 'locked' }\n\
-        Update-Disk -Number $d.Number\n\
-        Set-Disk -Number $d.Number -IsOffline $false";
-    crate::partition::powershell(script, &[("P_DISK", target.to_string())])
-        .is_ok_and(|out| out.status.success())
+/// Windows refuses while another disk has the same ID.
+fn bring_online(disk: &File) -> bool {
+    let online = crate::disks::set_offline(disk, false).is_ok();
+    let _ = crate::disks::reread(disk);
+    online
 }
 
 #[tauri::command(async)]
@@ -352,29 +336,27 @@ pub fn start_clone(
     new_id: bool,
     verify: bool,
 ) -> Result<(), String> {
-    let layout = crate::partition::disk_layout()?;
-    let pair = check_pair(&layout, source, target, &target_id, &confirm)?;
+    // Read straight from the drivers, so a stalled drive elsewhere cannot hold this up.
+    let disks = crate::disks::list();
+    let pair = check_pair(&disks, source, target, &target_id, &confirm)?;
 
     // Hold the lock while setting up, so two clones cannot start together.
     let mut current = job();
     if current.as_ref().is_some_and(|p| p.running) {
         return Err("A clone is already running.".into());
     }
-    if let Some(id) = &pair.freeze {
-        take_offline(source, id)?;
+    let freeze = if pair.freeze { Some(open_disk(source, "source")?) } else { None };
+    let mut dst = open_disk(target, "target")?;
+    let mut src = open_drive(source)?;
+    if let Some(disk) = &freeze {
+        take_offline(disk, "source")?;
     }
-    let setup = take_offline(target, &target_id)
-        .and_then(|()| Ok((open_drive(source)?, open_target(target)?)));
-    let (mut src, mut dst) = match setup {
-        Ok(handles) => handles,
-        Err(e) => {
-            if pair.freeze.is_some() {
-                bring_online(source);
-            }
-            bring_online(target);
-            return Err(e);
+    if let Err(e) = take_offline(&dst, "target") {
+        if let Some(disk) = &freeze {
+            bring_online(disk);
         }
-    };
+        return Err(e);
+    }
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {
         running: true,
@@ -437,12 +419,13 @@ pub fn start_clone(
             };
             Ok(format!("Finished.{note}{table}"))
         })();
-        drop((src, dst));
+        drop(src);
         // The source first: with an unchanged ID, Windows then keeps the copy offline.
-        if pair.freeze.is_some() {
-            bring_online(source);
+        if let Some(disk) = &freeze {
+            bring_online(disk);
         }
-        let online = bring_online(target);
+        let online = bring_online(&dst);
+        drop(dst);
         update(&|p| {
             p.running = false;
             let mut message = match &result {
@@ -491,7 +474,8 @@ mod tests {
             {"number": 2, "id": "BIG", "size": 2000 * SS, "sector": 512, "system": false, "readonly": false},
             {"number": 3, "id": "SMALL", "size": 999 * SS, "sector": 512, "system": false, "readonly": false},
             {"number": 4, "id": "4K", "size": 2000 * 4096, "sector": 4096, "system": false, "readonly": false},
-            {"number": 5, "id": "RO", "size": 2000 * SS, "sector": 512, "system": false, "readonly": true}
+            {"number": 5, "id": "RO", "size": 2000 * SS, "sector": 512, "system": false, "readonly": true},
+            {"number": 6, "id": "", "size": 0, "sector": 0, "system": true, "readonly": true, "responding": false}
         ])
     }
 
@@ -500,10 +484,10 @@ mod tests {
         let l = layout();
         assert_eq!(
             check_pair(&l, 1, 2, "BIG", "erase"),
-            Ok(Pair { freeze: Some("SRC".into()), source_size: 1000 * SS, target_size: 2000 * SS, sector: 512 })
+            Ok(Pair { freeze: true, source_size: 1000 * SS, target_size: 2000 * SS, sector: 512 })
         );
         // The Windows disk can be the source, staying online, but never the target.
-        assert_eq!(check_pair(&l, 0, 2, "BIG", "ERASE").unwrap().freeze, None);
+        assert_eq!(check_pair(&l, 0, 2, "BIG", "ERASE").unwrap().freeze, false);
         assert!(check_pair(&l, 1, 0, "SYS", "ERASE").is_err());
         assert!(check_pair(&l, 1, 1, "SRC", "ERASE").is_err());
         assert!(check_pair(&l, 1, 3, "SMALL", "ERASE").is_err());
@@ -512,6 +496,7 @@ mod tests {
         assert!(check_pair(&l, 1, 2, "SMALL", "ERASE").is_err());
         assert!(check_pair(&l, 1, 2, "BIG", "yes").is_err());
         assert!(check_pair(&l, 1, 9, "BIG", "ERASE").is_err());
+        assert_eq!(check_pair(&l, 1, 6, "", "ERASE"), Err("The target drive is not responding.".into()));
     }
 
     #[test]
@@ -646,7 +631,7 @@ mod tests {
     fn real_disk_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
-        let layout = crate::partition::disk_layout().unwrap();
+        let layout = crate::disks::list();
         let id = layout
             .as_array()
             .unwrap()

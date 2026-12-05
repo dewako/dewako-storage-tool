@@ -15,4 +15,6 @@ test("only a writable, large enough disk with the same sector size can be a targ
   assert.match(unsuitable(source, disk(2, 5000, { readonly: true })), /Read-only/);
   assert.match(unsuitable(source, disk(2, 5000, { sector: 4096 })), /sector size/);
   assert.match(unsuitable(undefined, disk(2, 5000)), /not found/);
+  assert.match(unsuitable(source, disk(2, 5000, { responding: false })), /Not responding/);
+  assert.match(unsuitable(disk(1, 1000, { responding: false }), disk(2, 5000)), /source drive is not responding/);
 });

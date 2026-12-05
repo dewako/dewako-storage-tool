@@ -38,7 +38,7 @@ pub struct Request {
 }
 
 /// Every script rechecks the disk itself, immediately before acting.
-pub(crate) const GUARD: &str = r#"
+const GUARD: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $d = Get-Disk -Number ([int]$env:P_DISK)
@@ -233,7 +233,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     Ok((command, env))
 }
 
-pub(crate) fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Output, String> {
+fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Output, String> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut command = std::process::Command::new(shell);
