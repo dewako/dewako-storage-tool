@@ -159,6 +159,8 @@ aside button.credit { font-size: .85em; white-space: nowrap; flex-shrink: 0; pad
   .flow-lane span { display: none; }
 }
 
-/* Partitions: the usage bars stay still; their grow-in replayed whenever the view redrew. */
-.parts .bar i { animation: none; transition: none; }
+/* On the Partitions tab nothing moves: no grow-in, rise or wiggle, and hovering or
+   clicking does not lift, shadow or animate anything. */
+.shell.still *, .shell.still *::before, .shell.still *::after { animation: none !important; transition: none !important; }
+.shell.still button:hover:enabled { box-shadow: none; transform: none !important; }
 dialog.popup button.danger { background: #c62828; color: #fff; border-color: #c62828; margin-right: 8px; }

@@ -654,7 +654,7 @@ export default function App() {
     alertsFor(d, readings[d.id]?.smart, settings).map((alert) => ({ drive: d.name, alert })));
 
   return (
-    <div className="shell">
+    <div className={tab === 9 ? "shell still" : "shell"}>
       <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
         <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Tool</h1>
