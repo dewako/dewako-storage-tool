@@ -4,7 +4,7 @@
 //! makes any of its queries take about a minute. Here each disk and volume gets its own
 //! short time limit, and one that does not answer is shown as not responding.
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -22,6 +22,10 @@ const IOCTL_DISK_IS_WRITABLE: u32 = 0x0007_0024;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
 const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
+const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+/// How long a slow disk's last answer is trusted.
+const REMEMBER: Duration = Duration::from_secs(15 * 60);
 
 fn le16(b: &[u8], at: usize) -> u16 {
     b.get(at..at + 2)
@@ -331,8 +335,10 @@ struct Part {
 }
 
 /// What a disk's driver reports.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct Facts {
+    /// Taken from the disk's last answer, because it did not answer in time now.
+    slow: bool,
     model: String,
     serial: String,
     firmware: String,
@@ -481,7 +487,7 @@ struct Scan {
 #[cfg(windows)]
 fn scan() -> Scan {
     let disk_jobs: Vec<(String, Box<dyn FnOnce() -> Option<Facts> + Send>)> = (0..MAX_DISKS)
-        .map(|n| (format!("disk {n}"), Box::new(move || read_disk(n)) as Box<dyn FnOnce() -> _ + Send>))
+        .map(|n| (format!("disk {n}"), Box::new(move || remember(n, read_disk(n))) as Box<dyn FnOnce() -> _ + Send>))
         .collect();
     let names = sys::volume_names();
     let volume_jobs: Vec<(String, Box<dyn FnOnce() -> Extents + Send>)> = names
@@ -526,7 +532,8 @@ fn scan() -> Scan {
             .zip(disks)
             // Some(None) is a disk that does not exist or has no media: left out.
             .filter_map(|(n, d)| match d {
-                None => Some((n, None)),
+                // Out of time: the disk's last answer, if recent, marked slow.
+                None => Some((n, recalled(n))),
                 Some(None) => None,
                 Some(Some(facts)) => Some((n, Some(facts))),
             })
@@ -559,6 +566,26 @@ impl Scan {
     }
 }
 
+/// The last answer from each disk, kept even when it arrives after the time limit,
+/// so a drive that stalls now and then can still be listed.
+static ANSWERS: Mutex<Option<HashMap<u32, (std::time::Instant, Facts)>>> = Mutex::new(None);
+
+fn remember(disk: u32, facts: Option<Facts>) -> Option<Facts> {
+    let mut answers = ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    let answers = answers.get_or_insert_with(HashMap::new);
+    match &facts {
+        Some(f) => answers.insert(disk, (std::time::Instant::now(), f.clone())),
+        None => answers.remove(&disk),
+    };
+    facts
+}
+
+fn recalled(disk: u32) -> Option<Facts> {
+    let answers = ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    let (when, facts) = answers.as_ref()?.get(&disk)?;
+    (when.elapsed() < REMEMBER).then(|| Facts { slow: true, ..facts.clone() })
+}
+
 fn app_id(facts: &Facts) -> String {
     format!("{}|{}|{}", facts.serial, facts.size, facts.disk_id)
 }
@@ -573,7 +600,7 @@ pub fn list() -> Value {
             "number": number, "responding": true, "id": app_id(f), "model": f.model,
             "serial": f.serial, "bus": f.bus, "size": f.size, "sector": f.sector,
             "style": f.style, "system": scan.is_system(*number), "readonly": f.readonly,
-            "letters": scan.letters(*number),
+            "letters": scan.letters(*number), "slow": f.slow,
         }),
     });
     Value::Array(list.collect())
@@ -639,7 +666,7 @@ pub fn layout() -> Value {
         json!({
             "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
-            "readonly": f.readonly, "responding": true,
+            "readonly": f.readonly, "responding": true, "slow": f.slow,
             "largest_free": if f.style == "RAW" { 0 } else { largest_free(&f.parts, f.usable) },
             "partitions": parts,
         })
@@ -674,6 +701,37 @@ pub fn drives() -> Value {
         })
     });
     Value::Array(list.collect())
+}
+
+/// Locks a volume for this process alone, so nothing else reads or writes it, and
+/// returns the handle holding the lock.
+///
+/// With `overwrite`, the volume is about to be replaced, so its file system is also
+/// dismounted, even with files open: otherwise Windows would keep its picture of the
+/// old file system and could write it back over the copy. When the handle closes,
+/// Windows mounts whatever file system it then finds.
+#[cfg(windows)]
+pub fn lock_volume(path: &str, overwrite: bool) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let device = path.trim_end_matches('\\');
+    let volume = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(3)
+        .open(device)
+        .map_err(|e| format!("Could not open the volume: {e}. (This needs administrator rights.)"))?;
+    let locked = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0).is_ok();
+    if !overwrite {
+        return if locked { Ok(volume) } else { Err("Files on it are open. Close them and try again.".into()) };
+    }
+    sys::ioctl(&volume, FSCTL_DISMOUNT_VOLUME, &[], 0)
+        .map_err(|e| format!("Could not unmount the volume: {e}"))?;
+    if !locked {
+        // Locking right after a dismount normally succeeds; if not, the dismount still
+        // keeps the old file system off the volume until this handle closes.
+        let _ = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0);
+    }
+    Ok(volume)
 }
 
 #[cfg(windows)]
@@ -838,6 +896,31 @@ mod tests {
             let value = read();
             println!("{name} {:.1}s: {value}", started.elapsed().as_secs_f64());
         }
+    }
+
+    /// Times each driver request on one disk: DEWAKO_PROBE_DISK=n
+    /// `cargo test probe_disk -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn probe_disk() {
+        let n: u32 = std::env::var("DEWAKO_PROBE_DISK").unwrap().parse().unwrap();
+        let t = std::time::Instant::now();
+        let lap = |name: &str, ok: bool| println!("{:>6.1}s {name} {ok}", t.elapsed().as_secs_f64());
+        let disk = sys::query_handle(&format!(r"\\.\PhysicalDrive{n}"));
+        lap("open", disk.is_ok());
+        let disk = disk.unwrap();
+        lap("descriptor", sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 1024).is_ok());
+        let g = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256);
+        lap("geometry", g.is_ok());
+        if let Ok(g) = g {
+            println!("        size {} sector {}", le64(&g, 24), le32(&g, 20));
+        }
+        lap("layout", sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024).is_ok());
+        lap("writable", sys::ioctl(&disk, IOCTL_DISK_IS_WRITABLE, &[], 0).is_ok());
+        let mut q = [0u8; 12];
+        q[0] = 7;
+        lap("seek penalty", sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &q, 12).is_ok());
     }
 
     #[test]

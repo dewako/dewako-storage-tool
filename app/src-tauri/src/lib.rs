@@ -341,6 +341,7 @@ pub fn run() {
             imaging::read_sector,
             disks::fast_disks,
             clone::start_clone,
+            clone::start_partition_clone,
             clone::clone_status,
             clone::cancel_clone,
             partition::disk_layout,

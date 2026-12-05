@@ -1,8 +1,9 @@
-//! Drive-to-drive cloning, sector by sector. Everything on the target disk is
-//! overwritten, so each request is checked against a freshly read disk layout and the
-//! target is taken offline before the first write.
+//! Cloning, sector by sector: a whole drive onto another, or one partition onto a
+//! partition of another drive. Everything on the target is overwritten, so each request
+//! is checked against a freshly read layout and the target is taken offline or locked
+//! before the first write.
 use crate::imaging::{BLOCK, CHUNK, copy_image, open_drive, read_at};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -12,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Serialize, Clone, Default)]
 pub struct Progress {
     running: bool,
+    /// What is copied where, such as "Disk 1 → Disk 3".
+    title: String,
     /// "Copying", "Verifying" or "Finishing".
     phase: String,
     source: u32,
@@ -361,6 +364,7 @@ pub fn start_clone(
     *current = Some(Progress {
         running: true,
         phase: "Copying".into(),
+        title: format!("Disk {source} → Disk {target}"),
         source,
         target,
         total: pair.source_size,
@@ -449,6 +453,255 @@ pub fn start_clone(
     Ok(())
 }
 
+
+// ---- One partition onto another ----
+
+/// The types a target partition may have: ordinary data partitions only.
+const ORDINARY: [&str; 5] = ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"];
+
+#[derive(Deserialize, Clone, Default)]
+pub struct PartitionRequest {
+    source: u32,
+    source_partition: u64,
+    source_offset: u64,
+    target: u32,
+    target_id: String,
+    target_partition: u64,
+    target_offset: u64,
+    /// "erase" in any case, typed by the user.
+    confirm: String,
+    verify: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct PartitionPair {
+    source_offset: u64,
+    size: u64,
+    target_offset: u64,
+    target_size: u64,
+    /// The source volume, locked during the copy unless it holds Windows.
+    source_volume: Option<String>,
+    target_volume: Option<String>,
+    /// Windows runs from the source, so it cannot be locked and may change.
+    live: bool,
+    title: String,
+}
+
+fn find_disk(layout: &Value, number: u32) -> Option<&Value> {
+    layout.as_array()?.iter().find(|d| d["number"].as_u64() == Some(number.into()))
+}
+
+fn find_partition(disk: &Value, number: u64, offset: u64) -> Option<&Value> {
+    disk["partitions"]
+        .as_array()?
+        .iter()
+        .find(|p| p["number"].as_u64() == Some(number) && p["offset"].as_u64() == Some(offset))
+}
+
+/// Checks a partition clone against the layout from `disks::layout`.
+fn check_partitions(layout: &Value, r: &PartitionRequest) -> Result<PartitionPair, String> {
+    let src_disk = find_disk(layout, r.source).ok_or("The source drive is no longer connected.")?;
+    let dst_disk = find_disk(layout, r.target).ok_or("The target drive is no longer connected.")?;
+    for (disk, which) in [(src_disk, "source"), (dst_disk, "target")] {
+        if disk["responding"] == false {
+            return Err(format!("The {which} drive is not responding."));
+        }
+    }
+    let src = find_partition(src_disk, r.source_partition, r.source_offset)
+        .ok_or("The source partition changed. Refresh and try again.")?;
+    if r.target_id.is_empty() || dst_disk["id"] != r.target_id.as_str() {
+        return Err("The target disk changed. Refresh and try again.".into());
+    }
+    let dst = find_partition(dst_disk, r.target_partition, r.target_offset)
+        .ok_or("The target partition changed. Refresh and try again.")?;
+    if r.source == r.target && r.source_offset == r.target_offset {
+        return Err("Choose a different partition as the target.".into());
+    }
+    if dst_disk["system"].as_bool() != Some(false) {
+        return Err("The target is on the disk that holds Windows, so it is locked.".into());
+    }
+    if dst_disk["readonly"].as_bool() != Some(false) {
+        return Err("The target disk is read-only.".into());
+    }
+    let kind = dst["type"].as_str().unwrap_or("");
+    if dst["locked"].as_bool() != Some(false) || !ORDINARY.contains(&kind) {
+        return Err(format!("{kind} partitions are protected, so they cannot be a target."));
+    }
+    let (size, target_size) = (src["size"].as_u64().unwrap_or(0), dst["size"].as_u64().unwrap_or(0));
+    if size == 0 {
+        return Err("The source partition size could not be read.".into());
+    }
+    if target_size < size {
+        return Err(format!(
+            "The target partition ({} MB) is smaller than the source ({} MB).",
+            target_size >> 20,
+            size.div_ceil(1 << 20)
+        ));
+    }
+    // The file system records the sector size it was made with; Windows mounts it only
+    // on a drive whose sectors are that size or smaller.
+    let (a, b) = (src_disk["sector"].as_u64().unwrap_or(0), dst_disk["sector"].as_u64().unwrap_or(0));
+    if a == 0 || b == 0 {
+        return Err("The sector sizes could not be read.".into());
+    }
+    if b > a {
+        return Err(format!(
+            "The target drive has {b}-byte sectors and the source {a}-byte sectors. A file system made for {a}-byte sectors does not open on a drive with larger ones."
+        ));
+    }
+    if !r.confirm.trim().eq_ignore_ascii_case("erase") {
+        return Err("Type ERASE to confirm.".into());
+    }
+    let volume = |p: &Value| p["volume"].as_str().filter(|v| !v.is_empty()).map(String::from);
+    let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let live = src["locked"] == true || format!("{}:", src["letter"].as_str().unwrap_or("")).eq_ignore_ascii_case(&windows);
+    let name = |disk: u32, p: &Value| match p["letter"].as_str().filter(|l| !l.is_empty()) {
+        Some(l) => format!("{l}: (Disk {disk} partition {})", p["number"]),
+        None => format!("Disk {disk} partition {}", p["number"]),
+    };
+    Ok(PartitionPair {
+        source_offset: r.source_offset,
+        size,
+        target_offset: r.target_offset,
+        target_size,
+        source_volume: volume(src),
+        target_volume: volume(dst),
+        live,
+        title: format!("{} → {}", name(r.source, src), name(r.target, dst)),
+    })
+}
+
+/// A view of a disk that starts at a partition, so offset 0 is the partition's start.
+struct Window<'a, F> {
+    inner: &'a mut F,
+    start: u64,
+}
+
+impl<F: Read> Read for Window<'_, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+impl<F: Write> Write for Window<'_, F> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buffer)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+impl<F: Seek> Seek for Window<'_, F> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let SeekFrom::Start(offset) = to else {
+            return Err(std::io::Error::other("only absolute seeks are supported"));
+        };
+        Ok(self.inner.seek(SeekFrom::Start(self.start + offset))? - self.start)
+    }
+}
+
+#[tauri::command(async)]
+pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
+    let layout = crate::disks::layout();
+    let pair = check_partitions(&layout, &request)?;
+
+    let mut current = job();
+    if current.as_ref().is_some_and(|p| p.running) {
+        return Err("A clone is already running.".into());
+    }
+    // The target's file system is about to be replaced, so it is unmounted even with
+    // files open. The source is only locked, and only if nothing on it is open.
+    let target_lock = match &pair.target_volume {
+        Some(v) => Some(crate::disks::lock_volume(v, true).map_err(|e| format!("Target: {e}"))?),
+        None => None,
+    };
+    let source_lock = match (&pair.source_volume, pair.live) {
+        (Some(v), false) => Some(crate::disks::lock_volume(v, false).map_err(|e| format!("Source: {e}"))?),
+        _ => None,
+    };
+    let mut src = open_drive(request.source)?;
+    let mut dst = open_disk(request.target, "target")?;
+    CANCEL.store(false, Ordering::SeqCst);
+    *current = Some(Progress {
+        running: true,
+        phase: "Copying".into(),
+        title: pair.title.clone(),
+        source: request.source,
+        target: request.target,
+        total: pair.size,
+        ..Progress::default()
+    });
+    drop(current);
+
+    std::thread::spawn(move || {
+        let update = |change: &dyn Fn(&mut Progress)| {
+            if let Some(p) = job().as_mut() {
+                change(p);
+            }
+        };
+        let cancelled = || CANCEL.load(Ordering::SeqCst);
+        let result = (|| -> std::io::Result<String> {
+            let mut from = Window { inner: &mut src, start: pair.source_offset };
+            let mut to = Window { inner: &mut dst, start: pair.target_offset };
+            to.seek(SeekFrom::Start(0))?;
+            let copied = copy_image(
+                &mut from,
+                &mut to,
+                pair.size,
+                |done, bad| update(&|p| (p.done, p.bad_bytes) = (done, bad)),
+                |_, _| {},
+                cancelled,
+            )?;
+            if !copied {
+                return Ok("Cancelled. The target partition is incomplete and will not open correctly.".into());
+            }
+            to.inner.sync_all()?;
+            let mut note = String::new();
+            if request.verify {
+                update(&|p| (p.phase, p.done) = ("Verifying".into(), 0));
+                note = match self::verify(
+                    &mut from,
+                    &mut to,
+                    pair.size,
+                    |done, differ| update(&|p| (p.done, p.mismatched) = (done, differ)),
+                    cancelled,
+                )? {
+                    None => " Verification was cancelled.".into(),
+                    Some(0) => " Verified: the copy matches the source.".into(),
+                    Some(n) => format!(" Verification found {n} bytes that differ."),
+                };
+            }
+            if pair.target_size > pair.size {
+                note.push_str(&format!(
+                    " The target partition has {} MB more than the copied file system uses; extend it in the Partitions tab to use that space.",
+                    (pair.target_size - pair.size) >> 20
+                ));
+            }
+            if pair.live {
+                note.push_str(" Windows was running from the source, so files that changed during the copy may not match.");
+            }
+            Ok(format!("Finished.{note}"))
+        })();
+        drop((src, dst, source_lock));
+        // Unlocking lets Windows mount the copied file system on the target.
+        drop(target_lock);
+        update(&|p| {
+            p.running = false;
+            let mut message = match &result {
+                Ok(text) => text.clone(),
+                Err(e) => format!("Stopped: {e}. The target partition is incomplete."),
+            };
+            if p.bad_bytes > 0 {
+                message.push_str(&format!(
+                    " {} bytes could not be read from the source and were written as zeros.",
+                    p.bad_bytes
+                ));
+            }
+            p.message = message;
+        });
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn clone_status() -> Option<Progress> {
     job().clone()
@@ -497,6 +750,81 @@ mod tests {
         assert!(check_pair(&l, 1, 2, "BIG", "yes").is_err());
         assert!(check_pair(&l, 1, 9, "BIG", "ERASE").is_err());
         assert_eq!(check_pair(&l, 1, 6, "", "ERASE"), Err("The target drive is not responding.".into()));
+    }
+
+    fn partition_layout() -> Value {
+        json!([
+            {"number": 0, "id": "SYS", "sector": 512, "system": true, "readonly": false, "responding": true,
+             "partitions": [{"number": 3, "offset": 100 * SS, "size": 900 * SS, "type": "Basic", "letter": "C", "volume": "\\\\?\\Volume{c}\\", "locked": true}]},
+            {"number": 1, "id": "SRC", "sector": 512, "system": false, "readonly": false, "responding": true,
+             "partitions": [{"number": 1, "offset": 2048 * SS, "size": 1000 * SS, "type": "Basic", "letter": "E", "volume": "\\\\?\\Volume{e}\\", "locked": false},
+                            {"number": 2, "offset": 4096 * SS, "size": 3000 * SS, "type": "Basic", "letter": "", "volume": "", "locked": false}]},
+            {"number": 2, "id": "DST", "sector": 512, "system": false, "readonly": false, "responding": true,
+             "partitions": [{"number": 1, "offset": 2048 * SS, "size": 2000 * SS, "type": "Basic", "letter": "F", "volume": "\\\\?\\Volume{f}\\", "locked": false},
+                            {"number": 2, "offset": 8192 * SS, "size": 500 * SS, "type": "Basic", "letter": "", "volume": "", "locked": false},
+                            {"number": 3, "offset": 9000 * SS, "size": 5000 * SS, "type": "Recovery", "letter": "", "volume": "", "locked": false}]},
+            {"number": 3, "id": "4K", "sector": 4096, "system": false, "readonly": false, "responding": true,
+             "partitions": [{"number": 1, "offset": 1 << 20, "size": 1 << 30, "type": "Basic", "letter": "", "volume": "", "locked": false}]}
+        ])
+    }
+
+    fn partition_request(source: (u32, u64, u64), target: (u32, &str, u64, u64)) -> PartitionRequest {
+        PartitionRequest {
+            source: source.0,
+            source_partition: source.1,
+            source_offset: source.2,
+            target: target.0,
+            target_id: target.1.into(),
+            target_partition: target.2,
+            target_offset: target.3,
+            confirm: "Erase".into(),
+            verify: true,
+        }
+    }
+
+    #[test]
+    fn a_partition_goes_only_onto_a_large_enough_ordinary_partition() {
+        let l = partition_layout();
+        let pair = check_partitions(&l, &partition_request((1, 1, 2048 * SS), (2, "DST", 1, 2048 * SS))).unwrap();
+        assert_eq!(pair.size, 1000 * SS);
+        assert_eq!(pair.target_size, 2000 * SS);
+        assert_eq!(pair.source_volume.as_deref(), Some("\\\\?\\Volume{e}\\"));
+        assert!(!pair.live);
+        assert_eq!(pair.title, "E: (Disk 1 partition 1) → F: (Disk 2 partition 1)");
+        // Too small, protected, on the Windows disk, stale, wrong id, unconfirmed.
+        assert!(check_partitions(&l, &partition_request((1, 2, 4096 * SS), (2, "DST", 1, 2048 * SS))).unwrap_err().contains("smaller"));
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (2, "DST", 3, 9000 * SS))).unwrap_err().contains("protected"));
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (0, "SYS", 3, 100 * SS))).unwrap_err().contains("Windows"));
+        assert!(check_partitions(&l, &partition_request((1, 1, 999), (2, "DST", 1, 2048 * SS))).is_err());
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (2, "SRC", 1, 2048 * SS))).is_err());
+        let mut r = partition_request((1, 1, 2048 * SS), (2, "DST", 1, 2048 * SS));
+        r.confirm = "yes".into();
+        assert!(check_partitions(&l, &r).is_err());
+        // Another partition on the same disk is fine; the same partition is not.
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (1, "SRC", 2, 4096 * SS))).is_ok());
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (1, "SRC", 1, 2048 * SS))).is_err());
+    }
+
+    #[test]
+    fn the_windows_partition_is_copied_live_and_sector_sizes_must_not_grow() {
+        let l = partition_layout();
+        let pair = check_partitions(&l, &partition_request((0, 3, 100 * SS), (2, "DST", 1, 2048 * SS))).unwrap();
+        assert!(pair.live);
+        assert!(check_partitions(&l, &partition_request((1, 1, 2048 * SS), (3, "4K", 1, 1 << 20))).unwrap_err().contains("sectors"));
+    }
+
+    #[test]
+    fn a_partition_window_copies_only_its_own_range() {
+        let mut source = Cursor::new((0..=255u8).cycle().take(64 * 1024).collect::<Vec<u8>>());
+        let mut target = Cursor::new(vec![0xEEu8; 64 * 1024]);
+        let mut from = Window { inner: &mut source, start: 4096 };
+        let mut to = Window { inner: &mut target, start: 16384 };
+        to.seek(SeekFrom::Start(0)).unwrap();
+        assert!(copy_image(&mut from, &mut to, 8192, |_, _| {}, |_, _| {}, || false).unwrap());
+        assert_eq!(verify(&mut from, &mut to, 8192, |_, _| {}, || false).unwrap(), Some(0));
+        let (s, t) = (source.into_inner(), target.into_inner());
+        assert_eq!(t[16384..16384 + 8192], s[4096..4096 + 8192]);
+        assert!(t[..16384].iter().chain(&t[16384 + 8192..]).all(|b| *b == 0xEE));
     }
 
     #[test]
@@ -652,6 +980,37 @@ mod tests {
         println!("{:>6.1}s done", clock.elapsed().as_secs_f64());
         let p = clone_status().unwrap();
         println!("{}", p.message);
+        assert_eq!(p.done, p.total);
+        assert_eq!((p.bad_bytes, p.mismatched), (0, 0));
+        assert!(p.message.starts_with("Finished."));
+    }
+
+    /// Clones the first data partition of one real disk onto the first data partition of
+    /// another. Run elevated, on spare or virtual disks only, with DEWAKO_CLONE_SOURCE
+    /// and DEWAKO_CLONE_TARGET set: `cargo test real_partition_clone -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_partition_clone() {
+        let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
+        let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        let layout = crate::disks::layout();
+        let first = |disk: u32| {
+            let d = find_disk(&layout, disk).unwrap();
+            let p = d["partitions"].as_array().unwrap().iter().find(|p| p["type"] == "Basic").unwrap();
+            (d["id"].as_str().unwrap().to_string(), p["number"].as_u64().unwrap(), p["offset"].as_u64().unwrap())
+        };
+        let ((_, sp, so), (tid, tp, to)) = (first(source), first(target));
+        let request = PartitionRequest {
+            source, source_partition: sp, source_offset: so, target, target_id: tid,
+            target_partition: tp, target_offset: to, confirm: "ERASE".into(), verify: true,
+        };
+        start_partition_clone(request).unwrap();
+        let clock = std::time::Instant::now();
+        while clone_status().is_some_and(|p| p.running) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let p = clone_status().unwrap();
+        println!("{:.1}s {}: {}", clock.elapsed().as_secs_f64(), p.title, p.message);
         assert_eq!(p.done, p.total);
         assert_eq!((p.bad_bytes, p.mismatched), (0, 0));
         assert!(p.message.starts_with("Finished."));
