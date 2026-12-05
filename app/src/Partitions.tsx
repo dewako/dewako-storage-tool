@@ -24,15 +24,20 @@ const NAMES: Record<string, string> = {
 
 type Menu = { x: number; y: number; disk: Disk; part?: Part };
 
+/** Partition types Windows treats as ordinary data. Anything else is protected. */
+const ORDINARY = ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"];
+const isProtected = (part?: Part) => !!part && !ORDINARY.includes(part.type);
+
 /** Why changes are off for this disk or partition, or "" when they are allowed. */
 const blocked = (disk: Disk, part?: Part) =>
   disk.responding === false ? "This disk is not responding, so Windows cannot change it right now."
   : disk.system ? "The Windows disk is locked." : disk.readonly ? "This disk is read-only."
-    : part?.locked ? "This partition is protected." : "";
+    : part?.locked ? "Windows is using this partition, so it is locked." : "";
 
 const actionsFor = (disk: Disk, part?: Part) =>
   disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
+      : isProtected(part) ? ["format", "delete"]
       : [...(part.fs === "NTFS" ? ["resize"] : []), "format", "letter",
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
 
@@ -188,6 +193,8 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
     </label>
   );
   const target = part ? `${name(part)} (${gb(part.size)})` : `disk ${disk.number}`;
+  const guarded = isProtected(part);
+  const word = guarded ? "PROTECTED" : "YES";
 
   return (
     <div className="card">
@@ -206,9 +213,18 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         {["format", "delete"].includes(action) && " All files on it will be lost."}
         {action === "resize" && " Back up first. Power loss during a resize can destroy data."}
       </div>
+      {guarded && (
+        <div>
+          ⚠ This is a protected <b>{part?.type}</b> partition. Windows hides these because they hold boot files,
+          recovery tools or data for another system. {action === "format"
+            ? "Formatting turns it into an ordinary data partition, so it shows up in File Explorer."
+            : "Deleting it frees the space for a new partition."} A computer or recovery tool that relies on it
+          may stop working.
+        </div>
+      )}
       <div className="row">
-        {input(`Type YES to change ${target} on ${disk.model}`, confirm, setConfirm)}
-        <button disabled={busy || confirm.trim().toLowerCase() !== "yes"} onClick={apply}>Apply</button>
+        {input(`Type ${word} to change ${target} on ${disk.model}`, confirm, setConfirm)}
+        <button disabled={busy || confirm.trim().toUpperCase() !== word} onClick={apply}>Apply</button>
       </div>
       {message && <div>{message}</div>}
       {(busy || message === "Done.") && <Progress done={!busy} />}

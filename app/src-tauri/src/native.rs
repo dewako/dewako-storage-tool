@@ -1,0 +1,566 @@
+//! Partition changes made straight through the disk and volume drivers, without
+//! Windows' storage service. That service asks every disk before it acts, so one
+//! misbehaving drive anywhere can hold a simple delete up for a minute.
+//!
+//! Each change re-reads the partition table through the handle it writes with, and
+//! refuses unless the disk and the partition are still exactly the ones checked.
+#[cfg(windows)]
+use crate::disks::{self, sys};
+#[cfg(windows)]
+use std::fs::File;
+
+/// The partition a change is aimed at, as `partition::plan` checked it.
+pub struct Target {
+    pub disk: u32,
+    pub number: u32,
+    pub offset: u64,
+    /// GPT `{guid}` or the MBR signature in decimal, from the checked layout.
+    pub windows_id: String,
+}
+
+#[cfg(windows)]
+const IOCTL_DISK_GET_DRIVE_LAYOUT_EX: u32 = 0x0007_0050;
+#[cfg(windows)]
+const IOCTL_DISK_SET_DRIVE_LAYOUT_EX: u32 = 0x0007_C054;
+#[cfg(windows)]
+const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
+const MIB: u64 = 1 << 20;
+const HEAD: usize = 48;
+const ENTRY: usize = 144;
+/// The GPT type of an ordinary data partition, as it is stored on disk.
+const BASIC_DATA: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+];
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn le64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+fn put32(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn gpt(layout: &[u8]) -> bool {
+    le32(layout, 0) == 1
+}
+
+/// GPT `{guid}` or MBR signature in decimal, as `disks` reports it.
+fn layout_id(layout: &[u8]) -> String {
+    if gpt(layout) {
+        format!("{{{}}}", crate::disks::guid(&layout[8..24]))
+    } else {
+        le32(layout, 8).to_string()
+    }
+}
+
+/// Which entry of a raw layout is the target, after checking the disk is the same one.
+fn find(layout: &[u8], target: &Target) -> Result<usize, String> {
+    if layout.len() < HEAD || le32(layout, 0) > 1 {
+        return Err("This disk has no partition table.".into());
+    }
+    if !layout_id(layout).eq_ignore_ascii_case(&target.windows_id) {
+        return Err("The disk changed. Refresh and try again.".into());
+    }
+    let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    (0..count)
+        .find(|&i| {
+            let e = &layout[HEAD + ENTRY * i..];
+            le32(e, 24) == target.number && le64(e, 8) == target.offset && le64(e, 16) > 0
+        })
+        .ok_or_else(|| "The partition changed. Refresh and try again.".into())
+}
+
+/// The table without entry `index`. GPT entries are simply left out; an MBR slot is
+/// emptied in place, because MBR tables keep four slots.
+fn without(layout: &[u8], index: usize) -> Result<Vec<u8>, String> {
+    let mut out = layout.to_vec();
+    let at = HEAD + ENTRY * index;
+    if gpt(layout) {
+        out.drain(at..at + ENTRY);
+        put32(&mut out, 4, le32(layout, 4) - 1);
+        for i in 0..le32(&out, 4) as usize {
+            out[HEAD + ENTRY * i + 28] = 1; // RewritePartition
+        }
+    } else {
+        if index >= 4 {
+            return Err("Logical partitions inside an extended partition cannot be deleted here.".into());
+        }
+        out[at + 8..at + ENTRY].fill(0);
+        out[at + 28] = 1;
+    }
+    Ok(out)
+}
+
+
+/// Where a new partition of `size` bytes goes (the largest gap when None): the first
+/// gap it fits, starting on a 1 MiB boundary. `end` is where usable space ends.
+fn place(layout: &[u8], end: u64, size: Option<u64>) -> Option<(u64, u64)> {
+    let (start, end) = if gpt(layout) {
+        (le64(layout, 24), le64(layout, 24) + le64(layout, 32))
+    } else {
+        (MIB, end)
+    };
+    let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    let mut used: Vec<(u64, u64)> = (0..count)
+        .map(|i| &layout[HEAD + ENTRY * i..])
+        .filter(|e| le64(e, 16) > 0)
+        .map(|e| (le64(e, 8), le64(e, 8) + le64(e, 16)))
+        .collect();
+    used.sort();
+    used.push((end, end));
+    let (mut cursor, mut best) = (start, None::<(u64, u64)>);
+    for (from, to) in used {
+        let at = cursor.div_ceil(MIB) * MIB;
+        let room = from.min(end).saturating_sub(at) / MIB * MIB;
+        match size {
+            Some(want) if room >= want => return Some((at, want)),
+            None if room > best.map_or(0, |b| b.1) => best = Some((at, room)),
+            _ => {}
+        }
+        cursor = cursor.max(to);
+    }
+    best.filter(|_| size.is_none())
+}
+
+/// The table with a new data partition for `fs` at `offset`, or None if the table is full.
+fn with_new(layout: &[u8], offset: u64, length: u64, fs: &str, sector: u64, id: [u8; 16]) -> Option<Vec<u8>> {
+    let mut out = layout.to_vec();
+    let mut e = vec![0u8; ENTRY];
+    e[8..16].copy_from_slice(&offset.to_le_bytes());
+    e[16..24].copy_from_slice(&length.to_le_bytes());
+    e[28] = 1; // RewritePartition
+    if gpt(layout) {
+        let count = le32(layout, 4);
+        if count >= le32(layout, 40) {
+            return None;
+        }
+        put32(&mut e, 0, 1);
+        e[32..48].copy_from_slice(&BASIC_DATA);
+        e[48..64].copy_from_slice(&id);
+        let name: Vec<u8> = "Basic data partition".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        e[72..72 + name.len()].copy_from_slice(&name);
+        out.truncate(HEAD + ENTRY * count as usize);
+        out.extend(e);
+        put32(&mut out, 4, count + 1);
+    } else {
+        // Primary slots only; MBR counts in 32-bit sectors.
+        if (offset + length) / sector > u64::from(u32::MAX) {
+            return None;
+        }
+        let slot = (0..4).find(|&i| le64(layout, HEAD + ENTRY * i + 16) == 0 && out.len() >= HEAD + ENTRY * (i + 1))?;
+        e[32] = if fs == "FAT32" { 0x0C } else { 0x07 };
+        e[34] = 1; // recognised
+        put32(&mut e, 36, (offset / sector) as u32); // hidden sectors
+        out[HEAD + ENTRY * slot..HEAD + ENTRY * (slot + 1)].copy_from_slice(&e);
+    }
+    Some(out)
+}
+
+/// Creates an ordinary data partition in free space, gives it a drive letter and
+/// formats it. `size` None takes the largest free gap.
+#[cfg(windows)]
+pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, label: &str) -> Result<(), String> {
+    let disk = open_disk(disk_number)?;
+    let layout = read_layout(&disk)?;
+    if layout.len() < HEAD || le32(&layout, 0) > 1 {
+        return Err("Initialise the disk first.".into());
+    }
+    if !layout_id(&layout).eq_ignore_ascii_case(windows_id) {
+        return Err("The disk changed. Refresh and try again.".into());
+    }
+    let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
+        .map_err(|e| format!("Could not read the disk size: {e}"))?;
+    let (sector, end) = (u64::from(le32(&geometry, 20)), le64(&geometry, 24));
+    let (offset, length) = place(&layout, end, size).ok_or("There is not enough free space in one piece.")?;
+    let changed = with_new(&layout, offset, length, fs, sector, crate::clone::random_guid())
+        .ok_or("The partition table has no room for another partition.")?;
+    write_layout(&disk, &changed)?;
+    let target = added_at(&disk, &Target { disk: disk_number, number: 0, offset, windows_id: windows_id.to_string() })?;
+    let (volume, letters) = wait_for_volume(&target)?;
+    if letters.is_empty() {
+        if let Some(letter) = sys::unused_letter() {
+            let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
+        }
+    }
+    format_volume(&target, fs, label)
+}
+
+/// A new or changed data partition gets its volume a moment after the table changes.
+#[cfg(windows)]
+fn wait_for_volume(target: &Target) -> Result<(String, Vec<String>), String> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(found) = volume_on(target) {
+            return Ok(found);
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            return Err("Windows did not mount the partition, so it could not be formatted.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+#[cfg(windows)]
+fn open_disk(number: u32) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(3)
+        .open(format!(r"\\.\PhysicalDrive{number}"))
+        .map_err(|e| format!("Could not open the disk: {e}. (Partition changes need administrator rights.)"))
+}
+
+#[cfg(windows)]
+fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
+    sys::ioctl(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024)
+        .map_err(|e| format!("Could not read the partition table: {e}"))
+}
+
+#[cfg(windows)]
+fn write_layout(disk: &File, layout: &[u8]) -> Result<(), String> {
+    sys::ioctl(disk, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, layout, 0)
+        .map_err(|e| format!("Could not write the partition table: {e}"))?;
+    let _ = disks::reread(disk);
+    Ok(())
+}
+
+/// The volume on a partition, as `\\?\Volume{...}\`, with its drive letters. Asks only
+/// the partition's own device and Windows' mount manager, so no other drive, however
+/// slow, can hold it up.
+#[cfg(windows)]
+fn volume_on(target: &Target) -> Option<(String, Vec<String>)> {
+    let device = format!(r"\\?\GLOBALROOT\Device\Harddisk{}\Partition{}\", target.disk, target.number);
+    let volume = sys::volume_name(&device)?;
+    let letters = sys::volume_names()
+        .into_iter()
+        .find(|(path, _)| path.eq_ignore_ascii_case(&volume))
+        .map(|(_, letters)| letters)
+        .unwrap_or_default();
+    Some((volume, letters))
+}
+
+
+
+#[cfg(windows)]
+pub fn delete(target: &Target) -> Result<(), String> {
+    let disk = open_disk(target.disk)?;
+    let layout = read_layout(&disk)?;
+    let index = find(&layout, target)?;
+    let changed = without(&layout, index)?;
+    // The volume is not unmounted first: removing the partition removes the volume and
+    // its file system with it. Unmounting would make Windows ask every program watching
+    // the volume first, which can take a minute while a misbehaving drive stalls them.
+    if let Some((_, letters)) = volume_on(target) {
+        for letter in letters {
+            let _ = sys::remove_mount(&format!(r"{letter}\"));
+        }
+    }
+    write_layout(&disk, &changed)?;
+    if find(&read_layout(&disk)?, target).is_ok() {
+        return Err("Windows kept the partition. Refresh and try again.".into());
+    }
+    Ok(())
+}
+
+
+/// Formats the partition, quick, as an ordinary data partition.
+///
+/// The partition is replaced by a new one over exactly the same space, then the new
+/// volume is formatted. Formatting the old volume in place makes Windows ask every
+/// program watching it to let go first, which a storage service stalled by a misbehaving
+/// drive can drag out to a minute; a new volume has no watchers yet. It also turns a
+/// protected partition into an ordinary one that Windows mounts. Drive letters move
+/// to the new volume.
+#[cfg(windows)]
+pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
+    let disk = open_disk(target.disk)?;
+    let layout = read_layout(&disk)?;
+    let index = find(&layout, target)?;
+    let Ok(removed) = without(&layout, index) else {
+        // A logical MBR partition: format it where it is.
+        return format_volume(target, fs, label);
+    };
+    let length = le64(&layout, HEAD + ENTRY * index + 16);
+    let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
+    for letter in &letters {
+        let _ = sys::remove_mount(&format!(r"{letter}\"));
+    }
+    write_layout(&disk, &removed)?;
+    let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
+    let fresh = read_layout(&disk).map_err(lost)?;
+    let added = with_new(&fresh, target.offset, length, fs, sector_size(&disk)?, crate::clone::random_guid())
+        .ok_or_else(|| lost("The partition could not be created again.".into()))?;
+    write_layout(&disk, &added).map_err(lost)?;
+    let new = added_at(&disk, target).map_err(lost)?;
+    let (volume, _) = wait_for_volume(&new)?;
+    for letter in &letters {
+        let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
+    }
+    format_volume(&new, fs, label)
+}
+
+/// The partition now at `target`'s offset, after Windows renumbered the table.
+#[cfg(windows)]
+fn added_at(disk: &File, target: &Target) -> Result<Target, String> {
+    let after = read_layout(disk)?;
+    let count = (le32(&after, 4) as usize).min((after.len() - HEAD) / ENTRY);
+    let number = (0..count)
+        .map(|i| &after[HEAD + ENTRY * i..])
+        .find(|e| le64(e, 8) == target.offset && le64(e, 16) > 0)
+        .map(|e| le32(e, 24))
+        .ok_or("Windows did not add the partition.")?;
+    Ok(Target { number, offset: target.offset, disk: target.disk, windows_id: target.windows_id.clone() })
+}
+
+#[cfg(windows)]
+fn sector_size(disk: &File) -> Result<u64, String> {
+    sys::ioctl(disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
+        .map(|g| u64::from(le32(&g, 20)))
+        .map_err(|e| format!("Could not read the disk's sector size: {e}"))
+}
+
+/// Formats the partition's current volume, quick, with Windows' own formatter.
+#[cfg(windows)]
+fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
+    let (volume, letters) = wait_for_volume(target)?;
+    // Windows' formatter needs a drive letter: lend one if the volume has none.
+    let lent = match letters.first() {
+        Some(_) => None,
+        None => {
+            let letter = sys::unused_letter().ok_or("No drive letter is free to format with.")?;
+            let root = format!(r"{letter}:\");
+            sys::add_mount(&root, &volume).map_err(|e| format!("Could not mount the partition to format it: {e}"))?;
+            Some(root)
+        }
+    };
+    let root = lent.clone().unwrap_or_else(|| format!(r"{}\", letters[0]));
+    let mut result = format_ex(&root, fs, label);
+    if result.as_ref().is_err_and(|e| e == IN_USE) {
+        // Open files: unmount the volume, which closes them, and try once more. Only
+        // then, because closing that handle can wait half a minute on a stalled drive.
+        result = disks::lock_volume(&volume, true).and_then(|held| {
+            drop(held);
+            format_ex(&root, fs, label)
+        });
+    }
+    if let Some(root) = lent {
+        let _ = sys::remove_mount(&root);
+    }
+    result
+}
+
+const IN_USE: &str = "The partition is in use. Close programs using it and try again.";
+
+/// The result the formatter reported last, for the callback below.
+#[cfg(windows)]
+static OUTCOME: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+extern "system" fn format_callback(command: u32, _action: u32, info: *mut std::ffi::c_void) -> u8 {
+    let failure = match command {
+        11 => {
+            // DONE: the info is a BOOLEAN success flag.
+            // SAFETY: fmifs passes a valid BOOLEAN pointer with DONE.
+            let ok = !info.is_null() && unsafe { *(info as *const u8) } != 0;
+            let mut outcome = OUTCOME.lock().unwrap_or_else(|p| p.into_inner());
+            if outcome.is_none() {
+                *outcome = Some(if ok { Ok(()) } else { Err("Windows could not format it.".into()) });
+            }
+            return 1;
+        }
+        6 => "Access was denied. (Formatting needs administrator rights.)",
+        7 => "Windows cannot use that file system on this partition.",
+        8 => IN_USE,
+        9 => "Windows cannot quick-format this partition.",
+        12 => "Windows refused that label.",
+        16 | 17 => "The cluster size does not suit this partition.",
+        18 => "The partition is too small for that file system.",
+        19 => "The partition is too large for that file system.",
+        20 => "There is no media in the drive.",
+        _ => return 1,
+    };
+    let mut outcome = OUTCOME.lock().unwrap_or_else(|p| p.into_inner());
+    outcome.get_or_insert(Err(failure.into()));
+    1
+}
+
+#[cfg(windows)]
+fn format_ex(volume: &str, fs: &str, label: &str) -> Result<(), String> {
+    type FormatEx = unsafe extern "system" fn(
+        root: *const u16,
+        media: u32,
+        fs: *const u16,
+        label: *const u16,
+        quick: i32,
+        cluster: u32,
+        callback: extern "system" fn(u32, u32, *mut std::ffi::c_void) -> u8,
+    );
+    let address = sys::system_function("fmifs.dll", "FormatEx").ok_or("Windows' formatter was not found.")?;
+    // SAFETY: FormatEx in fmifs.dll has exactly this signature.
+    let format_ex: FormatEx = unsafe { std::mem::transmute(address) };
+    let (root, fs, label) = (sys::wide(volume), sys::wide(fs), sys::wide(label));
+    *OUTCOME.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    // SAFETY: the strings are NUL-terminated and live for the call, which returns only
+    // when formatting has finished. 12 is FMIFS_HARDDISK.
+    unsafe { format_ex(root.as_ptr(), 12, fs.as_ptr(), label.as_ptr(), 1, 0, format_callback) };
+    OUTCOME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+        .unwrap_or_else(|| Err("Windows' formatter gave no answer.".into()))
+}
+
+/// Gives the partition's volume `letter` (such as `F`), replacing any letter it has.
+#[cfg(windows)]
+pub fn set_letter(target: &Target, letter: &str) -> Result<(), String> {
+    let (volume, letters) =
+        volume_on(target).ok_or("This partition has no volume to give a letter.")?;
+    for old in letters {
+        let _ = sys::remove_mount(&format!(r"{old}\"));
+    }
+    sys::add_mount(&format!(r"{letter}:\"), &volume)
+        .map_err(|e| format!("Could not assign {letter}: {e}. (This needs administrator rights.)"))
+}
+
+#[cfg(windows)]
+pub fn remove_letter(target: &Target, letter: &str) -> Result<(), String> {
+    let (_, letters) = volume_on(target).ok_or("This partition has no volume.")?;
+    if !letters.iter().any(|l| l.eq_ignore_ascii_case(&format!("{letter}:"))) {
+        return Err("The drive letter changed. Refresh and try again.".into());
+    }
+    sys::remove_mount(&format!(r"{letter}:\"))
+        .map_err(|e| format!("Could not remove {letter}: {e}. (This needs administrator rights.)"))
+}
+
+#[cfg(not(windows))]
+pub fn create(_: u32, _: &str, _: Option<u64>, _: &str, _: &str) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
+pub fn delete(_: &Target) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
+pub fn format(_: &Target, _: &str, _: &str) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
+pub fn set_letter(_: &Target, _: &str) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
+pub fn remove_letter(_: &Target, _: &str) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(gpt: bool, number: u32, offset: u64, size: u64) -> Vec<u8> {
+        let mut e = vec![0u8; ENTRY];
+        put32(&mut e, 0, u32::from(gpt));
+        e[8..16].copy_from_slice(&offset.to_le_bytes());
+        e[16..24].copy_from_slice(&size.to_le_bytes());
+        put32(&mut e, 24, number);
+        if gpt {
+            e[32] = 0xA4; // some type that is not basic data
+            e[64] = 1; // required
+        } else {
+            e[32] = 0x27;
+            e[33] = 0x80;
+        }
+        e
+    }
+
+    fn table(gpt: bool, entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut t = vec![0u8; HEAD];
+        put32(&mut t, 0, u32::from(gpt));
+        put32(&mut t, 4, entries.len() as u32);
+        if gpt {
+            t[8..24].copy_from_slice(&BASIC_DATA);
+        } else {
+            put32(&mut t, 8, 0x1234_5678);
+        }
+        entries.iter().for_each(|e| t.extend(e));
+        t
+    }
+
+    fn target(number: u32, offset: u64, id: &str) -> Target {
+        Target { disk: 2, number, offset, windows_id: id.into() }
+    }
+
+    const GPT_ID: &str = "{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}";
+
+    #[test]
+    fn a_gpt_entry_is_removed_and_the_rest_kept() {
+        let t = table(true, &[entry(true, 1, 1 << 20, 100 << 20), entry(true, 2, 101 << 20, 50 << 20)]);
+        let i = find(&t, &target(1, 1 << 20, GPT_ID)).unwrap();
+        let out = without(&t, i).unwrap();
+        assert_eq!(le32(&out, 4), 1);
+        assert_eq!(out.len(), HEAD + ENTRY);
+        assert_eq!((le32(&out, HEAD + 24), le64(&out, HEAD + 8)), (2, 101 << 20));
+        assert!(find(&out, &target(1, 1 << 20, GPT_ID)).is_err());
+    }
+
+    #[test]
+    fn an_mbr_slot_is_emptied_in_place() {
+        let blank = vec![0u8; ENTRY];
+        let t = table(false, &[entry(false, 1, 1 << 20, 100 << 20), entry(false, 2, 101 << 20, 50 << 20), blank.clone(), blank]);
+        let i = find(&t, &target(2, 101 << 20, "305419896")).unwrap();
+        let out = without(&t, i).unwrap();
+        assert_eq!(le32(&out, 4), 4);
+        assert_eq!(le64(&out, HEAD + ENTRY + 16), 0);
+        assert_eq!(out[HEAD + ENTRY + 32], 0);
+        assert_eq!(out[HEAD + ENTRY + 28], 1);
+        assert_eq!(le32(&out, HEAD + 24), 1, "the other partition is untouched");
+    }
+
+    #[test]
+    fn a_changed_disk_or_partition_is_refused() {
+        let t = table(true, &[entry(true, 1, 1 << 20, 100 << 20)]);
+        assert!(find(&t, &target(1, 1 << 20, "{00000000-0000-0000-0000-000000000000}")).is_err());
+        assert!(find(&t, &target(1, 2 << 20, GPT_ID)).is_err());
+        assert!(find(&t, &target(2, 1 << 20, GPT_ID)).is_err());
+        let blank = vec![0u8; ENTRY];
+        let mbr = table(false, &[blank.clone(), blank.clone(), blank.clone(), blank, entry(false, 5, 9 << 20, 1 << 20)]);
+        let i = find(&mbr, &target(5, 9 << 20, "305419896")).unwrap();
+        assert!(without(&mbr, i).is_err(), "logical partitions are refused");
+    }
+
+    #[test]
+    fn new_partitions_go_in_the_first_gap_that_fits_on_mib_boundaries() {
+        let mut t = table(true, &[entry(true, 1, 1 << 20, 100 << 20), entry(true, 2, 300 << 20, 100 << 20)]);
+        t[24..32].copy_from_slice(&17408u64.to_le_bytes()); // usable from LBA 34
+        t[32..40].copy_from_slice(&((1000u64 << 20) - 17408 - 16896).to_le_bytes());
+        put32(&mut t, 40, 128);
+        assert_eq!(place(&t, 1000 << 20, Some(150 << 20)), Some((101 << 20, 150 << 20)));
+        assert_eq!(place(&t, 1000 << 20, Some(250 << 20)), Some((400 << 20, 250 << 20)));
+        assert_eq!(place(&t, 1000 << 20, None), Some((400 << 20, 599 << 20)), "the largest gap, whole MiB");
+        assert_eq!(place(&t, 1000 << 20, Some(700 << 20)), None);
+        let out = with_new(&t, 101 << 20, 150 << 20, "NTFS", 512, [7; 16]).unwrap();
+        assert_eq!(le32(&out, 4), 3);
+        let e = &out[HEAD + 2 * ENTRY..];
+        assert_eq!((le64(e, 8), le64(e, 16), e[28]), (101 << 20, 150 << 20, 1));
+        assert_eq!(e[32..48], BASIC_DATA);
+        assert_eq!(e[48..64], [7; 16]);
+    }
+
+    #[test]
+    fn a_new_mbr_partition_takes_a_free_primary_slot() {
+        let blank = vec![0u8; ENTRY];
+        let t = table(false, &[entry(false, 1, 1 << 20, 100 << 20), blank.clone(), blank.clone(), blank]);
+        assert_eq!(place(&t, 500 << 20, None), Some((101 << 20, 399 << 20)));
+        let out = with_new(&t, 101 << 20, 399 << 20, "FAT32", 512, [0; 16]).unwrap();
+        let e = &out[HEAD + ENTRY..];
+        assert_eq!((e[32], e[34], le32(e, 36)), (0x0C, 1, (101 << 20) / 512));
+        assert_eq!(le32(&out, HEAD + 24), 1, "the first partition is untouched");
+        let full = table(false, &[entry(false, 1, 1 << 20, 1 << 20), entry(false, 2, 2 << 20, 1 << 20),
+            entry(false, 3, 3 << 20, 1 << 20), entry(false, 4, 4 << 20, 1 << 20)]);
+        assert!(with_new(&full, 9 << 20, 1 << 20, "NTFS", 512, [0; 16]).is_none());
+    }
+
+}

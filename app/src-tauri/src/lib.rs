@@ -3,6 +3,7 @@
 mod imaging;
 mod clone;
 mod disks;
+mod native;
 mod partition;
 mod recovery;
 mod undelete;

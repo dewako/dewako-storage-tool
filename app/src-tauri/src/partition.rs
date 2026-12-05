@@ -1,5 +1,7 @@
-//! Partition changes through Windows' own storage commands. This module can destroy
-//! data, so every request is checked against a freshly read layout before it runs.
+//! Partition changes. Create, delete, format, drive letters and labels go straight to
+//! the disk and volume drivers (see `native`); resizing and initialising still use
+//! Windows' storage commands. This module can destroy data, so every request is checked
+//! against a freshly read layout before it runs.
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -81,7 +83,8 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     if disk["readonly"].as_bool() != Some(false) {
         return Err("This disk is read-only.".into());
     }
-    if !request.confirm.trim().eq_ignore_ascii_case("yes") {
+    let typed = request.confirm.trim();
+    if !typed.eq_ignore_ascii_case("yes") && !typed.eq_ignore_ascii_case("protected") {
         return Err("Type YES to confirm.".into());
     }
 
@@ -169,9 +172,16 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         })
         .ok_or("The partition changed. Refresh and try again.")?;
     let kind = partition["type"].as_str().unwrap_or("");
-    let ordinary = ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"].contains(&kind);
-    if partition["locked"].as_bool() != Some(false) || !ordinary {
-        return Err(format!("{kind} partitions are protected."));
+    if partition["locked"].as_bool() != Some(false) {
+        return Err(format!("This {kind} partition is in use by Windows, so it is locked."));
+    }
+    if !ordinary(kind) {
+        if !["delete", "format"].contains(&request.action.as_str()) {
+            return Err(format!("{kind} partitions are protected: only Delete and Format are offered."));
+        }
+        if !typed.eq_ignore_ascii_case("protected") {
+            return Err(format!("This is a protected {kind} partition. Type PROTECTED to confirm."));
+        }
     }
     env.push(("P_PART", request.partition.unwrap_or_default().to_string()));
     env.push(("P_OFFSET", request.offset.unwrap_or_default().to_string()));
@@ -226,6 +236,11 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     Ok((command, env))
 }
 
+/// Partition types Windows treats as ordinary data. Anything else is protected.
+fn ordinary(kind: &str) -> bool {
+    ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"].contains(&kind)
+}
+
 fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Output, String> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -257,6 +272,42 @@ pub fn apply_partition(request: Request) -> Result<(), String> {
         .map_err(|_| "Another change is still running.")?;
     let layout = disk_layout()?;
     let (command, env) = plan(&request, &layout)?;
+    let value = |name: &str| env.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()).unwrap_or_default();
+    let disk = layout
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["number"].as_u64() == Some(request.disk));
+    let part = disk
+        .and_then(|d| d["partitions"].as_array())
+        .into_iter()
+        .flatten()
+        .find(|p| p["number"].as_u64() == request.partition && p["offset"].as_u64() == request.offset);
+    if let (Some(d), "create") = (disk, request.action.as_str()) {
+        let size = request.size_mb.map(|mb| mb << 20);
+        return crate::native::create(
+            request.disk as u32,
+            d["windows_id"].as_str().unwrap_or(""),
+            size,
+            &value("P_FS"),
+            &value("P_LABEL"),
+        );
+    }
+    if let (Some(d), Some(_)) = (disk, part) {
+        let target = crate::native::Target {
+            disk: request.disk as u32,
+            number: request.partition.unwrap_or_default() as u32,
+            offset: request.offset.unwrap_or_default(),
+            windows_id: d["windows_id"].as_str().unwrap_or("").to_string(),
+        };
+        match request.action.as_str() {
+            "delete" => return crate::native::delete(&target),
+            "format" => return crate::native::format(&target, &value("P_FS"), &value("P_LABEL")),
+            "letter" => return crate::native::set_letter(&target, &value("P_LETTER")),
+            "unletter" => return crate::native::remove_letter(&target, &value("P_LETTER")),
+            _ => {}
+        }
+    }
     if request.action == "label" {
         // Renaming cannot lose data, and plan has just matched the partition against a
         // fresh layout, so this skips Windows' storage commands, which a stalled drive
@@ -383,6 +434,13 @@ mod tests {
             println!("         now: {}", after.as_ref().map_or("no partition".into(), |p| p.to_string()));
             after
         };
+        // Start from an empty disk.
+        while let Some(p) = disk()["partitions"].as_array().unwrap().first().cloned() {
+            let d = disk();
+            apply_partition(Request { action: "delete".into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                partition: p["number"].as_u64(), offset: p["offset"].as_u64(), confirm: "protected".into(),
+                ..Request::default() }).unwrap();
+        }
         let made = run("create", &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Made".into()))).unwrap();
         assert_eq!((made["fs"].as_str(), made["label"].as_str()), (Some("NTFS"), Some("Made")));
         let named = run("label", &|r| r.label = Some("Renamed".into())).unwrap();
@@ -461,11 +519,70 @@ mod tests {
         }
     }
 
+    /// Delete, format and letters on protected and ordinary partitions of a spare or
+    /// virtual disk, timed. Run elevated with DEWAKO_PART_DISK set:
+    /// `cargo test real_native_changes -- --ignored --nocapture --test-threads 1`.
     #[test]
-    fn protected_partition_types_are_refused() {
+    #[ignore]
+    fn real_native_changes() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let parts = || disk()["partitions"].as_array().unwrap().clone();
+        let show = || for p in parts() {
+            println!("    #{} {:>4} MB {:<9} {:>2} {:<6} {}", p["number"], p["size"].as_u64().unwrap() >> 20,
+                p["type"].as_str().unwrap(), p["letter"].as_str().unwrap(), p["fs"].as_str().unwrap(), p["label"].as_str().unwrap());
+        };
+        let run = |action: &str, kind: &str, confirm: &str, edit: &dyn Fn(&mut Request)| {
+            let d = disk();
+            let p = parts().into_iter().find(|p| p["type"] == kind).unwrap_or_else(|| panic!("no {kind}"));
+            let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                partition: p["number"].as_u64(), offset: p["offset"].as_u64(), confirm: confirm.into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<8} {kind:<9} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result
+        };
+        show();
+        assert!(run("delete", "Recovery", "yes", &|_| {}).unwrap_err().contains("PROTECTED"));
+        run("format", "Basic", "yes", &|r| (r.fs, r.label) = (Some("NTFS".into()), Some("Data".into()))).unwrap();
+        let free = ('M'..='Y').map(String::from).find(|l| !std::path::Path::new(&format!("{l}:\\")).exists()).unwrap();
+        run("letter", "Basic", "yes", &|r| r.letter = Some(free.clone())).unwrap();
+        show();
+        assert!(parts().iter().any(|p| p["letter"] == free.as_str() && p["fs"] == "NTFS" && p["label"] == "Data"));
+        run("unletter", "Basic", "yes", &|r| r.letter = Some(free.clone())).unwrap();
+        run("format", "Recovery", "PROTECTED", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Was_Rec".into()))).unwrap();
+        show();
+        assert!(parts().iter().any(|p| p["type"] == "Basic" && p["fs"] == "exFAT" && p["label"] == "Was_Rec"));
+        run("delete", "System", "protected", &|_| {}).unwrap();
+        while parts().iter().any(|p| p["type"] == "Reserved") {
+            run("delete", "Reserved", "protected", &|_| {}).unwrap();
+        }
+        run("delete", "Basic", "yes", &|_| {}).unwrap();
+        show();
+        assert_eq!(parts().len(), 1, "only the formatted recovery partition is left");
+    }
+
+    #[test]
+    fn protected_partitions_need_protected_typed_and_allow_only_delete_or_format() {
         let mut r = request("delete");
         (r.partition, r.offset) = (Some(2), Some(999));
-        assert!(plan(&r, &layout()).is_err());
+        assert!(plan(&r, &layout()).unwrap_err().contains("PROTECTED"));
+        r.confirm = "Protected".into();
+        assert!(plan(&r, &layout()).is_ok());
+        r.action = "format".into();
+        assert!(plan(&r, &layout()).is_ok());
+        r.action = "letter".into();
+        r.letter = Some("Q".into());
+        assert!(plan(&r, &layout()).unwrap_err().contains("only Delete and Format"));
+        // A partition Windows is using stays locked whatever is typed.
+        let mut layout = layout();
+        layout[1]["partitions"][1]["locked"] = json!(true);
+        r.action = "delete".into();
+        assert!(plan(&r, &layout).unwrap_err().contains("locked"));
     }
 
     #[test]

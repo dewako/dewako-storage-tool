@@ -184,7 +184,7 @@ fn write_at<T: Write + Seek>(disk: &mut T, offset: u64, data: &[u8]) -> std::io:
 }
 
 /// A random version 4 GUID, in the byte order GPT stores it.
-fn random_guid() -> [u8; 16] {
+pub(crate) fn random_guid() -> [u8; 16] {
     use sha2::{Digest, Sha256};
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

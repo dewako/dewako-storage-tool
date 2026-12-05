@@ -41,7 +41,7 @@ fn le64(b: &[u8], at: usize) -> u64 {
 }
 
 /// A GUID in Windows' byte order, written the way Windows prints it.
-fn guid(b: &[u8]) -> String {
+pub(crate) fn guid(b: &[u8]) -> String {
     if b.len() < 16 {
         return String::new();
     }
@@ -57,7 +57,7 @@ fn guid(b: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-mod sys {
+pub(crate) mod sys {
     use std::ffi::c_void;
     use std::fs::{File, OpenOptions};
     use std::os::windows::fs::OpenOptionsExt;
@@ -91,6 +91,12 @@ mod sys {
         fn FindNextVolumeW(find: isize, name: *mut u16, length: u32) -> i32;
         fn FindVolumeClose(find: isize) -> i32;
         fn GetVolumePathNamesForVolumeNameW(volume: *const u16, names: *mut u16, length: u32, needed: *mut u32) -> i32;
+        fn GetVolumeNameForVolumeMountPointW(mount: *const u16, volume: *mut u16, length: u32) -> i32;
+        fn SetVolumeMountPointW(mount: *const u16, volume: *const u16) -> i32;
+        fn DeleteVolumeMountPointW(mount: *const u16) -> i32;
+        fn LoadLibraryW(name: *const u16) -> isize;
+        safe fn GetLogicalDrives() -> u32;
+        fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
     }
 
     #[link(name = "advapi32")]
@@ -106,7 +112,58 @@ mod sys {
         ) -> i32;
     }
 
-    fn wide(s: &str) -> Vec<u16> {
+    /// The volume, as `\\?\Volume{...}\`, that a path such as a partition device leads to.
+    pub fn volume_name(path: &str) -> Option<String> {
+        let path = wide(path);
+        let mut name = [0u16; 64];
+        // SAFETY: the path is NUL-terminated; the buffer is passed with its length.
+        let ok = unsafe { GetVolumeNameForVolumeMountPointW(path.as_ptr(), name.as_mut_ptr(), name.len() as u32) };
+        (ok != 0).then(|| text(&name))
+    }
+
+    /// Gives a volume such as `\?\Volume{...}\` the root `E:\`.
+    pub fn add_mount(root: &str, volume: &str) -> std::io::Result<()> {
+        let (root, volume) = (wide(root), wide(volume));
+        // SAFETY: both strings are NUL-terminated and live for the call.
+        if unsafe { SetVolumeMountPointW(root.as_ptr(), volume.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Removes a drive letter or folder mount such as `E:\`. The volume itself stays.
+    pub fn remove_mount(root: &str) -> std::io::Result<()> {
+        let root = wide(root);
+        // SAFETY: the string is NUL-terminated and lives for the call.
+        if unsafe { DeleteVolumeMountPointW(root.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// A drive letter nothing uses, local or network, from Z down to D.
+    pub fn unused_letter() -> Option<char> {
+        let used = GetLogicalDrives();
+        (3..26u8).rev().find(|i| used & (1 << i) == 0).map(|i| char::from(b'A' + i))
+    }
+
+    /// The address of `function` in the system library `library`, loaded once and kept.
+    pub fn system_function(library: &str, function: &str) -> Option<*const c_void> {
+        let library = wide(library);
+        let function: Vec<u8> = function.bytes().chain([0]).collect();
+        // SAFETY: both names are NUL-terminated; a library loaded here is never freed,
+        // so the returned address stays valid.
+        unsafe {
+            let module = LoadLibraryW(library.as_ptr());
+            if module == 0 {
+                return None;
+            }
+            let address = GetProcAddress(module, function.as_ptr());
+            (!address.is_null()).then_some(address)
+        }
+    }
+
+    pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
     fn text(buffer: &[u16]) -> String {
@@ -659,7 +716,9 @@ pub fn layout() -> Value {
                     "number": p.number, "offset": p.offset, "size": p.size, "type": p.kind,
                     "letter": letter.unwrap_or_default(), "volume": volume.map(|v| v.path.as_str()).unwrap_or(""),
                     "label": label, "fs": fs, "free": free,
-                    "locked": p.kind == "System" || holds_windows || (system && p.active),
+                    // Boot files are locked only on the disk Windows uses; elsewhere they are
+                    // protected partitions, which need a stronger confirmation.
+                    "locked": holds_windows || (system && (p.kind == "System" || p.active)),
                 })
             })
             .collect();
@@ -720,17 +779,19 @@ pub fn lock_volume(path: &str, overwrite: bool) -> Result<File, String> {
         .share_mode(3)
         .open(device)
         .map_err(|e| format!("Could not open the volume: {e}. (This needs administrator rights.)"))?;
-    let locked = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0).is_ok();
     if !overwrite {
+        let locked = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0).is_ok();
         return if locked { Ok(volume) } else { Err("Files on it are open. Close them and try again.".into()) };
     }
+    // Unmount first, then lock. Locking a mounted volume makes Windows ask every program
+    // holding it open to let go, and waits for their answers, which a storage service
+    // stalled by a misbehaving drive can take half a minute to give. After the unmount
+    // nobody holds the volume, so the lock is immediate.
     sys::ioctl(&volume, FSCTL_DISMOUNT_VOLUME, &[], 0)
         .map_err(|e| format!("Could not unmount the volume: {e}"))?;
-    if !locked {
-        // Locking right after a dismount normally succeeds; if not, the dismount still
-        // keeps the old file system off the volume until this handle closes.
-        let _ = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0);
-    }
+    // If the lock still fails, the unmount alone keeps the old file system off the
+    // volume until this handle closes.
+    let _ = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0);
     Ok(volume)
 }
 
