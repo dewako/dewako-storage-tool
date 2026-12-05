@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AdminButton } from "./Imaging";
 import { resizeRange } from "./resize";
 
 type Part = {
@@ -44,7 +43,7 @@ const actionsFor = (disk: Disk, part?: Part) =>
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
 
 /** A window over the page. Esc or Close dismisses it. */
-function Popup({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+function Popup({ onClose, children, close = "Close" }: { onClose: () => void; children: React.ReactNode; close?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!ref.current?.open) ref.current?.showModal();
@@ -52,7 +51,7 @@ function Popup({ onClose, children }: { onClose: () => void; children: React.Rea
   return (
     <dialog ref={ref} className="popup" onClose={onClose}>
       {children}
-      <button type="button" onClick={onClose}>Close</button>
+      <button type="button" onClick={onClose}>{close}</button>
     </dialog>
   );
 }
@@ -169,22 +168,24 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
   const [label, setLabel] = useState("");
   const [letter, setLetter] = useState("");
   const [style, setStyle] = useState("GPT");
-  const [confirm, setConfirm] = useState("");
+  const [warn, setWarn] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function apply() {
+    setWarn(false);
     setBusy(true);
     setMessage("Working. Do not unplug the drive.");
     try {
       await invoke("apply_partition", {
         request: {
           action, disk: disk.number, id: disk.id, partition: part?.number, offset: part?.offset,
-          size_mb: size ? Math.floor(Number(size)) : null, fs, label, letter, style, confirm,
+          size_mb: size ? Math.floor(Number(size)) : null, fs, label, letter, style,
+          // The warning popup is the confirmation; the backend still checks for the word.
+          confirm: guarded ? "protected" : "yes",
         },
       });
       setMessage("Done.");
-      setConfirm("");
       onDone();
     } catch (e) {
       setMessage(String(e));
@@ -206,7 +207,7 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
   );
   const target = part ? `${name(part)} (${gb(part.size)})` : `disk ${disk.number}`;
   const guarded = isProtected(part);
-  const word = guarded ? "PROTECTED" : "YES";
+  const risky = guarded || ["format", "delete", "resize", "initialize"].includes(action);
 
   return (
     <div className="card">
@@ -241,9 +242,21 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
         </div>
       )}
       <div className="row">
-        {input(`Type ${word} to change ${target} on ${disk.model}`, confirm, setConfirm)}
-        <button disabled={busy || confirm.trim().toUpperCase() !== word} onClick={apply}>Apply</button>
+        <button disabled={busy} onClick={() => (risky ? setWarn(true) : apply())}>Apply</button>
       </div>
+      {warn && (
+        <Popup onClose={() => setWarn(false)} close="Cancel">
+          <h2>⚠ {NAMES[action]}?</h2>
+          <p>
+            {NAMES[action]} on <b>{target}</b>, {disk.model} ({gb(disk.size)}).{" "}
+            {action === "resize" ? "Back up first: power loss during a resize can destroy data."
+              : action === "initialize" ? "Everything on this disk will be lost."
+              : action === "format" || action === "delete" ? "All files on it will be lost." : ""}
+            {guarded && ` This is a protected ${part?.type} partition: a computer or recovery tool that relies on it may stop working.`}
+          </p>
+          <button type="button" className="danger" autoFocus onClick={apply}>Proceed</button>
+        </Popup>
+      )}
       {message && <div>{message}</div>}
       {(busy || message === "Done.") && <Progress done={!busy} steps />}
     </div>
@@ -297,7 +310,7 @@ export default function Partitions() {
     ].join("\n"),
   });
 
-  /** Prepares a resize to the largest size. Nothing changes until YES and Apply. */
+  /** Prepares a resize to the largest size. Nothing changes until Apply and Proceed. */
   function extend(d: Disk, p: Part) {
     select(d.number, p.offset);
     setSize(String(resizeRange(p, d.partitions, d.size).max));
@@ -346,8 +359,7 @@ export default function Partitions() {
     <>
       <div className="row">
         <button onClick={load}>Reload layout</button>
-        <AdminButton />
-        <small>Right-click a partition for more. Changes need administrator rights. Back up first.</small>
+        <small>Right-click a partition for more. Back up first.</small>
       </div>
       {message && <div className="card">{message}</div>}
       {disks.map((d) => (

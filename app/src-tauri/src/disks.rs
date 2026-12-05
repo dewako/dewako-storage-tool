@@ -649,6 +649,17 @@ impl Scan {
     }
 }
 
+/// Says what went wrong with a disk, in plain words when the drive has dropped off,
+/// which a USB drive does when it resets.
+pub(crate) fn disk_error(what: &str, e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(2 | 3 | 21 | 433 | 1117 | 1167) => format!(
+            "{what}: the drive disconnected or stopped answering (it reset). Wait until it shows again, then retry."
+        ),
+        _ => format!("{what}: {e}."),
+    }
+}
+
 /// The last answer from each disk, kept even when it arrives after the time limit,
 /// so a drive that stalls now and then can still be listed.
 static ANSWERS: Mutex<Option<HashMap<u32, (std::time::Instant, Facts)>>> = Mutex::new(None);
@@ -823,7 +834,7 @@ pub fn lock_volume(path: &str, overwrite: bool) -> Result<File, String> {
         .write(true)
         .share_mode(3)
         .open(device)
-        .map_err(|e| format!("Could not open the volume: {e}. (This needs administrator rights.)"))?;
+        .map_err(|e| format!("Could not open the volume: {e}."))?;
     if !overwrite {
         let locked = sys::ioctl(&volume, FSCTL_LOCK_VOLUME, &[], 0).is_ok();
         return if locked { Ok(volume) } else { Err("Files on it are open. Close them and try again.".into()) };
@@ -845,7 +856,7 @@ pub fn set_label(root: &str, label: &str) -> Result<(), String> {
     let (root, label) = (root.to_string(), label.to_string());
     with_limit(format!("volume {root}"), move || sys::set_label(&root, &label))
         .ok_or("The volume did not answer.")?
-        .map_err(|e| format!("Could not change the label: {e}. (This needs administrator rights.)"))
+        .map_err(|e| format!("Could not change the label: {e}."))
 }
 
 #[cfg(not(windows))]

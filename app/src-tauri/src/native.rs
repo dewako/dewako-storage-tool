@@ -282,7 +282,7 @@ fn open_disk(number: u32) -> Result<File, String> {
         .write(true)
         .share_mode(3)
         .open(format!(r"\\.\PhysicalDrive{number}"))
-        .map_err(|e| format!("Could not open the disk: {e}. (Partition changes need administrator rights.)"))
+        .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))
 }
 
 #[cfg(windows)]
@@ -465,7 +465,7 @@ extern "system" fn format_callback(command: u32, _action: u32, info: *mut std::f
             }
             return 1;
         }
-        6 => "Access was denied. (Formatting needs administrator rights.)",
+        6 => "Access was denied: another program is using the partition.",
         7 => "Windows cannot use that file system on this partition.",
         8 => IN_USE,
         9 => "Windows cannot quick-format this partition.",
@@ -516,7 +516,7 @@ pub fn set_letter(target: &Target, letter: &str) -> Result<(), String> {
         let _ = sys::remove_mount(&format!(r"{old}\"));
     }
     sys::add_mount(&format!(r"{letter}:\"), &volume)
-        .map_err(|e| format!("Could not assign {letter}: {e}. (This needs administrator rights.)"))
+        .map_err(|e| format!("Could not assign {letter}: {e}."))
 }
 
 #[cfg(windows)]
@@ -526,7 +526,7 @@ pub fn remove_letter(target: &Target, letter: &str) -> Result<(), String> {
         return Err("The drive letter changed. Refresh and try again.".into());
     }
     sys::remove_mount(&format!(r"{letter}:\"))
-        .map_err(|e| format!("Could not remove {letter}: {e}. (This needs administrator rights.)"))
+        .map_err(|e| format!("Could not remove {letter}: {e}."))
 }
 
 #[cfg(not(windows))]

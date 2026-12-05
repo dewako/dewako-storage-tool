@@ -309,12 +309,33 @@ fn save_report(path: String, html: String) -> Result<(), String> {
     std::fs::write(&path, html).map_err(|e| format!("Could not save the report: {e}"))
 }
 
+/// Keeps the window inside the screen's work area (above the taskbar), centred, so it
+/// is never taller than a small or highly scaled screen.
+fn fit_to_screen(app: &tauri::App) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window("main") else { return };
+    let Ok(Some(monitor)) = window.current_monitor().or_else(|_| window.primary_monitor()) else { return };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let width = (1200.0 * scale).min(f64::from(area.size.width) * 0.95);
+    let height = (760.0 * scale).min(f64::from(area.size.height) * 0.92);
+    let _ = window.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        area.position.x + ((f64::from(area.size.width) - width) / 2.0) as i32,
+        area.position.y + ((f64::from(area.size.height) - height) / 2.0) as i32,
+    ));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            fit_to_screen(app);
+            Ok(())
+        })
         .on_window_event(|_, event| {
             // A hidden scan must not outlive the app.
             if let tauri::WindowEvent::Destroyed = event {

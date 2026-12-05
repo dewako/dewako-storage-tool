@@ -349,9 +349,7 @@ fn apply(request: Request) -> Result<(), String> {
     }
     let error = String::from_utf8_lossy(&out.stderr);
     let first = error.lines().next().unwrap_or("The change failed.");
-    Err(format!(
-        "{first} (Partition changes need administrator rights.)"
-    ))
+    Err(first.to_string())
 }
 
 /// Maintenance on a lettered volume. Neither command removes files: "check" only reads,
@@ -387,7 +385,7 @@ pub fn partition_tool(letter: String, tool: String) -> Result<String, String> {
     }
     let error = String::from_utf8_lossy(&out.stderr);
     let first = error.lines().next().unwrap_or("It failed.");
-    Err(format!("{first} (This needs administrator rights.)"))
+    Err(first.to_string())
 }
 
 #[cfg(test)]

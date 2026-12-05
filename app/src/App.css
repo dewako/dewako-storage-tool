@@ -158,3 +158,7 @@ aside button.credit { font-size: .85em; white-space: nowrap; flex-shrink: 0; pad
   .flow-drive.live .flow-wave, .flow-drive.live svg, .flow-lane span { animation: none; }
   .flow-lane span { display: none; }
 }
+
+/* Partitions: the usage bars stay still; their grow-in replayed whenever the view redrew. */
+.parts .bar i { animation: none; transition: none; }
+dialog.popup button.danger { background: #c62828; color: #fff; border-color: #c62828; margin-right: 8px; }
