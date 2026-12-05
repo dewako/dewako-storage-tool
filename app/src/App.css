@@ -164,3 +164,9 @@ aside button.credit { font-size: .85em; white-space: nowrap; flex-shrink: 0; pad
 .shell.still *, .shell.still *::before, .shell.still *::after { animation: none !important; transition: none !important; }
 .shell.still button:hover:enabled { box-shadow: none; transform: none !important; }
 dialog.popup button.danger { background: #c62828; color: #fff; border-color: #c62828; margin-right: 8px; }
+/* Selecting a partition adds a form below; the scrollbar that appears then must not
+   narrow the page, or every bar and block shifts. */
+.shell.still main { scrollbar-gutter: stable; }
+/* The resize handle sits over the selected partition's right edge instead of taking
+   room in the row (its width plus one gap), so the other partitions stay put. */
+.edge { margin-left: -18px; z-index: 1; }
