@@ -41,12 +41,15 @@ fn filesystem(request: &Request, size_bytes: u64) -> Result<(String, String), St
     let max_label = match fs.as_str() {
         "NTFS" => 32,
         "exFAT" => 11,
-        "FAT32" if size_bytes <= 32 * (1 << 30) => 11,
-        "FAT32" => return Err("Windows can only format FAT32 up to 32 GB.".into()),
+        "FAT32" if size_bytes < 2 << 40 => 11,
+        "FAT32" => return Err("FAT32 works only up to 2 TB.".into()),
         _ => return Err("Choose NTFS, exFAT or FAT32.".into()),
     };
     let label = request.label.clone().unwrap_or_default();
     check_label(&label, max_label)?;
+    if fs == "FAT32" && !label.is_ascii() {
+        return Err("A FAT32 label can use only English letters A-Z, digits, spaces, - or _.".into());
+    }
     Ok((fs, label))
 }
 
@@ -580,6 +583,76 @@ mod tests {
         assert_eq!(parts().len(), 1, "only the formatted recovery partition is left");
     }
 
+    /// exFAT and FAT32 written by this app, on an empty spare or virtual disk: each is
+    /// created or formatted, then Windows' chkdsk must find no problems and a file must
+    /// survive a write and read. Run elevated with DEWAKO_PART_DISK set:
+    /// `cargo test real_own_formats -- --ignored --nocapture --test-threads 1`.
+    #[test]
+    #[ignore]
+    fn real_own_formats() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let run = |action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
+            let d = disk();
+            let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                partition: part.and_then(|p| p["number"].as_u64()), offset: part.and_then(|p| p["offset"].as_u64()),
+                confirm: "yes".into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<7} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result.unwrap();
+        };
+        // Waits for the partition at `offset` to be mounted with a letter, as the app shows it.
+        let mounted = |offset: u64| {
+            for _ in 0..120 {
+                if let Some(p) = disk()["partitions"].as_array().unwrap().iter()
+                    .find(|p| p["offset"].as_u64() == Some(offset) && p["letter"] != "" && p["fs"] != "") {
+                    return p.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} never mounted with a letter");
+        };
+        let check = |p: &Value, fs: &str, label: &str| {
+            println!("        {} {} {:?} {} MB free of {} MB", p["letter"], p["fs"], p["label"],
+                p["free"].as_u64().unwrap_or(0) >> 20, p["size"].as_u64().unwrap() >> 20);
+            assert_eq!((p["fs"].as_str().unwrap(), p["label"].as_str().unwrap()), (fs, label));
+            let root = format!("{}:\\", p["letter"].as_str().unwrap());
+            let file = format!("{root}dewako test.txt");
+            std::fs::write(&file, "written after our own format").unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "written after our own format");
+            std::fs::remove_file(&file).unwrap();
+            let out = std::process::Command::new("chkdsk").arg(&root[..2]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let verdict = text.lines().filter(|l| l.contains("problem") || l.contains("error") || l.contains("corrupt"))
+                .collect::<Vec<_>>().join(" | ");
+            println!("        chkdsk exit {:?}: {verdict}", out.status.code());
+            assert_eq!(out.status.code(), Some(0), "{text}");
+        };
+        while let Some(p) = disk()["partitions"].as_array().unwrap().first().cloned() {
+            run("delete", Some(&p), &|r| r.confirm = "protected".into());
+        }
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (Some(120), Some("exFAT".into()), Some("Own exFAT".into())));
+        let first = disk()["partitions"].as_array().unwrap().iter().find(|p| ordinary(p["type"].as_str().unwrap())).unwrap().clone();
+        let p = mounted(first["offset"].as_u64().unwrap());
+        check(&p, "exFAT", "Own exFAT");
+        run("format", Some(&p), &|r| (r.fs, r.label) = (Some("FAT32".into()), Some("own fat".into())));
+        let p = mounted(first["offset"].as_u64().unwrap());
+        check(&p, "FAT32", "OWN FAT");
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (None, Some("FAT32".into()), Some("".into())));
+        let second = disk()["partitions"].as_array().unwrap().iter()
+            .find(|p| p["offset"].as_u64() != first["offset"].as_u64() && ordinary(p["type"].as_str().unwrap())).unwrap().clone();
+        let p = mounted(second["offset"].as_u64().unwrap());
+        check(&p, "FAT32", "");
+        run("format", Some(&p), &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Ünïcode".into())));
+        let p = mounted(second["offset"].as_u64().unwrap());
+        check(&p, "exFAT", "Ünïcode");
+    }
+
     #[test]
     fn protected_partitions_need_protected_typed_and_allow_only_delete_or_format() {
         let mut r = request("delete");
@@ -602,8 +675,11 @@ mod tests {
     #[test]
     fn bad_values_are_refused() {
         let mut r = request("format");
-        r.fs = Some("FAT32".into()); // 64 GB is too large
-        assert!(plan(&r, &layout()).is_err());
+        r.fs = Some("FAT32".into());
+        r.label = Some("Ärger".into()); // FAT32 labels are plain ASCII
+        assert!(plan(&r, &layout()).unwrap_err().contains("A-Z"));
+        r.label = Some("Plain".into());
+        assert!(plan(&r, &layout()).is_ok(), "FAT32 above 32 GB is fine with this app's formatter");
         let mut r = request("format");
         r.label = Some("a\";Stop-Computer".into());
         assert!(plan(&r, &layout()).is_err());

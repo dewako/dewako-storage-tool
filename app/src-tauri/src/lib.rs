@@ -4,6 +4,7 @@ mod imaging;
 mod clone;
 mod disks;
 mod native;
+mod fsformat;
 mod partition;
 mod recovery;
 mod undelete;

@@ -189,10 +189,21 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     let (offset, length) = place(&layout, end, size).ok_or("There is not enough free space in one piece.")?;
     let changed = with_new(&layout, offset, length, fs, sector, crate::clone::random_guid())
         .ok_or("The partition table has no room for another partition.")?;
+    let own = own_plan(fs, length, offset, sector, label)?;
+    if let Some(plan) = &own {
+        // Free space belongs to no volume, so the file system goes on before the partition.
+        step(Some("Writing the file system"));
+        let mut writer = &disk;
+        crate::fsformat::write(&mut writer, offset, plan).map_err(|e| format!("Could not write the file system: {e}."))?;
+    }
     step(Some("Writing the partition table"));
     write_layout(&disk, disk_number, &changed)?;
     let target = added_at(&disk, &Target { disk: disk_number, number: 0, offset, windows_id: windows_id.to_string() })?;
-    let (volume, letters) = wait_for_volume(&target)?;
+    if own.is_some() {
+        letters_later(target, Vec::new());
+        return Ok(());
+    }
+    let (volume, letters) = wait_for_volume(&target, true)?;
     step(Some("Giving it a drive letter"));
     if letters.is_empty() {
         if let Some(letter) = sys::unused_letter() {
@@ -204,8 +215,10 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
 
 /// A new or changed data partition gets its volume a moment after the table changes.
 #[cfg(windows)]
-fn wait_for_volume(target: &Target) -> Result<(String, Vec<String>), String> {
-    step(Some("Waiting for Windows to add the volume"));
+fn wait_for_volume(target: &Target, show: bool) -> Result<(String, Vec<String>), String> {
+    if show {
+        step(Some("Waiting for Windows to add the volume"));
+    }
     let started = std::time::Instant::now();
     loop {
         if let Some(found) = volume_on(target) {
@@ -219,6 +232,44 @@ fn wait_for_volume(target: &Target) -> Result<(String, Vec<String>), String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+}
+
+/// The file system this app writes itself for `fs`, or None to use Windows' formatter.
+#[cfg(windows)]
+fn own_plan(fs: &str, length: u64, offset: u64, sector: u64, label: &str) -> Result<Option<crate::fsformat::Plan>, String> {
+    let serial = u32::from_le_bytes(crate::clone::random_guid()[..4].try_into().unwrap_or_default());
+    match fs {
+        "exFAT" => crate::fsformat::exfat(length, offset, sector, label, serial).map(Some),
+        "FAT32" => crate::fsformat::fat32(length, offset, sector, label, serial).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Once Windows has added the new volume, gives it back `letters`, or a free letter
+/// if it had none and Windows gave it none either. Runs on its own thread, since a
+/// stalled drive can hold the volume's arrival up for minutes.
+#[cfg(windows)]
+fn letters_later(target: Target, letters: Vec<String>) {
+    std::thread::spawn(move || {
+        let Ok((volume, _)) = wait_for_volume(&target, false) else { return };
+        // Windows may give a new volume a letter of its own: wait a moment for it.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let given = volume_on(&target).map(|(_, l)| l).unwrap_or_default();
+        if letters.is_empty() {
+            if given.is_empty() {
+                if let Some(letter) = sys::unused_letter() {
+                    let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
+                }
+            }
+            return;
+        }
+        for letter in given.iter().filter(|l| !letters.contains(l)) {
+            let _ = sys::remove_mount(&format!(r"{letter}\"));
+        }
+        for letter in letters.iter().filter(|l| !given.contains(l)) {
+            let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -312,15 +363,30 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     for letter in &letters {
         let _ = sys::remove_mount(&format!(r"{letter}\"));
     }
+    let sector = sector_size(&disk)?;
+    // exFAT and FAT32 are written by this app while the partition is out of the table,
+    // so no volume exists to lock; NTFS is left to Windows' formatter.
+    let own = own_plan(fs, length, target.offset, sector, label)?;
     step(Some("Replacing the partition"));
     write_layout(&disk, target.disk, &removed)?;
     let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
+    if let Some(plan) = &own {
+        step(Some("Writing the file system"));
+        let mut writer = &disk;
+        crate::fsformat::write(&mut writer, target.offset, plan)
+            .map_err(|e| lost(format!("Could not write the file system: {e}.")))?;
+    }
     let fresh = read_layout(&disk).map_err(lost)?;
-    let added = with_new(&fresh, target.offset, length, fs, sector_size(&disk)?, crate::clone::random_guid())
+    let added = with_new(&fresh, target.offset, length, fs, sector, crate::clone::random_guid())
         .ok_or_else(|| lost("The partition could not be created again.".into()))?;
     write_layout(&disk, target.disk, &added).map_err(lost)?;
     let new = added_at(&disk, target).map_err(lost)?;
-    let (volume, _) = wait_for_volume(&new)?;
+    if own.is_some() {
+        // Already formatted: Windows mounts it as it arrives. The letters follow then.
+        letters_later(new, letters);
+        return Ok(());
+    }
+    let (volume, _) = wait_for_volume(&new, true)?;
     for letter in &letters {
         let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
     }
@@ -350,7 +416,7 @@ fn sector_size(disk: &File) -> Result<u64, String> {
 /// Formats the partition's current volume, quick, with Windows' own formatter.
 #[cfg(windows)]
 fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
-    let (volume, letters) = wait_for_volume(target)?;
+    let (volume, letters) = wait_for_volume(target, true)?;
     // Windows' formatter needs a drive letter: lend one if the volume has none.
     let lent = match letters.first() {
         Some(_) => None,
