@@ -784,6 +784,101 @@ mod tests {
         chkdsk(&new);
     }
 
+    /// A whole-disk clone that copies only used space. The source, an empty spare or
+    /// virtual disk of about 800 MB, gets NTFS, exFAT and FAT32 partitions with files left
+    /// all over them; it is cloned onto a second disk at least as large. Every copied
+    /// volume must pass chkdsk and hold the same files. Run elevated with
+    /// DEWAKO_CLONE_SOURCE and DEWAKO_CLONE_TARGET set:
+    /// `cargo test real_fast_clone -- --ignored --nocapture --test-threads 1`.
+    #[test]
+    #[ignore]
+    fn real_fast_clone() {
+        let number = |name: &str| std::env::var(name).expect(name).parse::<u64>().unwrap();
+        let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        let disk = |n: u64| {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(n)).unwrap().clone()
+        };
+        let run = |n: u64, action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
+            let d = disk(n);
+            let mut r = Request { action: action.into(), disk: n, id: d["id"].as_str().unwrap().into(),
+                partition: part.and_then(|p| p["number"].as_u64()), offset: part.and_then(|p| p["offset"].as_u64()),
+                confirm: "protected".into(), ..Request::default() };
+            edit(&mut r);
+            apply_partition(r).unwrap();
+        };
+        let lettered = |n: u64, offset: u64| {
+            for i in 0..80 {
+                let p = disk(n)["partitions"].as_array().unwrap().iter().find(|p| p["offset"].as_u64() == Some(offset)).cloned();
+                if let Some(p) = p.filter(|p| p["letter"] != "" && p["fs"] != "") {
+                    return p;
+                }
+                if i == 20 {
+                    // Windows did not give the copy a letter of its own: lend one.
+                    let used: Vec<String> = disk_layout().unwrap().as_array().unwrap().iter()
+                        .flat_map(|d| d["partitions"].as_array().unwrap().clone())
+                        .filter_map(|p| p["letter"].as_str().map(String::from)).collect();
+                    let free = ('M'..='Y').map(String::from).find(|l| !used.contains(l)).unwrap();
+                    let p = disk(n)["partitions"].as_array().unwrap().iter().find(|p| p["offset"].as_u64() == Some(offset)).cloned().unwrap();
+                    run(n, "letter", Some(&p), &|r| r.letter = Some(free.clone()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} on disk {n} never mounted: {}", disk(n)["partitions"]);
+        };
+        let root = |p: &Value| format!("{}:\\", p["letter"].as_str().unwrap());
+        let content = |i: usize| (0..(i % 5 + 1) * 600_000).map(|b| (b * 13 + i * 3) as u8).collect::<Vec<u8>>();
+        for n in [source, target] {
+            while let Some(p) = disk(n)["partitions"].as_array().unwrap().first().cloned() {
+                run(n, "delete", Some(&p), &|_| {});
+            }
+        }
+        let made = [("NTFS", Some(300)), ("exFAT", Some(200)), ("FAT32", None)];
+        let mut kept = Vec::new();
+        for (fs, size) in made {
+            let before: Vec<u64> = disk(source)["partitions"].as_array().unwrap().iter().filter_map(|p| p["offset"].as_u64()).collect();
+            run(source, "create", None, &|r| (r.size_mb, r.fs, r.label) = (size, Some(fs.into()), Some("Src".into())));
+            let offset = disk(source)["partitions"].as_array().unwrap().iter()
+                .filter_map(|p| p["offset"].as_u64()).find(|o| !before.contains(o)).unwrap();
+            let p = lettered(source, offset);
+            let mut files = Vec::new();
+            for i in 0..60 {
+                if std::fs::write(format!("{}f{i}.bin", root(&p)), content(i)).is_err() {
+                    break;
+                }
+                files.push(i);
+            }
+            files.retain(|i| i % 3 != 0 || std::fs::remove_file(format!("{}f{i}.bin", root(&p))).is_err());
+            println!("{fs}: {} files, {} MB used of {} MB", files.len(),
+                (p["size"].as_u64().unwrap() - lettered(source, offset)["free"].as_u64().unwrap_or(0)) >> 20, p["size"].as_u64().unwrap() >> 20);
+            kept.push((fs, offset, files));
+        }
+        let id = crate::disks::list().as_array().unwrap().iter()
+            .find(|d| d["number"].as_u64() == Some(target)).unwrap()["id"].as_str().unwrap().to_string();
+        let clock = std::time::Instant::now();
+        crate::clone::start_clone(source as u32, target as u32, id, "ERASE".into(), true, true).unwrap();
+        while crate::clone::clone_status().is_some_and(|p| p.running) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let p = crate::clone::clone_status().unwrap();
+        println!("clone {:.1}s: copied {} MB of {} MB disk. {}", clock.elapsed().as_secs_f64(), p.total >> 20,
+            disk(source)["size"].as_u64().unwrap() >> 20, p.message);
+        assert!(p.message.starts_with("Finished."), "{}", p.message);
+        assert_eq!((p.done, p.bad_bytes, p.mismatched), (p.total, 0, 0));
+        assert!(p.total < disk(source)["size"].as_u64().unwrap() / 2, "free space was copied");
+        for (fs, offset, files) in &kept {
+            let copy = lettered(target, *offset);
+            assert_eq!(copy["fs"].as_str(), Some(*fs));
+            for &i in files {
+                let got = std::fs::read(format!("{}f{i}.bin", root(&copy))).unwrap();
+                assert!(got == content(i), "{fs} f{i} differs");
+            }
+            let out = std::process::Command::new("chkdsk").arg(&root(&copy)[..2]).output().unwrap();
+            println!("{fs} copy on {}: {} files match, chkdsk exit {:?}", root(&copy), files.len(), out.status.code());
+            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
     #[test]
     fn protected_partitions_need_protected_typed_and_allow_only_delete_or_format() {
         let mut r = request("delete");

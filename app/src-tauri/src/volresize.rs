@@ -37,7 +37,7 @@ fn le64(b: &[u8], at: usize) -> u64 {
 }
 
 /// The runs of a non-resident attribute: (first VCN, first LCN or None if sparse, clusters).
-fn runs(pairs: &[u8], first_vcn: u64) -> Vec<(u64, Option<u64>, u64)> {
+pub(crate) fn runs(pairs: &[u8], first_vcn: u64) -> Vec<(u64, Option<u64>, u64)> {
     let (mut at, mut vcn, mut lcn, mut out) = (0, first_vcn, 0i64, Vec::new());
     while at < pairs.len() && pairs[at] != 0 {
         let (len_bytes, off_bytes) = ((pairs[at] & 15) as usize, (pairs[at] >> 4) as usize);
@@ -65,7 +65,7 @@ fn runs(pairs: &[u8], first_vcn: u64) -> Vec<(u64, Option<u64>, u64)> {
 }
 
 /// Undoes a record's update sequence protection; false if the record is torn or not one.
-fn unfix(record: &mut [u8], sector: usize) -> bool {
+pub(crate) fn unfix(record: &mut [u8], sector: usize) -> bool {
     if record.len() < 48 || &record[..4] != b"FILE" {
         return false;
     }
@@ -88,17 +88,17 @@ fn unfix(record: &mut [u8], sector: usize) -> bool {
 
 /// What one MFT record says that matters here.
 #[derive(Default, Debug, PartialEq)]
-struct Facts {
+pub(crate) struct Facts {
     /// The file it belongs to: itself, or its base record for an extension record.
-    owner: u64,
+    pub owner: u64,
     /// (parent, long name), from its $FILE_NAME.
-    name: Option<(u64, String)>,
+    pub name: Option<(u64, String)>,
     /// Non-resident attributes: (type, name, runs).
-    streams: Vec<(u32, String, Vec<(u64, Option<u64>, u64)>)>,
+    pub streams: Vec<(u32, String, Vec<(u64, Option<u64>, u64)>)>,
 }
 
 /// Reads an in-use MFT record that `unfix` has already restored.
-fn facts(record: &[u8], number: u64) -> Option<Facts> {
+pub(crate) fn facts(record: &[u8], number: u64) -> Option<Facts> {
     if le16(record, 22) & 1 == 0 {
         return None;
     }

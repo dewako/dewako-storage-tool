@@ -7,6 +7,7 @@ mod native;
 mod fsformat;
 mod ntfs;
 mod volresize;
+mod fastcopy;
 mod partition;
 mod recovery;
 mod undelete;

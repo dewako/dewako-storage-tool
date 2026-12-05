@@ -2,7 +2,7 @@
 //! partition of another drive. Everything on the target is overwritten, so each request
 //! is checked against a freshly read layout and the target is taken offline or locked
 //! before the first write.
-use crate::imaging::{BLOCK, CHUNK, copy_image, open_drive, read_at};
+use crate::imaging::{open_drive, read_at};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
@@ -12,18 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Serialize, Clone, Default)]
 pub struct Progress {
-    running: bool,
+    pub(crate) running: bool,
     /// What is copied where, such as "Disk 1 → Disk 3".
-    title: String,
+    pub(crate) title: String,
     /// "Copying", "Verifying" or "Finishing".
-    phase: String,
-    source: u32,
-    target: u32,
-    done: u64,
-    total: u64,
-    bad_bytes: u64,
-    mismatched: u64,
-    message: String,
+    pub(crate) phase: String,
+    pub(crate) source: u32,
+    pub(crate) target: u32,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
+    pub(crate) bad_bytes: u64,
+    pub(crate) mismatched: u64,
+    pub(crate) message: String,
 }
 
 static JOB: Mutex<Option<Progress>> = Mutex::new(None);
@@ -115,39 +115,16 @@ fn check_pair(
     })
 }
 
-/// Compares the first `total` bytes of both disks. Areas the source cannot read are
-/// skipped, since the copy wrote zeros there. Returns None if cancelled, otherwise the
-/// number of bytes that differ.
+/// Compares the first `total` bytes of both disks, as the clones' verify does.
+#[cfg(test)]
 fn verify<S: Read + Seek, T: Read + Seek>(
     source: &mut S,
     target: &mut T,
     total: u64,
-    mut on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64),
     cancelled: impl Fn() -> bool,
 ) -> std::io::Result<Option<u64>> {
-    let (mut a, mut b) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
-    let (mut done, mut differ) = (0u64, 0u64);
-    let count = |x: &[u8], y: &[u8]| x.iter().zip(y).filter(|(p, q)| p != q).count() as u64;
-    while done < total {
-        if cancelled() {
-            return Ok(None);
-        }
-        let length = (total - done).min(CHUNK as u64) as usize;
-        let (ours, theirs) = (&mut a[..length], &mut b[..length]);
-        read_at(target, done, theirs)?;
-        if read_at(source, done, ours).is_ok() {
-            differ += count(ours, theirs);
-        } else {
-            for (i, (block, copy)) in ours.chunks_mut(BLOCK).zip(theirs.chunks(BLOCK)).enumerate() {
-                if read_at(source, done + (i * BLOCK) as u64, block).is_ok() {
-                    differ += count(block, copy);
-                }
-            }
-        }
-        done += length as u64;
-        on_progress(done, differ);
-    }
-    Ok(Some(differ))
+    crate::fastcopy::verify_ranges(source, target, &[(0, total)], on_progress, cancelled)
 }
 
 // ---- Partition table fix-ups, done on the target after the copy. ----
@@ -352,6 +329,7 @@ pub fn start_clone(
     let mut dst = open_disk(target, "target")?;
     let mut src = open_drive(source)?;
     if let Some(disk) = &freeze {
+        flush_volumes(source);
         take_offline(disk, "source")?;
     }
     if let Err(e) = take_offline(&dst, "target") {
@@ -380,12 +358,21 @@ pub fn start_clone(
         };
         let cancelled = || CANCEL.load(Ordering::SeqCst);
         let result = (|| -> std::io::Result<String> {
-            let copied = copy_image(
+            // Only an offline source is mapped: a disk in use could fill space as it is copied.
+            let ranges = match (&freeze, partitions_of(&src)) {
+                (Some(_), Some(parts)) => {
+                    update(&|p| p.phase = "Finding the used space".into());
+                    crate::fastcopy::used_on_disk(&mut src, pair.source_size, &parts)
+                }
+                _ => vec![(0, pair.source_size)],
+            };
+            let skipped = pair.source_size - crate::fastcopy::total(&ranges);
+            update(&|p| (p.phase, p.total) = ("Copying".into(), crate::fastcopy::total(&ranges)));
+            let copied = crate::fastcopy::copy_ranges(
                 &mut src,
                 &mut dst,
-                pair.source_size,
+                &ranges,
                 |done, bad| update(&|p| (p.done, p.bad_bytes) = (done, bad)),
-                |_, _| {},
                 cancelled,
             )?;
             if !copied {
@@ -396,10 +383,10 @@ pub fn start_clone(
             let mut note = String::new();
             if verify {
                 update(&|p| (p.phase, p.done) = ("Verifying".into(), 0));
-                let checked = self::verify(
+                let checked = crate::fastcopy::verify_ranges(
                     &mut src,
                     &mut dst,
-                    pair.source_size,
+                    &ranges,
                     |done, differ| update(&|p| (p.done, p.mismatched) = (done, differ)),
                     cancelled,
                 )?;
@@ -421,7 +408,7 @@ pub fn start_clone(
                 Table::Unknown => " No partition table was recognised, so it was copied as is.",
                 _ => "",
             };
-            Ok(format!("Finished.{note}{table}"))
+            Ok(format!("Finished.{note}{table}{}", skipped_note(skipped)))
         })();
         drop(src);
         // The source first: with an unchanged ID, Windows then keeps the copy offline.
@@ -453,6 +440,57 @@ pub fn start_clone(
     Ok(())
 }
 
+
+/// The source's partitions (offset, length), from its partition table; None if it has
+/// none that can be read. MBR extended containers are left out: their logical
+/// partitions are listed on their own.
+#[cfg(windows)]
+fn partitions_of(disk: &File) -> Option<Vec<(u64, u64)>> {
+    let layout = crate::disks::sys::ioctl(disk, 0x0007_0050, &[], 64 * 1024).ok()?;
+    if layout.len() < 48 || le32(&layout, 0) > 1 {
+        return None;
+    }
+    let count = (le32(&layout, 4) as usize).min((layout.len() - 48) / 144);
+    Some(
+        (0..count)
+            .map(|i| &layout[48 + 144 * i..48 + 144 * (i + 1)])
+            .filter(|e| le64(e, 16) > 0 && !(le32(e, 0) == 0 && [0x05, 0x0F, 0x85].contains(&e[32])))
+            .map(|e| (le64(e, 8), le64(e, 16)))
+            .collect(),
+    )
+}
+#[cfg(not(windows))]
+fn partitions_of(_: &File) -> Option<Vec<(u64, u64)>> {
+    None
+}
+
+/// Writes out everything Windows still holds in memory for the disk's volumes. Going
+/// offline does not, so files saved just before would be missing from the copy.
+#[cfg(windows)]
+fn flush_volumes(disk: u32) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let layout = crate::disks::layout();
+    let volumes = find_disk(&layout, disk)
+        .and_then(|d| d["partitions"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["volume"].as_str().filter(|v| !v.is_empty()).map(String::from));
+    for volume in volumes {
+        if let Ok(handle) = OpenOptions::new().read(true).write(true).share_mode(3).open(volume.trim_end_matches('\\')) {
+            let _ = handle.sync_all();
+        }
+    }
+}
+#[cfg(not(windows))]
+fn flush_volumes(_: u32) {}
+
+/// Says how much free space was left out of the copy.
+fn skipped_note(skipped: u64) -> String {
+    if skipped < 1 << 30 {
+        return String::new();
+    }
+    format!(" {:.1} GB of free space was skipped, since it holds no files.", skipped as f64 / (1u64 << 30) as f64)
+}
 
 // ---- One partition onto another ----
 
@@ -642,13 +680,25 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
         let result = (|| -> std::io::Result<String> {
             let mut from = Window { inner: &mut src, start: pair.source_offset };
             let mut to = Window { inner: &mut dst, start: pair.target_offset };
-            to.seek(SeekFrom::Start(0))?;
-            let copied = copy_image(
+            // Only a source nothing can write to is mapped: one in use could fill space as
+            // it is copied.
+            let still = !pair.live && (source_lock.is_some() || pair.source_volume.is_none());
+            let ranges = match still {
+                true => {
+                    update(&|p| p.phase = "Finding the used space".into());
+                    crate::fastcopy::used_in_volume(&mut from, 0, pair.size)
+                        .map(|used| crate::fastcopy::tidy(used, pair.size))
+                        .unwrap_or_else(|| vec![(0, pair.size)])
+                }
+                false => vec![(0, pair.size)],
+            };
+            let skipped = pair.size - crate::fastcopy::total(&ranges);
+            update(&|p| (p.phase, p.total) = ("Copying".into(), crate::fastcopy::total(&ranges)));
+            let copied = crate::fastcopy::copy_ranges(
                 &mut from,
                 &mut to,
-                pair.size,
+                &ranges,
                 |done, bad| update(&|p| (p.done, p.bad_bytes) = (done, bad)),
-                |_, _| {},
                 cancelled,
             )?;
             if !copied {
@@ -658,10 +708,10 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
             let mut note = String::new();
             if request.verify {
                 update(&|p| (p.phase, p.done) = ("Verifying".into(), 0));
-                note = match self::verify(
+                note = match crate::fastcopy::verify_ranges(
                     &mut from,
                     &mut to,
-                    pair.size,
+                    &ranges,
                     |done, differ| update(&|p| (p.done, p.mismatched) = (done, differ)),
                     cancelled,
                 )? {
@@ -679,7 +729,7 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
             if pair.live {
                 note.push_str(" Windows was running from the source, so files that changed during the copy may not match.");
             }
-            Ok(format!("Finished.{note}"))
+            Ok(format!("Finished.{note}{}", skipped_note(skipped)))
         })();
         drop((src, dst, source_lock));
         // Unlocking lets Windows mount the copied file system on the target.
@@ -715,6 +765,7 @@ pub fn cancel_clone() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::imaging::{BLOCK, CHUNK, copy_image};
     use serde_json::json;
     use std::io::Cursor;
 
