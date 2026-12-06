@@ -18,6 +18,7 @@ A Windows desktop app for checking drive health, recovering data and managing pa
 - Undelete by folder on NTFS, FAT32 and exFAT
 - Deep recovery with PhotoRec and TestDisk
 - Partition management: create, format, delete, resize, split, drive letters and labels
+- Operation planner: queue changes, preview the resulting layout, check the whole plan, then apply it with a journal. Includes crash-safe partition moves for NTFS, FAT and exFAT that resume after power loss, plus GPT/MBR and file-system validation and a capability table that states what is not supported ([details, tests and measurements](docs/PARTITION-ENGINE.md))
 - Disk and partition cloning: used space only for NTFS, exFAT and FAT, every sector, or update of an earlier clone; GPT and MBR conversion; BLAKE3 verify; asynchronous overlapped disk I/O (IOCP) where it measures faster ([details and measurements](docs/CLONING.md))
 - Printable drive report, light and dark themes
 

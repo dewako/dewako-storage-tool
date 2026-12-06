@@ -156,6 +156,12 @@ pub(crate) mod sys {
         Ok(())
     }
 
+    /// Every drive letter in use, local or network.
+    pub fn used_letters() -> Vec<String> {
+        let used = GetLogicalDrives();
+        (0..26u8).filter(|i| used & (1 << i) != 0).map(|i| char::from(b'A' + i).to_string()).collect()
+    }
+
     /// A drive letter nothing uses, local or network, from Z down to D.
     pub fn unused_letter() -> Option<char> {
         let used = GetLogicalDrives();

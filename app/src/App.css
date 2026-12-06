@@ -219,3 +219,45 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .speed-table td.r, .speed-table td.w { cursor: pointer; }
 .speed-table td.picked.r { background: color-mix(in srgb, var(--speed-read) 16%, transparent); }
 .speed-table td.picked.w { background: color-mix(in srgb, var(--speed-write) 16%, transparent); }
+
+/* Operation planner */
+.spread { justify-content: space-between; align-items: center; }
+.plan-open { margin-left: 12px; padding: 4px 10px; font-size: 13px; font-weight: normal; }
+.planner { margin-top: 12px; }
+.plan-layout { margin: 10px 0; }
+.plan-bar { display: flex; gap: 3px; margin-top: 4px; min-height: 64px; }
+.plan-seg { flex-basis: 0; min-width: 70px; overflow: hidden; border: 1px solid var(--line); border-top: 4px solid var(--muted); border-radius: 8px; padding: 6px 8px; white-space: nowrap; }
+.plan-seg b, .plan-seg small { overflow: hidden; text-overflow: ellipsis; }
+.plan-seg.free { min-width: 0; border-style: dashed; border-top-width: 1px; display: flex; align-items: center; }
+.plan-seg.changed { background: color-mix(in srgb, var(--series) 12%, transparent); border-style: dashed; border-top-style: solid; }
+.plan-seg .tag { color: var(--series); font-weight: 600; }
+.plan-seg:disabled { opacity: 1; cursor: default; }
+.plan-form { border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px 10px; margin: 8px 0; }
+.plan-form input[type=text] { width: 120px; }
+.plan-note { margin: 6px 0; color: var(--ink); }
+.plan-queue { margin: 10px 0 10px 22px; display: flex; flex-direction: column; gap: 6px; }
+.plan-queue li { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.plan-queue li.bad { border-color: var(--crit); }
+.plan-queue .row { margin: 0; align-items: center; gap: 6px; }
+.plan-queue button { padding: 3px 9px; }
+.badge { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+.badge.offline { border-color: var(--warn); color: color-mix(in srgb, var(--warn) 60%, var(--ink)); }
+.badge.danger { border-color: var(--crit); color: var(--crit); }
+.issues { list-style: none; margin: 4px 0; padding: 0; }
+.sev-error { color: var(--crit); }
+.sev-warning { color: color-mix(in srgb, var(--warn) 55%, var(--ink)); }
+.sev-info { color: var(--muted); }
+.plan-status { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
+.plan-status pre { max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+.plan-table td small, .plan-table th small { font-weight: normal; }
+.plan-table td.ok { color: var(--good); } .plan-table td.no { color: var(--muted); }
+.plan-analysis { margin: 8px 0; }
+.alloc { display: flex; width: 160px; height: 12px; border-radius: 3px; overflow: hidden; background: var(--line); }
+.alloc i { flex: 1; background: var(--series); }
+dialog.popup.wide { width: min(1000px, 94vw); }
+dialog.popup ol { margin: 8px 0 8px 20px; display: flex; flex-direction: column; gap: 6px; }
+label.check { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--ink); margin: 8px 0; }
+.recovery-card { border-color: var(--warn); }
+.recovery-item { border-top: 1px solid var(--line); padding: 8px 0; }
+.planner button.danger, .recovery-card button.danger { border-color: var(--crit); color: var(--crit); }
+.plan-seg small { white-space: normal; }

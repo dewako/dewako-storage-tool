@@ -258,7 +258,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
 }
 
 /// Partition types Windows treats as ordinary data. Anything else is protected.
-fn ordinary(kind: &str) -> bool {
+pub(crate) fn ordinary(kind: &str) -> bool {
     ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"].contains(&kind)
 }
 

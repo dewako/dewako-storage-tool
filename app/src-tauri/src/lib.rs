@@ -22,6 +22,7 @@ mod journal;
 mod partition;
 mod recovery;
 mod undelete;
+mod storage;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -362,6 +363,16 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            storage::engine::storage_analyze,
+            storage::engine::storage_capabilities,
+            storage::engine::plan_simulate,
+            storage::engine::plan_validate,
+            storage::engine::plan_execute,
+            storage::engine::plan_status,
+            storage::engine::plan_pause,
+            storage::engine::operations_open,
+            storage::engine::operation_recover,
+            storage::engine::operations_history,
             list_drives,
             drive_signature,
             read_smart,

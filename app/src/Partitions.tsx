@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resizeRange } from "./resize";
+import Planner, { CapabilityTable, OperationsRecovery, type Incoming } from "./Planner";
 
 type Part = {
   number: number; offset: number; size: number; type: string; letter: string;
@@ -160,8 +161,25 @@ function Resize({ disk, part, value, onChange }: {
   );
 }
 
-function Operation({ disk, part, start, size, setSize, onDone }: {
+/** The same change as a planner operation, or null when the planner does not offer it. */
+function toPlan(action: string, part: Part | undefined, o: { size: string; fs: string; label: string; letter: string }): Incoming["op"] | null {
+  const key = part ? `p${part.offset}` : "";
+  const bytes = o.size && Number(o.size) > 0 ? Math.floor(Number(o.size)) * 1048576 : undefined;
+  switch (action) {
+    case "create": return { op: "create", length: bytes, fs: o.fs, label: o.label };
+    case "format": return { op: "format", key, fs: o.fs, label: o.label };
+    case "delete": return { op: "delete", key };
+    case "resize": return bytes ? { op: "resize", key, length: bytes } : null;
+    case "label": return { op: "label", key, label: o.label };
+    case "letter": return o.letter ? { op: "letter", key, letter: o.letter.toUpperCase() } : null;
+    case "unletter": return { op: "unletter", key };
+    default: return null;
+  }
+}
+
+function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
   disk: Disk; part?: Part; start?: string; size: string; setSize: (v: string) => void; onDone: () => void;
+  onPlan: (op: Incoming["op"]) => void;
 }) {
   const actions = actionsFor(disk, part);
   const [action, setAction] = useState(start && actions.includes(start) ? start : actions[0]);
@@ -248,6 +266,12 @@ function Operation({ disk, part, start, size, setSize, onDone }: {
       )}
       <div className="row">
         <button disabled={busy} onClick={() => (risky ? setWarn(true) : apply())}>Apply</button>
+        {toPlan(action, part, { size, fs, label, letter }) && (
+          <button type="button" disabled={busy} onClick={() => onPlan(toPlan(action, part, { size, fs, label, letter })!)}
+            title="Queue it with other changes, preview the result and apply them together">
+            Add to plan instead
+          </button>
+        )}
       </div>
       {warn && (
         <Popup onClose={() => setWarn(false)} close="Cancel">
@@ -277,6 +301,17 @@ export default function Partitions() {
   const [size, setSize] = useState("");
   const [popup, setPopup] = useState(false);
   const [info, setInfo] = useState<{ title: string; text: string; busy?: boolean } | null>(null);
+  const [planning, setPlanning] = useState<number | null>(null);
+  const [incoming, setIncoming] = useState<Incoming | null>(null);
+  const [caps, setCaps] = useState(false);
+
+  /** Opens the planner for a disk, optionally with an operation for it. */
+  const plan = (d: Disk, op?: Incoming["op"], fill = false) => {
+    setPlanning(d.number);
+    setPopup(false);
+    setIncoming(op ? { disk: d.number, op, fill } : null);
+    setTimeout(() => document.getElementById(`planner-${d.number}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -364,8 +399,11 @@ export default function Partitions() {
     <>
       <div className="row">
         <button onClick={load}>Reload layout</button>
+        <button onClick={() => setCaps(true)}>What can be done with each file system</button>
         <small>Right-click a partition for more. Back up first.</small>
       </div>
+      <OperationsRecovery onChanged={load} />
+      {caps && <CapabilityTable onClose={() => setCaps(false)} />}
       {message && <div className="card">{message}</div>}
       {disks.map((d) => (
         <div className="card" key={d.number} data-drive={d.number % 5}>
@@ -373,6 +411,9 @@ export default function Partitions() {
             Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
             {d.system && " · 🔒 Windows disk, locked"}
             {d.readonly && " · read-only"}
+            {d.style !== "RAW" && d.responding !== false && planning !== d.number && (
+              <button type="button" className="plan-open" onClick={() => plan(d)}>Analyse and plan changes…</button>
+            )}
           </h2>
           {d.responding === false && (
             <small>This drive is not answering, so its partitions cannot be shown. Asking again every few seconds…</small>
@@ -432,6 +473,12 @@ export default function Partitions() {
               </button>
             )}
           </div>
+          {planning === d.number && (
+            <div id={`planner-${d.number}`}>
+              <Planner disk={d.number} incoming={incoming} onIncomingUsed={() => setIncoming(null)}
+                onChanged={load} onClose={() => setPlanning(null)} />
+            </div>
+          )}
         </div>
       ))}
       {info && (
@@ -445,7 +492,7 @@ export default function Partitions() {
         const form = blocked(disk, part)
           ? <div className="card">{blocked(disk, part)} It cannot be changed here.</div>
           : <Operation key={`${disk.id}:${picked?.offset}:${start.n}`} disk={disk} part={part} start={start.action} size={size} setSize={setSize}
-          onDone={() => { setSize(""); load(); }} />;
+          onDone={() => { setSize(""); load(); }} onPlan={(op) => plan(disk, op)} />;
         return popup ? <Popup onClose={() => setPopup(false)}>{form}</Popup> : form;
       })()}
       {menu && (
@@ -477,6 +524,11 @@ export default function Partitions() {
                 <small>No NTFS partition sits directly before free space, so it cannot be merged.</small>
               )}
             </>
+          )}
+          {menu.part && menu.disk.style !== "RAW" && (
+            <button role="menuitem" onClick={() => plan(menu.disk, { op: "move", key: `p${menu.part!.offset}` }, true)}>
+              Move (in the planner)…
+            </button>
           )}
           {actionsFor(menu.disk, menu.part).map((a) => (
             <button key={a} role="menuitem" disabled={!!blocked(menu.disk, menu.part)}

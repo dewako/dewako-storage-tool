@@ -38,29 +38,29 @@ const IOCTL_DISK_SET_DRIVE_LAYOUT_EX: u32 = 0x0007_C054;
 #[cfg(windows)]
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const MIB: u64 = 1 << 20;
-const HEAD: usize = 48;
-const ENTRY: usize = 144;
+pub(crate) const HEAD: usize = 48;
+pub(crate) const ENTRY: usize = 144;
 /// The GPT type of an ordinary data partition, as it is stored on disk.
 const BASIC_DATA: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
 
-fn le32(b: &[u8], at: usize) -> u32 {
+pub(crate) fn le32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
-fn le64(b: &[u8], at: usize) -> u64 {
+pub(crate) fn le64(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn gpt(layout: &[u8]) -> bool {
+pub(crate) fn gpt(layout: &[u8]) -> bool {
     le32(layout, 0) == 1
 }
 
 /// GPT `{guid}` or MBR signature in decimal, as `disks` reports it.
-fn layout_id(layout: &[u8]) -> String {
+pub(crate) fn layout_id(layout: &[u8]) -> String {
     if gpt(layout) {
         format!("{{{}}}", crate::disks::guid(&layout[8..24]))
     } else {
@@ -69,7 +69,7 @@ fn layout_id(layout: &[u8]) -> String {
 }
 
 /// Which entry of a raw layout is the target, after checking the disk is the same one.
-fn find(layout: &[u8], target: &Target) -> Result<usize, String> {
+pub(crate) fn find(layout: &[u8], target: &Target) -> Result<usize, String> {
     if layout.len() < HEAD || le32(layout, 0) > 1 {
         return Err("This disk has no partition table.".into());
     }
@@ -87,7 +87,7 @@ fn find(layout: &[u8], target: &Target) -> Result<usize, String> {
 
 /// The table without entry `index`. GPT entries are simply left out; an MBR slot is
 /// emptied in place, because MBR tables keep four slots.
-fn without(layout: &[u8], index: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn without(layout: &[u8], index: usize) -> Result<Vec<u8>, String> {
     let mut out = layout.to_vec();
     let at = HEAD + ENTRY * index;
     if gpt(layout) {
@@ -138,7 +138,7 @@ fn place(layout: &[u8], end: u64, size: Option<u64>) -> Option<(u64, u64)> {
 }
 
 /// The table with a new data partition for `fs` at `offset`, or None if the table is full.
-fn with_new(layout: &[u8], offset: u64, length: u64, fs: &str, sector: u64, id: [u8; 16]) -> Option<Vec<u8>> {
+pub(crate) fn with_new(layout: &[u8], offset: u64, length: u64, fs: &str, sector: u64, id: [u8; 16]) -> Option<Vec<u8>> {
     let mut out = layout.to_vec();
     let mut e = vec![0u8; ENTRY];
     e[8..16].copy_from_slice(&offset.to_le_bytes());
@@ -175,6 +175,30 @@ fn with_new(layout: &[u8], offset: u64, length: u64, fs: &str, sector: u64, id: 
 /// formats it. `size` None takes the largest free gap.
 #[cfg(windows)]
 pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, label: &str) -> Result<(), String> {
+    create_in(disk_number, windows_id, size, None, fs, label)
+}
+
+/// Like `create`, at exactly `offset` with exactly `length` bytes, which must be free.
+#[cfg(windows)]
+pub fn create_at(disk_number: u32, windows_id: &str, offset: u64, length: u64, fs: &str, label: &str) -> Result<(), String> {
+    create_in(disk_number, windows_id, Some(length), Some(offset), fs, label)
+}
+
+/// Whether [offset, offset + length) is inside the usable space and touches no partition.
+pub(crate) fn free_at(layout: &[u8], end: u64, offset: u64, length: u64) -> bool {
+    let (start, end) = if gpt(layout) { (le64(layout, 24), le64(layout, 24) + le64(layout, 32)) } else { (512, end) };
+    if offset < start || offset + length > end {
+        return false;
+    }
+    let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    (0..count)
+        .map(|i| &layout[HEAD + ENTRY * i..])
+        .filter(|e| le64(e, 16) > 0)
+        .all(|e| offset + length <= le64(e, 8) || le64(e, 8) + le64(e, 16) <= offset)
+}
+
+#[cfg(windows)]
+fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u64>, fs: &str, label: &str) -> Result<(), String> {
     let disk = open_disk(disk_number)?;
     let layout = read_layout(&disk)?;
     if layout.len() < HEAD || le32(&layout, 0) > 1 {
@@ -186,7 +210,11 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
         .map_err(|e| format!("Could not read the disk size: {e}"))?;
     let (sector, end) = (u64::from(le32(&geometry, 20)), le64(&geometry, 24));
-    let (offset, length) = place(&layout, end, size).ok_or("There is not enough free space in one piece.")?;
+    let (offset, length) = match (at, size) {
+        (Some(offset), Some(length)) if free_at(&layout, end, offset, length) => (offset, length),
+        (Some(_), _) => return Err("That space is no longer free. Refresh and try again.".into()),
+        (None, _) => place(&layout, end, size).ok_or("There is not enough free space in one piece.")?,
+    };
     let changed = with_new(&layout, offset, length, fs, sector, crate::clone::random_guid())
         .ok_or("The partition table has no room for another partition.")?;
     let own = own_plan(fs, length, offset, sector, label)?;
@@ -213,6 +241,42 @@ pub fn create(disk_number: u32, windows_id: &str, size: Option<u64>, fs: &str, l
     format_volume(&target, fs, label)
 }
 
+/// The raw entry `index` of a layout, to keep in the operation journal.
+pub(crate) fn entry_bytes(layout: &[u8], index: usize) -> Vec<u8> {
+    layout[HEAD + ENTRY * index..HEAD + ENTRY * (index + 1)].to_vec()
+}
+
+/// The table with `entry` (as `entry_bytes` gave it) added back at `offset`: appended
+/// on GPT, keeping its type, unique GUID, name and attributes; in its first free primary
+/// slot on MBR, keeping its type and boot flag. None if the table has no room.
+pub(crate) fn with_entry(layout: &[u8], entry: &[u8], offset: u64, sector: u64) -> Option<Vec<u8>> {
+    let mut e = entry.to_vec();
+    e[8..16].copy_from_slice(&offset.to_le_bytes());
+    e[24..28].fill(0);
+    e[28] = 1; // RewritePartition
+    let mut out = layout.to_vec();
+    if gpt(layout) {
+        let count = le32(layout, 4);
+        if count >= le32(layout, 40) {
+            return None;
+        }
+        out.truncate(HEAD + ENTRY * count as usize);
+        out.extend(e);
+        put32(&mut out, 4, count + 1);
+        for i in 0..=count as usize {
+            out[HEAD + ENTRY * i + 28] = 1;
+        }
+    } else {
+        if (offset + le64(&e, 16)) / sector > u64::from(u32::MAX) {
+            return None;
+        }
+        put32(&mut e, 36, (offset / sector) as u32); // hidden sectors
+        let slot = (0..4).find(|&i| out.len() >= HEAD + ENTRY * (i + 1) && le64(&out, HEAD + ENTRY * i + 16) == 0)?;
+        out[HEAD + ENTRY * slot..HEAD + ENTRY * (slot + 1)].copy_from_slice(&e);
+    }
+    Some(out)
+}
+
 /// Where partition `index` may grow to: the next partition's start, or where usable
 /// space ends. MBR entries count sectors in 32 bits.
 fn room_end(layout: &[u8], index: usize, disk_end: u64, sector: u64) -> u64 {
@@ -231,7 +295,7 @@ fn room_end(layout: &[u8], index: usize, disk_end: u64, sector: u64) -> u64 {
 }
 
 /// The table with entry `index` given a new length.
-fn with_length(layout: &[u8], index: usize, length: u64) -> Vec<u8> {
+pub(crate) fn with_length(layout: &[u8], index: usize, length: u64) -> Vec<u8> {
     let mut out = layout.to_vec();
     let at = HEAD + ENTRY * index;
     out[at + 16..at + 24].copy_from_slice(&length.to_le_bytes());
@@ -246,6 +310,15 @@ const IOCTL_DISK_GROW_PARTITION: u32 = 0x0007_C0D0;
 /// through the disk and NTFS drivers. Files in the space a shrink gives up are moved.
 #[cfg(windows)]
 pub fn resize(target: &Target, new_length: u64) -> Result<(), String> {
+    resize_staged(target, new_length, &mut |_| Ok(()))
+}
+
+/// `resize`, telling `stage` each point after which the disk has changed: "fs-shrunk"
+/// (NTFS is smaller, the partition not yet), "table-written" (the partition has its
+/// new size), "fs-extended" (NTFS fills a grown partition). `stage` records it before
+/// the next step starts.
+#[cfg(windows)]
+pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<(), String> {
     let disk = open_disk(target.disk)?;
     let layout = read_layout(&disk)?;
     let index = find(&layout, target)?;
@@ -269,20 +342,25 @@ pub fn resize(target: &Target, new_length: u64) -> Result<(), String> {
         request[8..].copy_from_slice(&(new_length - length).to_le_bytes());
         let volume = if sys::ioctl(&disk, IOCTL_DISK_GROW_PARTITION, &request, 0).is_err() {
             write_layout(&disk, target.disk, &with_length(&layout, index, new_length))?;
+            stage("table-written")?;
             remount(target, &letters)?
         } else {
             let _ = disks::reread(&disk);
+            stage("table-written")?;
             volume
         };
         step(Some("Growing the file system"));
         crate::volresize::extend(&volume, new_length / sector)?;
+        stage("fs-extended")?;
     } else if new_length < length {
         step(Some("Preparing to shrink"));
         crate::volresize::shrink(&volume, new_length, &|s| step(Some(&s)))?;
+        stage("fs-shrunk")?;
         step(Some("Writing the partition table"));
         let fresh = read_layout(&disk)?;
         let index = find(&fresh, target)?;
         write_layout(&disk, target.disk, &with_length(&fresh, index, new_length))?;
+        stage("table-written")?;
         remount(target, &letters)?;
     }
     if let Ok(now) = read_layout(&disk) {
@@ -419,7 +497,7 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
 /// Windows takes a partition's volume away and adds it back when its table entry is
 /// rewritten, and the drive letters do not always follow: waits for it and gives them back.
 #[cfg(windows)]
-fn remount(target: &Target, letters: &[String]) -> Result<String, String> {
+pub(crate) fn remount(target: &Target, letters: &[String]) -> Result<String, String> {
     let (volume, given) = wait_for_volume(target, true)?;
     for letter in letters.iter().filter(|l| !given.contains(l)) {
         let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
@@ -445,7 +523,7 @@ pub fn split(target: &Target, size: u64, fs: &str, label: &str) -> Result<(), St
 
 /// A new or changed data partition gets its volume a moment after the table changes.
 #[cfg(windows)]
-fn wait_for_volume(target: &Target, show: bool) -> Result<(String, Vec<String>), String> {
+pub(crate) fn wait_for_volume(target: &Target, show: bool) -> Result<(String, Vec<String>), String> {
     if show {
         step(Some("Waiting for Windows to add the volume"));
     }
@@ -481,7 +559,7 @@ fn own_plan(fs: &str, length: u64, offset: u64, sector: u64, label: &str) -> Res
 /// if it had none and Windows gave it none either. Runs on its own thread, since a
 /// stalled drive can hold the volume's arrival up for minutes.
 #[cfg(windows)]
-fn letters_later(target: Target, letters: Vec<String>) {
+pub(crate) fn letters_later(target: Target, letters: Vec<String>) {
     std::thread::spawn(move || {
         let Ok((volume, _)) = wait_for_volume(&target, false) else { return };
         // Windows may give a new volume a letter of its own: wait a moment for it.
@@ -505,7 +583,7 @@ fn letters_later(target: Target, letters: Vec<String>) {
 }
 
 #[cfg(windows)]
-fn open_disk(number: u32) -> Result<File, String> {
+pub(crate) fn open_disk(number: u32) -> Result<File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -516,14 +594,14 @@ fn open_disk(number: u32) -> Result<File, String> {
 }
 
 #[cfg(windows)]
-fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
+pub(crate) fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
     sys::ioctl(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024)
         .map_err(|e| format!("Could not read the partition table: {e}"))
 }
 
 #[cfg(windows)]
 /// Writes disk `number`'s partition table and records the result for the screen.
-fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
+pub(crate) fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
     sys::ioctl(disk, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, layout, 0)
         .map_err(|e| format!("Could not write the partition table: {e}"))?;
     let _ = disks::reread(disk);
@@ -537,7 +615,7 @@ fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
 /// the partition's own device and Windows' mount manager, so no other drive, however
 /// slow, can hold it up.
 #[cfg(windows)]
-fn volume_on(target: &Target) -> Option<(String, Vec<String>)> {
+pub(crate) fn volume_on(target: &Target) -> Option<(String, Vec<String>)> {
     let device = format!(r"\\?\GLOBALROOT\Device\Harddisk{}\Partition{}\", target.disk, target.number);
     let volume = sys::volume_name(&device)?;
     let letters = sys::volume_names()
@@ -627,7 +705,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
 
 /// The partition now at `target`'s offset, after Windows renumbered the table.
 #[cfg(windows)]
-fn added_at(disk: &File, target: &Target) -> Result<Target, String> {
+pub(crate) fn added_at(disk: &File, target: &Target) -> Result<Target, String> {
     let after = read_layout(disk)?;
     let count = (le32(&after, 4) as usize).min((after.len() - HEAD) / ENTRY);
     let number = (0..count)
@@ -639,7 +717,7 @@ fn added_at(disk: &File, target: &Target) -> Result<Target, String> {
 }
 
 #[cfg(windows)]
-fn sector_size(disk: &File) -> Result<u64, String> {
+pub(crate) fn sector_size(disk: &File) -> Result<u64, String> {
     sys::ioctl(disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
         .map(|g| u64::from(le32(&g, 20)))
         .map_err(|e| format!("Could not read the disk's sector size: {e}"))
