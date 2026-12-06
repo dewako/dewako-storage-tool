@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { angleFor, arc, digits, iops, latency, scaleFor, speed, ticks } from "../src/speedMath.ts";
+import { angleFor, arc, iops, latency, scaleFor, speed, ticks } from "../src/speedMath.ts";
 
 test("the dial grows to the next scale that holds the speed", () => {
   assert.equal(scaleFor(0), 50);
@@ -39,5 +39,4 @@ test("numbers are written for people", () => {
   assert.equal(latency(78), "78 µs");
   assert.equal(latency(2489), "2.49 ms");
   assert.equal(latency(1_200_000), "1.20 s");
-  assert.equal(digits("52.3", 6), "  52.3");
 });

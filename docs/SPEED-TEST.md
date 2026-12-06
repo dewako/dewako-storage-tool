@@ -1,6 +1,6 @@
 # Speed test
 
-On the **Self-test** tab, under the drive's own self-test. It measures how fast the selected drive reads and writes, and shows the results as speedometers or as a digital (LCD style) readout. Choose the style with the **Speedometer / Digital** switch; the choice is remembered. Both styles follow the app's light and dark themes.
+On the **Self-test** tab, under the drive's own self-test. It measures how fast the selected drive reads and writes. A speedometer shows the live speed while each test runs, and the results fill a table beside it: one row per test, read and write side by side. It follows the app's light and dark themes.
 
 ## What it runs
 
@@ -17,7 +17,7 @@ Each test runs for the chosen time (3, 5 or 10 seconds) with several requests in
 | Random write | 4 KB | 32 |
 | Random write | 4 KB | 1 |
 
-For each test it shows MB/s, IOPS, latency (mean, p50, p99, p99.9, max), the app's CPU use, and a speed-over-time trace sampled every 200 ms. While a test runs, the large dial or display shows the live speed and IOPS. **Copy results** puts all of it on the clipboard as text.
+For each test the table shows MB/s, IOPS, average latency and p99 latency; pointing at the latency shows p50, p99.9, maximum and the app's CPU use. While a test runs, the speedometer shows the live speed and IOPS, with a speed-over-time trace sampled every 200 ms. **Copy results** puts all of it on the clipboard as text.
 
 **Read across the drive** (optional) reads 32 MB at 64 places from the start to the end of the raw disk and graphs the speed by position. On hard drives this shows the outer tracks being faster than the inner ones.
 
@@ -47,4 +47,4 @@ A 256 MB file is small enough to sit in some drives' own cache; larger files giv
 
 ## Tests
 
-`cargo test` covers the offsets (inside the region, block-aligned), the summary figures, that a test file is read and written and then gone, that an existing file is never reused, that Stop cancels and drains every request quickly, and that a failed read is reported instead of hanging. `real_disk_read_only` (ignored; `DEWAKO_SPEED_DISK=n`) runs the read tests on a real disk. `tests/speedMath.test.ts` covers the dial scale, needle angle and number formatting.
+`cargo test` covers the offsets (inside the region, block-aligned), the summary figures, that a test file is read and written and then gone, that an existing file is never reused, that Stop cancels and drains every request quickly, and that a failed read is reported instead of hanging. `real_disk_read_only` (ignored; `DEWAKO_SPEED_DISK=n`) runs the read tests on a real disk. `app/tests/speedMath.test.ts` covers the dial scale, needle angle and number formatting.

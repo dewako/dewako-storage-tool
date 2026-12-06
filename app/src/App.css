@@ -177,15 +177,12 @@ dialog.popup button.danger { background: #c62828; color: #fff; border-color: #c6
 .edge { margin-left: -18px; z-index: 1; }
 
 /* ---- Speed test (Self-test tab): speedometer and digital readouts, light and dark ---- */
-:root { --speed-read: #1f8fff; --speed-write: #e8590c; --lcd-bg: #c9d6c3; --lcd-ink: #17301c; --lcd-ghost: rgb(23 48 28 / .09); --lcd-edge: #9fb197; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --speed-read: #4fb3ff; --speed-write: #ff8a3d; --lcd-bg: #060b08; --lcd-ink: #4dff8f; --lcd-ghost: rgb(77 255 143 / .07); --lcd-edge: #1f3a28; } }
-:root[data-theme=dark] { --speed-read: #4fb3ff; --speed-write: #ff8a3d; --lcd-bg: #060b08; --lcd-ink: #4dff8f; --lcd-ghost: rgb(77 255 143 / .07); --lcd-edge: #1f3a28; }
-:root[data-theme=light] { --speed-read: #1f8fff; --speed-write: #e8590c; --lcd-bg: #c9d6c3; --lcd-ink: #17301c; --lcd-ghost: rgb(23 48 28 / .09); --lcd-edge: #9fb197; }
+:root { --speed-read: #1f8fff; --speed-write: #e8590c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --speed-read: #4fb3ff; --speed-write: #ff8a3d; } }
+:root[data-theme=dark] { --speed-read: #4fb3ff; --speed-write: #ff8a3d; }
+:root[data-theme=light] { --speed-read: #1f8fff; --speed-write: #e8590c; }
 
 .speedtest select { margin-left: 6px; }
-.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.segmented button { border: 0; border-radius: 0; box-shadow: none; }
-.segmented button.on { background: color-mix(in srgb, var(--series) 22%, transparent); box-shadow: inset 0 -3px 0 var(--series); }
 button.primary { background: var(--series); color: #fff; border-color: var(--series); font-weight: 600; }
 .speed-error { color: var(--crit); display: block; }
 
@@ -193,7 +190,6 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .speed-status { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 6px; }
 
 .speedo { width: 300px; max-width: 100%; flex: none; }
-.speedo.small { width: 170px; }
 .speedo .track { fill: none; stroke: var(--line); stroke-linecap: round; }
 .speedo .fill { fill: none; stroke-linecap: round; filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 30%, transparent)); }
 .speedo .tick { stroke: var(--muted); stroke-width: 1; }
@@ -205,29 +201,16 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .speedo .reading { fill: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .speedo .unit { fill: var(--muted); }
 
-.lcd { background: var(--lcd-bg); color: var(--lcd-ink); border: 2px solid var(--lcd-edge); border-radius: 10px; padding: 10px 16px;
-  box-shadow: inset 0 2px 10px rgb(0 0 0 / .35); font-family: "Consolas", "Cascadia Mono", ui-monospace, monospace; min-width: 280px; }
-.lcd.small { min-width: 0; padding: 6px 10px; }
-.lcd-label { font-size: 12px; letter-spacing: .3em; opacity: .75; }
-.lcd-digits { position: relative; display: flex; align-items: baseline; gap: 8px; font-size: 56px; font-weight: 700; font-style: italic;
-  line-height: 1.1; font-variant-numeric: tabular-nums; white-space: pre; }
-.lcd.small .lcd-digits { font-size: 30px; }
-.lcd-digits .ghost { position: absolute; left: 0; color: var(--lcd-ghost); }
-.lcd-digits .lit { position: relative; text-shadow: 0 0 8px color-mix(in srgb, var(--lcd-ink) 45%, transparent); }
-.lcd.write .lit { color: var(--speed-write); text-shadow: 0 0 8px color-mix(in srgb, var(--speed-write) 45%, transparent); }
-.lcd-unit { font-size: 14px; font-style: normal; opacity: .8; }
-.lcd-sub { font-size: 14px; opacity: .85; font-variant-numeric: tabular-nums; }
-
 .trace { width: 100%; height: 70px; display: block; }
 .trace polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
-.speed-result .trace { height: 36px; }
-
-.speed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
-.speed-result { border: 1px solid var(--line); border-top: 3px solid var(--speed-read); border-radius: 10px; padding: 10px;
-  display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.speed-result.write { border-top-color: var(--speed-write); }
-.speed-name { font-weight: 600; align-self: flex-start; }
-.speed-detail { width: 100%; font-size: 12px; }
-.speed-detail th { color: var(--muted); font-weight: normal; text-align: left; }
-.speed-detail td { text-align: right; font-variant-numeric: tabular-nums; }
+.speed-table { border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.speed-table th, .speed-table td { padding: 5px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.speed-table tbody th { text-align: left; font-weight: 600; }
+.speed-table thead th { color: var(--muted); font-weight: normal; }
+.speed-table thead th.read { color: var(--speed-read); font-weight: 700; border-bottom: 2px solid var(--speed-read); text-align: center; }
+.speed-table thead th.write { color: var(--speed-write); font-weight: 700; border-bottom: 2px solid var(--speed-write); text-align: center; }
+.speed-table td.big { font-size: 18px; font-weight: 700; }
+.speed-table td.none { color: var(--muted); text-align: center; }
+.speed-table td:nth-child(6) { border-left: 1px solid var(--line); }
 .profile text { fill: var(--muted); font-size: 12px; }
+.speed-table thead tr:last-child th:first-child { text-align: left; }

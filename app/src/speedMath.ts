@@ -57,8 +57,3 @@ export function latency(us: number): string {
   if (us >= 1000) return `${(us / 1000).toFixed(2)} ms`;
   return `${Math.round(us)} µs`;
 }
-
-/** Digits for a seven-segment style readout: always `width` characters, padded. */
-export function digits(value: string, width: number): string {
-  return value.length >= width ? value : " ".repeat(width - value.length) + value;
-}

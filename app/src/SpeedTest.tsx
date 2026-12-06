@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { angleFor, arc, digits, iops, latency, polar, scaleFor, speed, START, SWEEP, ticks } from "./speedMath";
+import { angleFor, arc, iops, latency, polar, scaleFor, speed, START, SWEEP, ticks } from "./speedMath";
 
 type Volume = { letter: string; label: string; fs: string; size: number; free: number };
 type Drive = { id: number; name: string; bus: string; size: number; volumes: Volume[] };
@@ -16,24 +16,23 @@ type Progress = {
   write: boolean; mb_s: number; iops: number; samples: number[]; results: Result[];
   profile: [number, number][]; message: string;
 };
-type Look = "speedometer" | "digital";
 
 const RAW = "raw";
 const SIZES = [256, 1024, 4096];
 const SECONDS = [3, 5, 10];
 
 /** A speedometer dial: scale grows with the fastest speed seen, needle eases to the value. */
-export function Speedometer({ value, top, unit = "MB/s", sub, write, small }: {
-  value: number; top: number; unit?: string; sub?: string; write?: boolean; small?: boolean;
+export function Speedometer({ value, top, unit = "MB/s", sub, write }: {
+  value: number; top: number; unit?: string; sub?: string; write?: boolean;
 }) {
   const max = scaleFor(Math.max(value, top));
-  const size = small ? 150 : 260;
+  const size = 260;
   const c = size / 2, r = size * 0.4;
   const end = START + SWEEP;
   const needle = angleFor(value, max);
   const color = write ? "var(--speed-write)" : "var(--speed-read)";
   return (
-    <svg className={`speedo${small ? " small" : ""}`} viewBox={`0 0 ${size} ${size * 0.86}`} role="img"
+    <svg className="speedo" viewBox={`0 0 ${size} ${size * 0.86}`} role="img"
       aria-label={`${speed(value)} ${unit}${sub ? `, ${sub}` : ""}`}>
       <path d={arc(c, c, r, START, end)} className="track" style={{ strokeWidth: size * 0.06 }} />
       {value > 0 && <path d={arc(c, c, r, START, Math.max(START + 0.5, needle))} className="fill"
@@ -45,7 +44,7 @@ export function Speedometer({ value, top, unit = "MB/s", sub, write, small }: {
         const [x2, y2] = polar(c, c, r - size * 0.035, deg);
         return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} className={major ? "tick major" : "tick"} />;
       })}
-      {!small && ticks(max).map((t, i) => {
+      {ticks(max).map((t, i) => {
         const [x, y] = polar(c, c, r - size * 0.14, START + (SWEEP * i) / 4);
         return <text key={i} x={x} y={y + 4} className="label" textAnchor="middle">{t.label}</text>;
       })}
@@ -53,31 +52,13 @@ export function Speedometer({ value, top, unit = "MB/s", sub, write, small }: {
         <line x1={c - r * 0.12} y1={c} x2={c + r * 0.86} y2={c} style={{ stroke: color }} />
       </g>
       <circle cx={c} cy={c} r={size * 0.035} className="hub" style={{ fill: color }} />
-      <text x={c} y={c + size * 0.2} className="reading" textAnchor="middle" style={{ fontSize: size * (small ? 0.15 : 0.12) }}>
+      <text x={c} y={c + size * 0.2} className="reading" textAnchor="middle" style={{ fontSize: size * 0.12 }}>
         {speed(value)}
       </text>
-      <text x={c} y={c + size * (small ? 0.31 : 0.28)} className="unit" textAnchor="middle" style={{ fontSize: size * (small ? 0.075 : 0.05) }}>
+      <text x={c} y={c + size * 0.28} className="unit" textAnchor="middle" style={{ fontSize: size * 0.05 }}>
         {sub ? `${unit} · ${sub}` : unit}
       </text>
     </svg>
-  );
-}
-
-/** A seven-segment style readout, with the unlit "8"s showing behind like a real display. */
-export function Digital({ value, sub, write, label, small }: {
-  value: number; sub?: string; write?: boolean; label?: string; small?: boolean;
-}) {
-  const text = digits(speed(value), 6);
-  return (
-    <div className={`lcd${small ? " small" : ""}${write ? " write" : ""}`} role="img" aria-label={`${speed(value)} MB/s${sub ? `, ${sub}` : ""}`}>
-      {label && <div className="lcd-label">{label}</div>}
-      <div className="lcd-digits">
-        <span className="ghost" aria-hidden="true">{text.replace(/[0-9 ]/g, "8")}</span>
-        <span className="lit">{text}</span>
-        <span className="lcd-unit">MB/s</span>
-      </div>
-      {sub && <div className="lcd-sub">{sub}</div>}
-    </div>
   );
 }
 
@@ -123,6 +104,9 @@ function Profile({ points }: { points: [number, number][] }) {
   );
 }
 
+const same = (a: Result, b: Result) => a.random === b.random && a.block === b.block && a.depth === b.depth;
+const label = (r: Result) => `${r.random ? "Random" : "Sequential"} ${r.block >= 1048576 ? `${r.block / 1048576} MB` : `${r.block / 1024} KB`}, Q${r.depth}`;
+
 function asText(p: Progress, drive: Drive): string {
   const lines = [`Speed test: ${drive.name} (${p.target})`, ""];
   for (const r of p.results) {
@@ -144,13 +128,10 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
   const [seconds, setSeconds] = useState(5);
   const [writes, setWrites] = useState(true);
   const [profile, setProfile] = useState(false);
-  const [look, setLook] = useState<Look>(() => (localStorage.getItem("speedLook") as Look) || "speedometer");
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
   const top = useRef(0);
-
-  useEffect(() => localStorage.setItem("speedLook", look), [look]);
 
   // Poll while a test runs, and once on opening to pick up a test started earlier.
   useEffect(() => {
@@ -196,26 +177,22 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
     }
   }
 
-  const reads = progress?.results.filter((r) => !r.write) ?? [];
-  const writesDone = progress?.results.filter((r) => r.write) ?? [];
   const live = progress && running ? progress : null;
   const sub = live ? `${iops(live.iops)} IOPS` : undefined;
-
-  const resultTile = (r: Result) => (
-    <div key={r.name} className={`speed-result${r.write ? " write" : ""}`}>
-      <small className="speed-name">{r.name}</small>
-      {look === "speedometer"
-        ? <Speedometer value={r.mb_s} top={top.current} sub={`${iops(r.iops)} IOPS`} write={r.write} small />
-        : <Digital value={r.mb_s} sub={`${iops(r.iops)} IOPS`} write={r.write} small />}
-      <Trace samples={r.samples} write={r.write} height={36} />
-      <table className="speed-detail"><tbody>
-        <tr><th>Latency mean</th><td>{latency(r.mean_us)}</td><th>p50</th><td>{latency(r.p50_us)}</td></tr>
-        <tr><th>p99</th><td>{latency(r.p99_us)}</td><th>p99.9</th><td>{latency(r.p999_us)}</td></tr>
-        <tr><th>Max</th><td>{latency(r.max_us)}</td><th>CPU</th><td>{r.cpu.toFixed(1)}%</td></tr>
-      </tbody></table>
-      {r.error && <small className="speed-error">✕ {r.error}</small>}
-    </div>
-  );
+  const results = progress?.results ?? [];
+  // One row per kind of test, its read and write side by side.
+  const kinds = results.filter((r, i) => results.findIndex((q) => same(q, r)) === i);
+  const side = (kind: Result, write: boolean) => results.find((r) => same(r, kind) && r.write === write);
+  const cells = (r: Result | undefined) => r
+    ? (r.error && !r.bytes
+      ? [<td key="e" colSpan={4} className="speed-error" title={r.error}>✕ failed</td>]
+      : [
+        <td key="m" className="big" title={r.error ?? undefined}>{speed(r.mb_s)}{r.error && " ✕"}</td>,
+        <td key="i">{iops(r.iops)}</td>,
+        <td key="l" title={`p50 ${latency(r.p50_us)}, p99.9 ${latency(r.p999_us)}, max ${latency(r.max_us)}, CPU ${r.cpu.toFixed(1)}%`}>{latency(r.mean_us)}</td>,
+        <td key="p">{latency(r.p99_us)}</td>,
+      ])
+    : [<td key="n" colSpan={4} className="none">—</td>];
 
   return (
     <>
@@ -264,12 +241,6 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
           </label>
         </div>
         <div className="row">
-          <div className="segmented" role="radiogroup" aria-label="Display">
-            <button role="radio" aria-checked={look === "speedometer"} className={look === "speedometer" ? "on" : ""}
-              onClick={() => setLook("speedometer")}>⏲ Speedometer</button>
-            <button role="radio" aria-checked={look === "digital"} className={look === "digital" ? "on" : ""}
-              onClick={() => setLook("digital")}>🔢 Digital</button>
-          </div>
           {running
             ? <button onClick={() => invoke("stop_speed_test")} disabled={elsewhere}>Stop</button>
             : <button className="primary" onClick={start}
@@ -286,34 +257,40 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
         {elsewhere && <small>A speed test is running on another drive.</small>}
         {error && <small className="speed-error">{error}</small>}
 
-        {(live || progress?.results.length) ? (
+        {(live || results.length) ? (
           <div className="speed-live">
-            {look === "speedometer"
-              ? <Speedometer value={live?.mb_s ?? 0} top={top.current} sub={sub} write={live?.write} />
-              : <Digital value={live?.mb_s ?? 0} sub={sub} write={live?.write} label={live ? (live.write ? "WRITE" : "READ") : "IDLE"} />}
+            <Speedometer value={live?.mb_s ?? 0} top={top.current} sub={sub} write={live?.write} />
             <div className="speed-status">
               <b>{live ? live.phase : progress?.message}</b>
               {live && live.tests > 0 && <small>Step {Math.min(live.test + 1, live.tests)} of {live.tests} · {live.target}</small>}
               {!live && progress?.target && <small>{progress.target}</small>}
               {live && <div className="bar"><i style={{ width: `${(100 * live.test) / Math.max(1, live.tests)}%`, background: "var(--series)" }} /></div>}
-              <Trace samples={live?.samples ?? []} write={live?.write} />
+              {live && <Trace samples={live.samples} write={live.write} />}
+              {kinds.length > 0 && (
+                <table className="speed-table">
+                  <thead>
+                    <tr><th /><th colSpan={4} className="read">Read</th><th colSpan={4} className="write">Write</th></tr>
+                    <tr><th>Test</th>
+                      <th>MB/s</th><th>IOPS</th><th>Latency</th><th>p99</th>
+                      <th>MB/s</th><th>IOPS</th><th>Latency</th><th>p99</th></tr>
+                  </thead>
+                  <tbody>
+                    {kinds.map((k) => (
+                      <tr key={label(k)}>
+                        <th>{label(k)}</th>
+                        {cells(side(k, false))}
+                        {cells(side(k, true))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {kinds.length > 0 && <small>Latency is the average time per request; point at it for p50, p99.9, maximum and CPU.</small>}
             </div>
           </div>
         ) : null}
       </div>
 
-      {reads.length > 0 && (
-        <div className="card">
-          <h2>Read</h2>
-          <div className="speed-grid">{reads.map(resultTile)}</div>
-        </div>
-      )}
-      {writesDone.length > 0 && (
-        <div className="card">
-          <h2>Write</h2>
-          <div className="speed-grid">{writesDone.map(resultTile)}</div>
-        </div>
-      )}
       {(profile || (progress?.profile.length ?? 0) > 0) && progress && (progress.profile.length > 0 || running) && (
         <div className="card">
           <h2>Read speed across the drive</h2>
