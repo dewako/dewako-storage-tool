@@ -24,6 +24,17 @@ pub struct Progress {
     pub(crate) bad_bytes: u64,
     pub(crate) mismatched: u64,
     pub(crate) message: String,
+    /// "smart", "exact" or "update".
+    pub(crate) mode: String,
+    pub(crate) source_size: u64,
+    pub(crate) target_size: u64,
+    pub(crate) sector: u64,
+    /// Bytes written to the target; less than `done` in an update.
+    pub(crate) written: u64,
+    /// Bytes a second over the last few seconds, and on average in this phase.
+    pub(crate) speed: u64,
+    pub(crate) average: u64,
+    pub(crate) elapsed_ms: u64,
 }
 
 static JOB: Mutex<Option<Progress>> = Mutex::new(None);
@@ -51,6 +62,7 @@ fn check_pair(
     target: u32,
     target_id: &str,
     confirm: &str,
+    needed: Option<u64>,
 ) -> Result<Pair, String> {
     let disk = |n: u32| {
         layout
@@ -96,12 +108,23 @@ fn check_pair(
     if source_size % sector != 0 || target_size % sector != 0 {
         return Err("A disk size is not a whole number of sectors.".into());
     }
-    if target_size < source_size {
-        return Err(format!(
-            "The target ({} GB) is smaller than the source ({} GB). A sector copy needs a target at least as large.",
-            target_size / 1_000_000_000,
-            source_size.div_ceil(1_000_000_000)
-        ));
+    match needed {
+        // A copy of the used space only has to hold the partitions.
+        Some(needed) if target_size < needed => {
+            return Err(format!(
+                "The target ({} GB) is smaller than the source's partitions need ({} GB).",
+                target_size / 1_000_000_000,
+                needed.div_ceil(1_000_000_000)
+            ));
+        }
+        None if target_size < source_size => {
+            return Err(format!(
+                "The target ({} GB) is smaller than the source ({} GB). An exact copy needs a target at least as large.",
+                target_size / 1_000_000_000,
+                source_size.div_ceil(1_000_000_000)
+            ));
+        }
+        _ => {}
     }
     if !confirm.trim().eq_ignore_ascii_case("erase") {
         return Err("Type ERASE to confirm.".into());
@@ -131,7 +154,7 @@ fn verify<S: Read + Seek, T: Read + Seek>(
 
 const GPT_SIGNATURE: &[u8] = b"EFI PART";
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for byte in data {
         crc ^= u32::from(*byte);
@@ -180,6 +203,44 @@ pub(crate) fn random_guid() -> [u8; 16] {
     id
 }
 
+/// A disk's identifiers as they are before an update overwrites its partition table.
+#[derive(Debug, Default, PartialEq)]
+struct Saved {
+    signature: u32,
+    disk: [u8; 16],
+    /// (first LBA, partition GUID) of each GPT partition.
+    parts: Vec<(u64, [u8; 16])>,
+}
+
+/// Reads the identifiers of the partition table on `disk`, if it has one.
+fn saved_ids<T: Read + Seek>(disk: &mut T, sector: u64) -> Saved {
+    let ss = sector as usize;
+    let mut saved = Saved::default();
+    let mut mbr = vec![0u8; ss];
+    if read_at(disk, 0, &mut mbr).is_err() || mbr[510..512] != [0x55, 0xAA] {
+        return saved;
+    }
+    saved.signature = le32(&mbr, 440);
+    let mut header = vec![0u8; ss];
+    if read_at(disk, sector, &mut header).is_err() || &header[..8] != GPT_SIGNATURE {
+        return saved;
+    }
+    saved.disk.copy_from_slice(&header[56..72]);
+    let (lba, count, size) = (le64(&header, 72), le32(&header, 80) as usize, le32(&header, 84) as usize);
+    if !(128..=4096).contains(&size) || count > 1024 {
+        return saved;
+    }
+    let mut entries = vec![0u8; (count * size).div_ceil(ss) * ss];
+    if read_at(disk, lba * sector, &mut entries).is_ok() {
+        for e in entries.chunks(size).take(count) {
+            if e[..16].iter().any(|b| *b != 0) {
+                saved.parts.push((le64(e, 32), e[16..32].try_into().unwrap()));
+            }
+        }
+    }
+    saved
+}
+
 /// What `finish` did, for the closing message.
 #[derive(Debug, PartialEq)]
 enum Table {
@@ -197,6 +258,7 @@ fn finish<T: Read + Write + Seek>(
     sector: u64,
     target_size: u64,
     new_id: Option<[u8; 16]>,
+    keep: Option<&Saved>,
 ) -> std::io::Result<Table> {
     let ss = sector as usize;
     let mut mbr = vec![0u8; ss];
@@ -215,8 +277,12 @@ fn finish<T: Read + Write + Seek>(
         if mbr[510..512] != [0x55, 0xAA] {
             return Ok(Table::Unknown);
         }
-        if let Some(id) = new_id {
-            let signature = le32(&id, 0).max(1);
+        let signature = match (keep, new_id) {
+            (Some(saved), _) if saved.signature != 0 => Some(saved.signature),
+            (_, Some(id)) => Some(le32(&id, 0).max(1)),
+            _ => None,
+        };
+        if let Some(signature) = signature {
             put32(&mut mbr, 440, signature);
             write_at(disk, 0, &mbr)?;
         }
@@ -241,7 +307,19 @@ fn finish<T: Read + Write + Seek>(
     let backup_entries = last - entry_sectors;
     put64(&mut primary, 32, last);
     put64(&mut primary, 48, backup_entries - 1);
-    if let Some(id) = new_id {
+    if let Some(saved) = keep.filter(|s| s.disk != [0; 16]) {
+        // An update keeps the IDs the target had, so Windows sees the same disk.
+        primary[56..72].copy_from_slice(&saved.disk);
+        let size = le32(&primary, 84) as usize;
+        for entry in entries[..entry_bytes as usize].chunks_mut(size) {
+            if entry[..16].iter().any(|b| *b != 0) {
+                let first = le64(entry, 32);
+                let id = saved.parts.iter().find(|(lba, _)| *lba == first).map_or_else(random_guid, |p| p.1);
+                entry[16..32].copy_from_slice(&id);
+            }
+        }
+        put32(&mut primary, 88, crc32(&entries[..entry_bytes as usize]));
+    } else if let Some(id) = new_id {
         primary[56..72].copy_from_slice(&id);
         // Windows names a GPT volume by its partition GUID; while two match, only one
         // of them gets a drive letter. So each partition in use gets a new one too.
@@ -302,12 +380,83 @@ fn take_offline(disk: &File, what: &str) -> Result<(), String> {
 
 /// Windows refuses while another disk has the same ID.
 fn bring_online(disk: &File) -> bool {
+    // Windows reads the new partition table while the disk is still offline, so it
+    // builds the volumes from it as the disk comes online, even when the table's style
+    // changed; reading it only once online left a converted disk without volumes.
+    let _ = crate::disks::reread(disk);
     let online = crate::disks::set_offline(disk, false).is_ok();
     let _ = crate::disks::reread(disk);
     online
 }
 
+/// Measures transfer speed from the bytes really done: over the last few seconds, and
+/// on average since the phase began.
+struct Meter {
+    started: std::time::Instant,
+    samples: std::collections::VecDeque<(std::time::Instant, u64)>,
+}
+
+impl Meter {
+    fn new() -> Self {
+        Meter { started: std::time::Instant::now(), samples: Default::default() }
+    }
+    /// (bytes a second now, bytes a second on average, milliseconds so far).
+    fn tick(&mut self, done: u64) -> (u64, u64, u64) {
+        let now = std::time::Instant::now();
+        self.samples.push_back((now, done));
+        while self.samples.len() > 2 && now - self.samples[0].0 > std::time::Duration::from_secs(3) {
+            self.samples.pop_front();
+        }
+        let rate = |bytes: u64, seconds: f64| if seconds > 0.05 { (bytes as f64 / seconds) as u64 } else { 0 };
+        let (t0, d0) = self.samples[0];
+        let elapsed = (now - self.started).as_secs_f64();
+        // A phase that ends within the first moments still gets its true average.
+        let average = if elapsed > 0.0 { (done as f64 / elapsed) as u64 } else { 0 };
+        (rate(done - d0, (now - t0).as_secs_f64()), average, (elapsed * 1000.0) as u64)
+    }
+}
+
+/// Starts the screen's figures for a new phase. Steps without a size of their own
+/// (total 0) keep the last figures on screen.
+fn begin(phase: &str, total: u64) {
+    if let Some(p) = job().as_mut() {
+        p.phase = phase.into();
+        if total > 0 || p.total == 0 {
+            (p.done, p.total, p.speed, p.average, p.elapsed_ms) = (0, total, 0, 0, 0);
+        }
+    }
+}
+
+/// The ID of the partition table on `disk` as Windows reads it: GPT disk GUID or MBR
+/// signature.
+#[cfg(windows)]
+fn table_id(disk: &File) -> String {
+    match crate::disks::sys::ioctl(disk, 0x0007_0050, &[], 64 * 1024) {
+        Ok(l) if l.len() >= 48 && le32(&l, 0) == 1 => format!("{{{}}}", crate::disks::guid(&l[8..24])),
+        Ok(l) if l.len() >= 48 && le32(&l, 0) == 0 => le32(&l, 8).to_string(),
+        _ => String::new(),
+    }
+}
+#[cfg(not(windows))]
+fn table_id(_: &File) -> String {
+    String::new()
+}
+
+/// How each partition of a disk is copied, for the report: "NTFS (used space)".
+fn kinds_of(disk: &mut File, parts: &[(u64, u64)], smart: bool) -> String {
+    parts
+        .iter()
+        .map(|&(start, length)| {
+            let kind = crate::fastcopy::identify(disk, start, length);
+            let how = if smart && kind.smart { "used space" } else { "every sector" };
+            format!("{} ({how})", kind.name)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn start_clone(
     source: u32,
     target: u32,
@@ -315,19 +464,57 @@ pub fn start_clone(
     confirm: String,
     new_id: bool,
     verify: bool,
+    mode: Option<String>,
+    table: Option<String>,
+    grow: Option<bool>,
 ) -> Result<(), String> {
+    let mode = mode.unwrap_or_else(|| "smart".into());
+    let table = table.unwrap_or_else(|| "keep".into());
+    if !["smart", "exact", "update"].contains(&mode.as_str()) || !["keep", "gpt", "mbr"].contains(&table.as_str()) {
+        return Err("Unknown clone mode.".into());
+    }
+    if mode != "smart" && table != "keep" {
+        return Err("Converting the partition table needs a Smart clone.".into());
+    }
+    // An exact copy keeps the disk's identifiers too; that is what makes it exact.
+    let new_id = new_id && mode != "exact";
     // Read straight from the drivers, so a stalled drive elsewhere cannot hold this up.
     let disks = crate::disks::list();
-    let pair = check_pair(&disks, source, target, &target_id, &confirm)?;
+    let mut src = open_drive(source)?;
+    let parts = partitions_of(&src);
+    let needed = match (mode.as_str(), &parts) {
+        ("exact", _) | (_, None) => None,
+        (_, Some(parts)) => Some(parts.iter().map(|p| p.0 + p.1).max().unwrap_or(0) + (1 << 20)),
+    };
+    let pair = check_pair(&disks, source, target, &target_id, &confirm, needed)?;
+    let disk = |n: u32| disks.as_array().into_iter().flatten().find(|d| d["number"].as_u64() == Some(n.into())).cloned();
+    let (s, t) = (disk(source).unwrap_or_default(), disk(target).unwrap_or_default());
+    let source_identity = s["id"].as_str().unwrap_or("").to_string();
+    let target_hardware = format!("{}|{}", t["serial"].as_str().unwrap_or(""), t["size"]);
+
+    // A table conversion is planned before anything is written, so it can be refused.
+    let conversion = match table.as_str() {
+        "keep" => None,
+        to => {
+            let plan = crate::migrate::read_table(&mut src, pair.sector)?;
+            let notes = crate::migrate::check(&plan, pair.sector, pair.target_size, to == "gpt")?;
+            Some((plan, to == "gpt", notes))
+        }
+    };
 
     // Hold the lock while setting up, so two clones cannot start together.
     let mut current = job();
     if current.as_ref().is_some_and(|p| p.running) {
         return Err("A clone is already running.".into());
     }
-    let freeze = if pair.freeze { Some(open_disk(source, "source")?) } else { None };
     let mut dst = open_disk(target, "target")?;
-    let mut src = open_drive(source)?;
+    let (keep, basis) = if mode == "update" {
+        let basis = crate::journal::may_update(&source_identity, &target_hardware, &table_id(&dst))?;
+        (Some(saved_ids(&mut dst, pair.sector)), basis)
+    } else {
+        (None, String::new())
+    };
+    let freeze = if pair.freeze { Some(open_disk(source, "source")?) } else { None };
     if let Some(disk) = &freeze {
         flush_volumes(source);
         take_offline(disk, "source")?;
@@ -339,16 +526,34 @@ pub fn start_clone(
         return Err(e);
     }
     CANCEL.store(false, Ordering::SeqCst);
+    let title = format!("Disk {source} → Disk {target}");
     *current = Some(Progress {
         running: true,
-        phase: "Copying".into(),
-        title: format!("Disk {source} → Disk {target}"),
+        phase: "Starting".into(),
+        title: title.clone(),
         source,
         target,
-        total: pair.source_size,
+        mode: mode.clone(),
+        source_size: pair.source_size,
+        target_size: pair.target_size,
+        sector: pair.sector,
         ..Progress::default()
     });
     drop(current);
+    let entry = crate::journal::Entry {
+        operation: "disk".into(),
+        mode: mode.clone(),
+        title,
+        source,
+        target,
+        source_identity,
+        target_hardware,
+        started: crate::journal::now(),
+        updated: crate::journal::now(),
+        state: "running".into(),
+        ..Default::default()
+    };
+    crate::journal::write(&entry);
 
     std::thread::spawn(move || {
         let update = |change: &dyn Fn(&mut Progress)| {
@@ -357,58 +562,129 @@ pub fn start_clone(
             }
         };
         let cancelled = || CANCEL.load(Ordering::SeqCst);
-        let result = (|| -> std::io::Result<String> {
-            // Only an offline source is mapped: a disk in use could fill space as it is copied.
-            let ranges = match (&freeze, partitions_of(&src)) {
-                (Some(_), Some(parts)) => {
-                    update(&|p| p.phase = "Finding the used space".into());
-                    crate::fastcopy::used_on_disk(&mut src, pair.source_size, &parts)
-                }
-                _ => vec![(0, pair.source_size)],
-            };
-            let skipped = pair.source_size - crate::fastcopy::total(&ranges);
-            update(&|p| (p.phase, p.total) = ("Copying".into(), crate::fastcopy::total(&ranges)));
-            let copied = crate::fastcopy::copy_ranges(
-                &mut src,
-                &mut dst,
-                &ranges,
-                |done, bad| update(&|p| (p.done, p.bad_bytes) = (done, bad)),
-                cancelled,
-            )?;
-            if !copied {
-                return Ok("Cancelled. The target is incomplete and will not open correctly.".into());
+        let journal = std::cell::RefCell::new(entry.clone());
+        let mut last_note = std::time::Instant::now();
+        let mut note_journal = |done: u64, total: u64| {
+            if last_note.elapsed() > std::time::Duration::from_secs(2) {
+                last_note = std::time::Instant::now();
+                let mut j = journal.borrow_mut();
+                (j.done, j.total, j.updated) = (done, total, crate::journal::now());
+                crate::journal::write(&j);
             }
+        };
+        let result = (|| -> std::io::Result<String> {
+            let smart = mode != "exact";
+            // Only an offline source is mapped: a disk in use could fill space as it is copied.
+            let (mut ranges, how) = match (smart, &freeze, &parts) {
+                (true, Some(_), Some(parts)) => {
+                    begin("Finding the used space", 0);
+                    (crate::fastcopy::used_on_disk(&mut src, pair.source_size, parts), kinds_of(&mut src, parts, true))
+                }
+                (true, None, _) => (vec![(0, pair.source_size)], "every sector, since Windows is running from it".into()),
+                _ => (vec![(0, pair.source_size)], "every sector".into()),
+            };
+            // A smaller target holds the partitions; past them is only unpartitioned space.
+            ranges.retain(|r| r.0 < pair.target_size);
+            let ranges = crate::fastcopy::tidy(ranges, pair.target_size.min(pair.source_size));
+            // The partition tables, at the start and the end, get pieces of their own: the
+            // last step rewrites them on the target, and Windows may already be correcting
+            // a copied GPT header for a disk of another size.
+            let first = parts.as_ref().and_then(|p| p.iter().map(|x| x.0).min()).unwrap_or(1 << 20);
+            let head = first.min(1 << 20);
+            let tail = pair.source_size - 33 * pair.sector;
+            let ranges = crate::fastcopy::split(&ranges, &[head, tail]);
+            let table_changes = new_id || conversion.is_some() || keep.is_some() || pair.target_size != pair.source_size;
+            let total = crate::fastcopy::total(&ranges);
+            let skipped = pair.source_size - total;
+            begin(if mode == "update" { "Comparing and updating" } else { "Copying" }, total);
+            let mut meter = Meter::new();
+            let mut tick = |done: u64, bad: u64, written: u64| {
+                let (speed, average, ms) = meter.tick(done);
+                update(&|p| (p.done, p.bad_bytes, p.written, p.speed, p.average, p.elapsed_ms) = (done, bad, written, speed, average, ms));
+                note_journal(done, total);
+            };
+            let copied = if mode == "update" {
+                crate::fastcopy::update_ranges(&mut src, &mut dst, &ranges, &mut tick, &cancelled)?
+            } else {
+                crate::fastcopy::copy_ranges(&mut src, &mut dst, &ranges, &mut tick, &cancelled)?
+            };
+            let Some(copied) = copied else {
+                return Ok("Cancelled. The target is incomplete and will not open correctly. Start the clone again \
+                           with Update to copy only what is still missing."
+                    .into());
+            };
             dst.sync_all()?;
+            let written: u64 = copied.written.iter().map(|&i| copied.pieces[i].1).sum();
 
             let mut note = String::new();
             if verify {
-                update(&|p| (p.phase, p.done) = ("Verifying".into(), 0));
-                let checked = crate::fastcopy::verify_ranges(
-                    &mut src,
-                    &mut dst,
-                    &ranges,
-                    |done, differ| update(&|p| (p.done, p.mismatched) = (done, differ)),
-                    cancelled,
-                )?;
-                note = match checked {
+                // Unchanged pieces of an update were just compared, so only written ones are read again.
+                let check: Vec<_> = copied
+                    .written
+                    .iter()
+                    .map(|&i| copied.pieces[i])
+                    .filter(|p| !table_changes || (p.0 >= head && p.0 < tail))
+                    .collect();
+                begin("Verifying", crate::fastcopy::total(&check.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>()));
+                let mut meter = Meter::new();
+                let mut tick = |done: u64, differ: u64, _| {
+                    let (speed, average, ms) = meter.tick(done);
+                    update(&|p| (p.done, p.mismatched, p.speed, p.average, p.elapsed_ms) = (done, differ, speed, average, ms));
+                };
+                note = match crate::fastcopy::verify_pieces(&mut src, &mut dst, &check, &mut tick, &cancelled)? {
                     None => " Verification was cancelled.".into(),
-                    Some(0) => " Verified: the copy matches the source.".into(),
+                    Some(0) => " Verified: every written piece reads back the same (BLAKE3).".into(),
                     Some(n) => format!(" Verification found {n} bytes that differ."),
                 };
             }
 
-            update(&|p| p.phase = "Finishing".into());
-            let id = new_id.then(random_guid);
-            let table = finish(&mut dst, pair.sector, pair.target_size, id)?;
-            dst.sync_all()?;
-            let table = match table {
-                Table::Gpt if pair.target_size > pair.source_size => {
-                    " The GPT backup table was moved to the end of the larger disk."
+            begin("Finishing", 0);
+            let table_note = match &conversion {
+                Some((plan, to_gpt, notes)) => {
+                    crate::migrate::write(&mut dst, plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
+                    let notes: String = notes.iter().map(|n| format!(" {n}")).collect();
+                    format!(" The partition table was converted to {}, with new disk and partition IDs.{notes}",
+                        if *to_gpt { "GPT" } else { "MBR" })
                 }
-                Table::Unknown => " No partition table was recognised, so it was copied as is.",
-                _ => "",
+                None => {
+                    let id = new_id.then(random_guid);
+                    match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
+                        Table::Gpt if pair.target_size != pair.source_size => {
+                            " The GPT backup table was moved to the end of the target.".into()
+                        }
+                        Table::Unknown => " No partition table was recognised, so it was copied as is.".into(),
+                        _ => String::new(),
+                    }
+                }
             };
-            Ok(format!("Finished.{note}{table}{}", skipped_note(skipped)))
+            dst.sync_all()?;
+            // The tables were rewritten, so they are checked by what they say instead: the
+            // copy must list exactly the source's partitions.
+            if verify && table_changes {
+                let places = |t: &crate::migrate::Table| {
+                    t.parts.iter().filter(|p| p.role != crate::migrate::Role::Msr).map(|p| (p.start, p.length)).collect::<Vec<_>>()
+                };
+                match (crate::migrate::read_table(&mut src, pair.sector), crate::migrate::read_table(&mut dst, pair.sector)) {
+                    (Ok(a), Ok(b)) if places(&a) == places(&b) => note.push_str(" The partition table on the copy lists the same partitions."),
+                    (Ok(_), Ok(_)) => return Err(std::io::Error::other("the partition table on the copy does not match the source's")),
+                    (Ok(_), Err(e)) => return Err(std::io::Error::other(format!("the copy's partition table cannot be read: {e}"))),
+                    (Err(_), _) => {}
+                }
+            }
+            let what = match mode.as_str() {
+                "update" => format!(
+                    " Updated from {basis}: compared {}, wrote {} that had changed.",
+                    size(total),
+                    size(written)
+                ),
+                _ => format!(" Copied {}: {how}.", size(total)),
+            };
+            let same = if mode == "exact" {
+                " The copy has the same disk IDs as the original: Windows keeps one of the two offline while both are connected."
+            } else {
+                ""
+            };
+            Ok(format!("Finished.{what}{note}{table_note}{same}{}", skipped_note(skipped)))
         })();
         drop(src);
         // The source first: with an unchanged ID, Windows then keeps the copy offline.
@@ -416,12 +692,40 @@ pub fn start_clone(
             bring_online(disk);
         }
         let online = bring_online(&dst);
+        let finished = result.as_ref().is_ok_and(|m| m.starts_with("Finished."));
+        let mut entry = journal.into_inner();
+        entry.target_table = table_id(&dst);
+        // Let go of the target first: Windows will not change its volumes while it is open.
         drop(dst);
+        let mut grown = String::new();
+        let mut mounted = true;
+        if finished && online && conversion.is_some() {
+            begin("Waiting for Windows to mount the copy", 0);
+            if let Err(e) = crate::native::show_volumes(target) {
+                mounted = false;
+                grown = format!(" Windows left the copy's volumes unmounted ({e}).");
+                if crate::native::automount_off() {
+                    grown += concat!(" Automatic mounting of new volumes is turned off on this computer (mountvol /N),",
+                        " and a converted copy's partitions are new to Windows, which can keep it from mounting them.");
+                }
+            }
+        }
+        if finished && grow == Some(true) && online {
+            grown += &if mounted {
+                begin("Growing the last partition", 0);
+                match crate::native::grow_last(target) {
+                    Ok(text) => format!(" {text}"),
+                    Err(e) => format!(" The last partition was not grown: {e}"),
+                }
+            } else {
+                " The last partition was not grown.".to_string()
+            };
+        }
         update(&|p| {
             p.running = false;
             let mut message = match &result {
-                Ok(text) => text.clone(),
-                Err(e) => format!("Stopped: {e}. The target is incomplete."),
+                Ok(text) => format!("{text}{grown}"),
+                Err(e) => format!("Stopped: {e}. The target is incomplete. Start the clone again with Update to copy only what is still missing."),
             };
             if p.bad_bytes > 0 {
                 message.push_str(&format!(
@@ -436,10 +740,41 @@ pub fn start_clone(
             }
             p.message = message;
         });
+        let p = job().clone().unwrap_or_default();
+        (entry.done, entry.total, entry.updated, entry.message) = (p.done, p.total, crate::journal::now(), p.message);
+        entry.state = match &result {
+            Ok(_) if finished => "finished",
+            Ok(_) => "cancelled",
+            Err(_) => "failed",
+        }
+        .into();
+        crate::journal::write(&entry);
+        if finished {
+            crate::journal::remember(&entry);
+        }
     });
     Ok(())
 }
 
+/// "33 MB" or "1.2 GB".
+fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else { format!("{} MB", bytes.div_ceil(1_000_000)) }
+}
+
+/// The last clone's journal when it never finished: the app or computer stopped
+/// while it ran.
+#[tauri::command]
+pub fn clone_interrupted() -> Option<crate::journal::Entry> {
+    if job().as_ref().is_some_and(|p| p.running) {
+        return None;
+    }
+    crate::journal::read().filter(|j| j.state == "running")
+}
+
+/// Whether a clone is running, so the window is not closed under it.
+pub fn running() -> bool {
+    job().as_ref().is_some_and(|p| p.running)
+}
 
 /// The source's partitions (offset, length), from its partition table; None if it has
 /// none that can be read. MBR extended containers are left out: their logical
@@ -509,6 +844,9 @@ pub struct PartitionRequest {
     /// "erase" in any case, typed by the user.
     confirm: String,
     verify: bool,
+    /// "smart" (the default) or "exact".
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -658,17 +996,32 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
     };
     let mut src = open_drive(request.source)?;
     let mut dst = open_disk(request.target, "target")?;
+    let smart = request.mode.as_deref() != Some("exact");
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {
         running: true,
-        phase: "Copying".into(),
+        phase: "Starting".into(),
         title: pair.title.clone(),
         source: request.source,
         target: request.target,
-        total: pair.size,
+        mode: if smart { "smart" } else { "exact" }.into(),
+        source_size: pair.size,
+        target_size: pair.target_size,
         ..Progress::default()
     });
     drop(current);
+    let mut entry = crate::journal::Entry {
+        operation: "partition".into(),
+        mode: if smart { "smart" } else { "exact" }.into(),
+        title: pair.title.clone(),
+        source: request.source,
+        target: request.target,
+        started: crate::journal::now(),
+        updated: crate::journal::now(),
+        state: "running".into(),
+        ..Default::default()
+    };
+    crate::journal::write(&entry);
 
     std::thread::spawn(move || {
         let update = |change: &dyn Fn(&mut Progress)| {
@@ -683,42 +1036,49 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
             // Only a source nothing can write to is mapped: one in use could fill space as
             // it is copied.
             let still = !pair.live && (source_lock.is_some() || pair.source_volume.is_none());
-            let ranges = match still {
-                true => {
-                    update(&|p| p.phase = "Finding the used space".into());
-                    crate::fastcopy::used_in_volume(&mut from, 0, pair.size)
-                        .map(|used| crate::fastcopy::tidy(used, pair.size))
-                        .unwrap_or_else(|| vec![(0, pair.size)])
+            let kind = crate::fastcopy::identify(&mut from, 0, pair.size);
+            let (ranges, how) = match (smart, still) {
+                (true, true) => {
+                    begin("Finding the used space", 0);
+                    match crate::fastcopy::used_in_volume(&mut from, 0, pair.size) {
+                        Some(used) => (crate::fastcopy::tidy(used, pair.size), format!("{}, used space only", kind.name)),
+                        None => (vec![(0, pair.size)], format!("{}, every sector (no used-space map for it)", kind.name)),
+                    }
                 }
-                false => vec![(0, pair.size)],
+                (true, false) => (vec![(0, pair.size)], format!("{}, every sector, since it is in use", kind.name)),
+                (false, _) => (vec![(0, pair.size)], format!("{}, every sector", kind.name)),
             };
-            let skipped = pair.size - crate::fastcopy::total(&ranges);
-            update(&|p| (p.phase, p.total) = ("Copying".into(), crate::fastcopy::total(&ranges)));
-            let copied = crate::fastcopy::copy_ranges(
-                &mut from,
-                &mut to,
-                &ranges,
-                |done, bad| update(&|p| (p.done, p.bad_bytes) = (done, bad)),
-                cancelled,
-            )?;
-            if !copied {
+            let total = crate::fastcopy::total(&ranges);
+            let skipped = pair.size - total;
+            begin("Copying", total);
+            let mut meter = Meter::new();
+            let mut last_note = std::time::Instant::now();
+            let mut tick = |done: u64, bad: u64, written: u64| {
+                let (speed, average, ms) = meter.tick(done);
+                update(&|p| (p.done, p.bad_bytes, p.written, p.speed, p.average, p.elapsed_ms) = (done, bad, written, speed, average, ms));
+                if last_note.elapsed() > std::time::Duration::from_secs(2) {
+                    last_note = std::time::Instant::now();
+                    (entry.done, entry.total, entry.updated) = (done, total, crate::journal::now());
+                    crate::journal::write(&entry);
+                }
+            };
+            let Some(copied) = crate::fastcopy::copy_ranges(&mut from, &mut to, &ranges, &mut tick, &cancelled)? else {
                 return Ok("Cancelled. The target partition is incomplete and will not open correctly.".into());
-            }
+            };
             to.inner.sync_all()?;
-            let mut note = String::new();
+            let mut note = format!(" Copied {}: {how}.", size(total));
             if request.verify {
-                update(&|p| (p.phase, p.done) = ("Verifying".into(), 0));
-                note = match crate::fastcopy::verify_ranges(
-                    &mut from,
-                    &mut to,
-                    &ranges,
-                    |done, differ| update(&|p| (p.done, p.mismatched) = (done, differ)),
-                    cancelled,
-                )? {
-                    None => " Verification was cancelled.".into(),
-                    Some(0) => " Verified: the copy matches the source.".into(),
-                    Some(n) => format!(" Verification found {n} bytes that differ."),
+                begin("Verifying", total);
+                let mut meter = Meter::new();
+                let mut tick = |done: u64, differ: u64, _| {
+                    let (speed, average, ms) = meter.tick(done);
+                    update(&|p| (p.done, p.mismatched, p.speed, p.average, p.elapsed_ms) = (done, differ, speed, average, ms));
                 };
+                note.push_str(match crate::fastcopy::verify_pieces(&mut from, &mut to, &copied.pieces, &mut tick, &cancelled)? {
+                    None => " Verification was cancelled.",
+                    Some(0) => " Verified: every piece reads back the same (BLAKE3).",
+                    Some(_) => " Verification found bytes that differ.",
+                });
             }
             if pair.target_size > pair.size {
                 note.push_str(&format!(
@@ -748,6 +1108,15 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
             }
             p.message = message;
         });
+        let p = job().clone().unwrap_or_default();
+        (entry.done, entry.total, entry.updated, entry.message) = (p.done, p.total, crate::journal::now(), p.message.clone());
+        entry.state = match &result {
+            Ok(m) if m.starts_with("Finished.") => "finished",
+            Ok(_) => "cancelled",
+            Err(_) => "failed",
+        }
+        .into();
+        crate::journal::write(&entry);
     });
     Ok(())
 }
@@ -787,20 +1156,20 @@ mod tests {
     fn only_a_safe_large_enough_target_is_accepted() {
         let l = layout();
         assert_eq!(
-            check_pair(&l, 1, 2, "BIG", "erase"),
+            check_pair(&l, 1, 2, "BIG", "erase", None),
             Ok(Pair { freeze: true, source_size: 1000 * SS, target_size: 2000 * SS, sector: 512 })
         );
         // The Windows disk can be the source, staying online, but never the target.
-        assert_eq!(check_pair(&l, 0, 2, "BIG", "ERASE").unwrap().freeze, false);
-        assert!(check_pair(&l, 1, 0, "SYS", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 1, "SRC", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 3, "SMALL", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 4, "4K", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 5, "RO", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 2, "SMALL", "ERASE").is_err());
-        assert!(check_pair(&l, 1, 2, "BIG", "yes").is_err());
-        assert!(check_pair(&l, 1, 9, "BIG", "ERASE").is_err());
-        assert_eq!(check_pair(&l, 1, 6, "", "ERASE"), Err("The target drive is not responding.".into()));
+        assert_eq!(check_pair(&l, 0, 2, "BIG", "ERASE", None).unwrap().freeze, false);
+        assert!(check_pair(&l, 1, 0, "SYS", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 1, "SRC", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 3, "SMALL", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 4, "4K", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 5, "RO", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 2, "SMALL", "ERASE", None).is_err());
+        assert!(check_pair(&l, 1, 2, "BIG", "yes", None).is_err());
+        assert!(check_pair(&l, 1, 9, "BIG", "ERASE", None).is_err());
+        assert_eq!(check_pair(&l, 1, 6, "", "ERASE", None), Err("The target drive is not responding.".into()));
     }
 
     fn partition_layout() -> Value {
@@ -829,6 +1198,7 @@ mod tests {
             target_partition: target.2,
             target_offset: target.3,
             confirm: "Erase".into(),
+            mode: None,
             verify: true,
         }
     }
@@ -944,7 +1314,7 @@ mod tests {
         let total = source.len() as u64;
         assert!(copy_image(&mut src, &mut dst, total, |_, _| {}, |_, _| {}, || false).unwrap());
         assert_eq!(verify(&mut src, &mut dst, total, |_, _| {}, || false).unwrap(), Some(0));
-        assert_eq!(finish(&mut dst, SS, target_sectors * SS, new_id).unwrap(), Table::Gpt);
+        assert_eq!(finish(&mut dst, SS, target_sectors * SS, new_id, None).unwrap(), Table::Gpt);
         dst.into_inner()
     }
 
@@ -989,7 +1359,7 @@ mod tests {
         source[510..512].copy_from_slice(&[0x55, 0xAA]);
         put32(&mut source, 440, 0x1234_5678);
         let mut dst = Cursor::new(source.clone());
-        assert_eq!(finish(&mut dst, SS, 100 * SS, Some([9; 16])).unwrap(), Table::Mbr);
+        assert_eq!(finish(&mut dst, SS, 100 * SS, Some([9; 16]), None).unwrap(), Table::Mbr);
         let disk = dst.into_inner();
         assert_eq!(le32(&disk, 440), 0x0909_0909);
         assert_eq!(disk[..440], source[..440]);
@@ -998,7 +1368,7 @@ mod tests {
     #[test]
     fn a_blank_disk_is_left_alone() {
         let mut dst = Cursor::new(vec![0u8; 100 * SS as usize]);
-        assert_eq!(finish(&mut dst, SS, 100 * SS, Some([9; 16])).unwrap(), Table::Unknown);
+        assert_eq!(finish(&mut dst, SS, 100 * SS, Some([9; 16]), None).unwrap(), Table::Unknown);
         assert!(dst.into_inner().iter().all(|b| *b == 0));
     }
 
@@ -1019,7 +1389,7 @@ mod tests {
             .and_then(|d| d["id"].as_str())
             .unwrap()
             .to_string();
-        start_clone(source, target, id, "ERASE".into(), true, true).unwrap();
+        start_clone(source, target, id, "ERASE".into(), true, true, None, None, None).unwrap();
         let (clock, mut phase) = (std::time::Instant::now(), String::new());
         while let Some(p) = clone_status().filter(|p| p.running) {
             if p.phase != phase {
@@ -1053,7 +1423,7 @@ mod tests {
         let ((_, sp, so), (tid, tp, to)) = (first(source), first(target));
         let request = PartitionRequest {
             source, source_partition: sp, source_offset: so, target, target_id: tid,
-            target_partition: tp, target_offset: to, confirm: "ERASE".into(), verify: true,
+            target_partition: tp, target_offset: to, confirm: "ERASE".into(), verify: true, mode: None,
         };
         start_partition_clone(request).unwrap();
         let clock = std::time::Instant::now();

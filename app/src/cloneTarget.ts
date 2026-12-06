@@ -13,7 +13,7 @@ export type Disk = {
 };
 
 /** Why `disk` cannot receive a copy of `source`, or "" when it can. */
-export function unsuitable(source: Disk | undefined, disk: Disk): string {
+export function unsuitable(source: Disk | undefined, disk: Disk, mode = "exact"): string {
   if (!source) return "The source drive was not found.";
   if (source.responding === false) return "The source drive is not responding.";
   if (disk.number === source.number) return "This is the source drive.";
@@ -21,7 +21,12 @@ export function unsuitable(source: Disk | undefined, disk: Disk): string {
   if (disk.system) return "Holds Windows, so it is locked.";
   if (disk.readonly) return "Read-only.";
   if (disk.sector !== source.sector) return `${disk.sector}-byte sectors, not ${source.sector}.`;
-  if (disk.size < source.size) return "Smaller than the source.";
+  // Copying the used space only needs room for the partitions, and 1 MB for the tables.
+  const needed = mode === "exact" ? source.size
+    : Math.max(0, ...(source.partitions ?? []).map((p) => p.offset + p.size)) + 1048576;
+  if (disk.size < Math.min(needed, source.size) || (mode === "exact" && disk.size < source.size)) {
+    return mode === "exact" ? "Smaller than the source." : "Too small for the source's partitions.";
+  }
   return "";
 }
 

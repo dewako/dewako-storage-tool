@@ -291,6 +291,143 @@ pub fn resize(target: &Target, new_length: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// After a clone onto a larger disk: grows the disk's last partition into the free
+/// space after it, once Windows has mounted it. Only NTFS can grow.
+#[cfg(windows)]
+pub fn grow_last(disk_number: u32) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let mut unmounted = false;
+    loop {
+        let disk = open_disk(disk_number)?;
+        let layout = read_layout(&disk)?;
+        let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+        let index = (0..count)
+            .filter(|&i| {
+                let e = &layout[HEAD + ENTRY * i..];
+                le64(e, 16) > 0 && (gpt(&layout) || ![0x05, 0x0F, 0x85].contains(&e[32]))
+            })
+            .max_by_key(|&i| le64(&layout, HEAD + ENTRY * i + 8))
+            .ok_or("the disk has no partitions.")?;
+        let e = &layout[HEAD + ENTRY * index..];
+        let target = Target { disk: disk_number, number: le32(e, 24), offset: le64(e, 8), windows_id: layout_id(&layout) };
+        // Windows adds the volume before it recognizes the file system on it.
+        // One it saw while the new table was settling can stay RAW: unmounting it once
+        // makes Windows look at it again.
+        let volume = volume_on(&target).map(|(volume, _)| volume);
+        let fs = volume.as_deref().and_then(sys::volume).map(|(_, fs, _, _)| fs);
+        if let (Some(volume), Some("RAW"), false) = (&volume, fs.as_deref(), unmounted) {
+            use std::os::windows::fs::OpenOptionsExt;
+            if let Ok(handle) = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(volume.trim_end_matches('\\')) {
+                let _ = sys::ioctl(&handle, 0x0009_0020, &[], 0); // FSCTL_DISMOUNT_VOLUME
+            }
+            unmounted = true;
+        }
+        if let Some(fs) = fs.clone().filter(|fs| !fs.eq_ignore_ascii_case("RAW")) {
+            if !fs.eq_ignore_ascii_case("NTFS") {
+                return Err(format!("it holds {fs}, and only NTFS can grow."));
+            }
+            let sector = sector_size(&disk)?;
+            let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256)
+                .map_err(|e| format!("could not read the disk size: {e}"))?;
+            let end = room_end(&layout, index, le64(&geometry, 24), sector);
+            let length = (end - target.offset) / sector * sector;
+            if length < le64(e, 16) + MIB {
+                return Ok("There was no free space after the last partition to grow into.".into());
+            }
+            drop(disk);
+            resize(&target, length)?;
+            return Ok(format!("The last partition was grown to {:.1} GB.", length as f64 / 1e9));
+        }
+        if started.elapsed() > std::time::Duration::from_secs(60) {
+            let seen = match (&volume, fs.as_deref()) {
+                (None, _) => "it had no volume",
+                (Some(_), None) => "its volume did not answer",
+                (Some(_), Some(_)) => "its file system was not recognized",
+            };
+            return Err(format!("Windows did not mount it within a minute ({seen}). Extend it in the Partitions tab."));
+        }
+        drop(disk);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Whether automatic mounting of new volumes is turned off (mountvol /N).
+#[cfg(windows)]
+pub fn automount_off() -> bool {
+    crate::run_hidden("reg", &["query", r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr", "/v", "NoAutoMount"])
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("0x1"))
+        .unwrap_or(false)
+}
+#[cfg(not(windows))]
+pub fn automount_off() -> bool {
+    false
+}
+
+/// After a clone converted the partition table: Windows treats the copy's partitions,
+/// whose IDs it has never seen, as foreign and leaves their volumes hidden (MBR) or
+/// offline (GPT), so none is mounted. Clears hidden and brings them online, as
+/// diskpart's "attributes volume clear hidden" and "online volume" do. The target
+/// disk must not be open: Windows refuses the change while it is.
+#[cfg(windows)]
+pub fn show_volumes(disk_number: u32) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GET_ATTRIBUTES: u32 = 0x0056_0038; // IOCTL_VOLUME_GET_GPT_ATTRIBUTES
+    const SET_ATTRIBUTES: u32 = 0x0056_0034; // IOCTL_VOLUME_SET_GPT_ATTRIBUTES
+    const ONLINE: u32 = 0x0056_C008; // IOCTL_VOLUME_ONLINE
+    const HIDDEN: u64 = 1 << 62;
+    let started = std::time::Instant::now();
+    let device = |number: u32| format!(r"\\?\GLOBALROOT\Device\Harddisk{disk_number}\Partition{number}");
+    let open = |number: u32| std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(device(number));
+    // A hidden volume has no name yet, so its device is what shows it was added.
+    let (numbers, mbr) = loop {
+        let layout = read_layout(&open_disk(disk_number)?)?;
+        let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+        let numbers: Vec<u32> = (0..count)
+            .map(|i| &layout[HEAD + ENTRY * i..])
+            .filter(|e| le64(e, 16) > 0 && (gpt(&layout) || ![0x05, 0x0F, 0x85].contains(&e[32])))
+            .map(|e| le32(e, 24))
+            .collect();
+        if !numbers.is_empty() && numbers.iter().all(|&n| open(n).is_ok()) {
+            break (numbers, !gpt(&layout));
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            return Err("Windows did not add the volumes within 20 seconds.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let mut refused = None;
+    loop {
+        for &number in &numbers {
+            let Ok(volume) = open(number) else { continue };
+            if !mbr {
+                // GPT: the volumes come up offline. On MBR they come up hidden, and
+                // bringing a hidden one "online" takes it offline instead, after which
+                // Windows refuses to clear hidden.
+                let _ = sys::ioctl(&volume, ONLINE, &[], 0);
+            }
+            let Ok(attributes) = sys::ioctl(&volume, GET_ATTRIBUTES, &[], 8) else { continue };
+            let attributes = u64::from_le_bytes(attributes[..8].try_into().unwrap_or_default());
+            if attributes & HIDDEN != 0 {
+                // VOLUME_SET_GPT_ATTRIBUTES_INFORMATION: the attributes, RevertOnClose = no,
+                // ApplyToAllConnectedVolumes, which MBR disks require.
+                let mut input = [0u8; 16];
+                input[..8].copy_from_slice(&(attributes & !HIDDEN).to_le_bytes());
+                input[9] = u8::from(mbr);
+                refused = sys::ioctl(&volume, SET_ATTRIBUTES, &input, 0)
+                    .err()
+                    .map(|e| format!("could not clear the hidden attribute: {e}"));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        if numbers.iter().all(|&n| sys::volume_name(&format!("{}\\", device(n))).is_some()) {
+            return Ok(());
+        }
+        if started.elapsed() > std::time::Duration::from_secs(40) {
+            return Err(refused.unwrap_or_else(|| "Windows did not mount them.".into()));
+        }
+    }
+}
+
 /// Windows takes a partition's volume away and adds it back when its table entry is
 /// rewritten, and the drive letters do not always follow: waits for it and gives them back.
 #[cfg(windows)]
@@ -637,6 +774,14 @@ pub fn remove_letter(target: &Target, letter: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn create(_: u32, _: &str, _: Option<u64>, _: &str, _: &str) -> Result<(), String> {
     Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
+pub fn show_volumes(_: u32) -> Result<(), String> {
+    Err("Partitions can only be changed on Windows.".into())
+}
+#[cfg(not(windows))]
+pub fn grow_last(_: u32) -> Result<String, String> {
+    Err("Partitions can only be changed on Windows.".into())
 }
 #[cfg(not(windows))]
 pub fn resize(_: &Target, _: u64) -> Result<(), String> {

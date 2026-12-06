@@ -784,10 +784,12 @@ mod tests {
         chkdsk(&new);
     }
 
-    /// A whole-disk clone that copies only used space. The source, an empty spare or
-    /// virtual disk of about 800 MB, gets NTFS, exFAT and FAT32 partitions with files left
-    /// all over them; it is cloned onto a second disk at least as large. Every copied
-    /// volume must pass chkdsk and hold the same files. Run elevated with
+    /// The clone engine end to end, on two empty spare or virtual disks: the source
+    /// (about 800 MB) gets exFAT, FAT16, FAT32 and NTFS partitions with files left all
+    /// over them, and the target (about 1 GB) receives a Smart clone, an Update after
+    /// files change, an Exact clone, and a Smart clone that converts the partition table
+    /// (to MBR from GPT, or to GPT from MBR) and grows the last partition. Every copy
+    /// that Windows mounts must pass chkdsk and hold the same files. Run elevated with
     /// DEWAKO_CLONE_SOURCE and DEWAKO_CLONE_TARGET set:
     /// `cargo test real_fast_clone -- --ignored --nocapture --test-threads 1`.
     #[test]
@@ -799,6 +801,11 @@ mod tests {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(n)).unwrap().clone()
         };
+        // This test erases both disks: only Windows virtual disks (VHD/VHDX) are allowed.
+        for n in [source, target] {
+            let model = disk(n)["model"].as_str().unwrap_or("").to_string();
+            assert!(model.contains("Virtual Disk"), "disk {n} is \"{model}\", not a virtual disk: refusing to erase it");
+        }
         let run = |n: u64, action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
             let d = disk(n);
             let mut r = Request { action: action.into(), disk: n, id: d["id"].as_str().unwrap().into(),
@@ -827,56 +834,209 @@ mod tests {
             panic!("partition at {offset} on disk {n} never mounted: {}", disk(n)["partitions"]);
         };
         let root = |p: &Value| format!("{}:\\", p["letter"].as_str().unwrap());
-        let content = |i: usize| (0..(i % 5 + 1) * 600_000).map(|b| (b * 13 + i * 3) as u8).collect::<Vec<u8>>();
+        let content = |i: usize| (0..(i % 5 + 1) * 500_000).map(|b| (b * 13 + i * 3) as u8).collect::<Vec<u8>>();
+        let target_id = || crate::disks::list().as_array().unwrap().iter()
+            .find(|d| d["number"].as_u64() == Some(target)).unwrap()["id"].as_str().unwrap().to_string();
+        let clone = |mode: &str, table: &str, grow: bool| {
+            let clock = std::time::Instant::now();
+            crate::clone::start_clone(source as u32, target as u32, target_id(), "ERASE".into(), true, true,
+                Some(mode.into()), Some(table.into()), Some(grow)).unwrap();
+            while crate::clone::clone_status().is_some_and(|p| p.running) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let p = crate::clone::clone_status().unwrap();
+            println!("{mode}/{table}: {:.1}s, {} MB compared or copied, {} MB written, average {} MB/s. {}",
+                clock.elapsed().as_secs_f64(), p.total >> 20, p.written >> 20, p.average / 1_000_000, p.message);
+            assert!(p.message.starts_with("Finished."), "{}", p.message);
+            assert_eq!((p.done, p.bad_bytes, p.mismatched), (p.total, 0, 0));
+            p
+        };
+        // Every copied volume opens, passes chkdsk and has the source's files.
+        let check = |kept: &[(String, u64, Vec<usize>)]| {
+            for (fs, offset, files) in kept {
+                let copy = lettered(target, *offset);
+                assert_eq!(copy["fs"].as_str(), Some(fs.as_str()));
+                for &i in files {
+                    let got = std::fs::read(format!("{}f{i}.bin", root(&copy))).unwrap();
+                    assert!(got == content(i), "{fs} f{i} differs");
+                }
+                let out = std::process::Command::new("chkdsk").arg(&root(&copy)[..2]).output().unwrap();
+                println!("    {fs} on {}: {} files match, chkdsk exit {:?}", root(&copy), files.len(), out.status.code());
+                assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+            }
+        };
+
         for n in [source, target] {
             while let Some(p) = disk(n)["partitions"].as_array().unwrap().first().cloned() {
                 run(n, "delete", Some(&p), &|_| {});
             }
         }
-        let made = [("NTFS", Some(300)), ("exFAT", Some(200)), ("FAT32", None)];
-        let mut kept = Vec::new();
+        let gpt_source = disk(source)["style"] == "GPT";
+        let made = [("exFAT", Some(200)), ("FAT", Some(100)), ("FAT32", Some(200)), ("NTFS", None)];
+        let mut kept: Vec<(String, u64, Vec<usize>)> = Vec::new();
         for (fs, size) in made {
             let before: Vec<u64> = disk(source)["partitions"].as_array().unwrap().iter().filter_map(|p| p["offset"].as_u64()).collect();
-            run(source, "create", None, &|r| (r.size_mb, r.fs, r.label) = (size, Some(fs.into()), Some("Src".into())));
+            let ours = if fs == "FAT" { "exFAT" } else { fs };
+            run(source, "create", None, &|r| (r.size_mb, r.fs, r.label) = (size, Some(ours.into()), Some("Src".into())));
             let offset = disk(source)["partitions"].as_array().unwrap().iter()
                 .filter_map(|p| p["offset"].as_u64()).find(|o| !before.contains(o)).unwrap();
-            let p = lettered(source, offset);
+            let mut p = lettered(source, offset);
+            if fs == "FAT" {
+                // FAT16, from Windows' own formatter: this app writes no FAT16.
+                let out = std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-Command", &format!("Format-Volume -DriveLetter {} -FileSystem FAT -Force", &root(&p)[..1])])
+                    .output().unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                p = lettered(source, offset);
+            }
             let mut files = Vec::new();
-            for i in 0..60 {
+            for i in 0..50 {
                 if std::fs::write(format!("{}f{i}.bin", root(&p)), content(i)).is_err() {
                     break;
                 }
                 files.push(i);
             }
             files.retain(|i| i % 3 != 0 || std::fs::remove_file(format!("{}f{i}.bin", root(&p))).is_err());
-            println!("{fs}: {} files, {} MB used of {} MB", files.len(),
-                (p["size"].as_u64().unwrap() - lettered(source, offset)["free"].as_u64().unwrap_or(0)) >> 20, p["size"].as_u64().unwrap() >> 20);
+            let fs = lettered(source, offset)["fs"].as_str().unwrap().to_string();
+            println!("source {fs}: {} files", files.len());
             kept.push((fs, offset, files));
         }
-        let id = crate::disks::list().as_array().unwrap().iter()
-            .find(|d| d["number"].as_u64() == Some(target)).unwrap()["id"].as_str().unwrap().to_string();
-        let clock = std::time::Instant::now();
-        crate::clone::start_clone(source as u32, target as u32, id, "ERASE".into(), true, true).unwrap();
-        while crate::clone::clone_status().is_some_and(|p| p.running) {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let smart = clone("smart", "keep", false);
+        assert!(smart.total < smart.source_size / 2, "free space was copied");
+        assert!(smart.message.contains("FAT16 (used space)") || smart.message.contains("FAT (used space)"), "{}", smart.message);
+        check(&kept);
+
+        // Change files on the source; the update writes only what changed.
+        for (_, offset, files) in kept.iter_mut() {
+            let p = lettered(source, *offset);
+            std::fs::write(format!("{}f{}.bin", root(&p), files[1]), content(files[1] + 1)).unwrap();
+            std::fs::remove_file(format!("{}f{}.bin", root(&p), files[2])).unwrap();
+            files.remove(2);
         }
-        let p = crate::clone::clone_status().unwrap();
-        println!("clone {:.1}s: copied {} MB of {} MB disk. {}", clock.elapsed().as_secs_f64(), p.total >> 20,
-            disk(source)["size"].as_u64().unwrap() >> 20, p.message);
-        assert!(p.message.starts_with("Finished."), "{}", p.message);
-        assert_eq!((p.done, p.bad_bytes, p.mismatched), (p.total, 0, 0));
-        assert!(p.total < disk(source)["size"].as_u64().unwrap() / 2, "free space was copied");
-        for (fs, offset, files) in &kept {
-            let copy = lettered(target, *offset);
-            assert_eq!(copy["fs"].as_str(), Some(*fs));
-            for &i in files {
-                let got = std::fs::read(format!("{}f{i}.bin", root(&copy))).unwrap();
-                assert!(got == content(i), "{fs} f{i} differs");
+        for (_, _, files) in kept.iter_mut() {
+            files.remove(1); // its content changed; checked below on its own
+        }
+        let updated = clone("update", "keep", false);
+        assert!(updated.written < smart.total / 4, "the update rewrote too much");
+        check(&kept);
+
+        let exact = clone("exact", "keep", false);
+        assert_eq!(exact.written, exact.source_size);
+        assert!(exact.message.contains("same disk IDs"));
+
+        let to = if gpt_source { "mbr" } else { "gpt" };
+        let converted = clone("smart", to, true);
+        assert!(converted.message.contains(&format!("converted to {}", to.to_uppercase())), "{}", converted.message);
+        assert!(converted.message.contains("Verified"), "{}", converted.message);
+        assert_eq!(disk(target)["style"].as_str().unwrap().to_lowercase(), to);
+        if converted.message.contains("left the copy's volumes unmounted") {
+            // Not a pass: the copy was written and verified, but this computer did not
+            // mount it, so its files and the grow could not be checked.
+            eprintln!("NOT CHECKED: files and grow of the converted copy ({})", converted.message);
+        } else {
+            assert!(converted.message.contains("partition was grown"), "{}", converted.message);
+            check(&kept);
+            let last = disk(target)["partitions"].as_array().unwrap().iter().map(|p| p["offset"].as_u64().unwrap() + p["size"].as_u64().unwrap()).max().unwrap();
+            assert!(last > disk(source)["size"].as_u64().unwrap(), "the last partition was not grown: {}", disk(target)["partitions"]);
+        }
+
+        if std::env::var("DEWAKO_BENCH").is_ok() {
+            bench(source as u32, target as u32);
+        }
+    }
+
+    /// The old engine against the new one on the same two disks, both offline, in the
+    /// same session. Times include each engine's verify.
+    #[cfg(windows)]
+    fn bench(source: u32, target: u32) {
+        use std::os::windows::fs::OpenOptionsExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessTimes(h: isize, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
+            fn K32GetProcessMemoryInfo(h: isize, counters: *mut u8, size: u32) -> i32;
+        }
+        let cpu = || {
+            let (mut c, mut e, mut k, mut u) = (0, 0, 0, 0);
+            // SAFETY: plain out-parameters for the current process.
+            unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+            (k + u) as f64 / 1e7
+        };
+        let peak = || {
+            let mut counters = [0u8; 80];
+            counters[..4].copy_from_slice(&80u32.to_le_bytes());
+            // SAFETY: the buffer is as large as the size passed.
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), 80) };
+            u64::from_le_bytes(counters[8..16].try_into().unwrap()) >> 20
+        };
+        let open = |n: u32| std::fs::OpenOptions::new().read(true).write(true).share_mode(3)
+            .open(format!(r"\\.\PhysicalDrive{n}")).unwrap();
+        let (mut src, mut dst) = (open(source), open(target));
+        crate::disks::set_offline(&src, true).unwrap();
+        crate::disks::set_offline(&dst, true).unwrap();
+        let size = disk_layout().unwrap().as_array().unwrap().iter()
+            .find(|d| d["number"].as_u64() == Some(u64::from(source))).unwrap()["size"].as_u64().unwrap();
+        let report = |name: &str, bytes: u64, run: &mut dyn FnMut()| {
+            let (clock, c0) = (std::time::Instant::now(), cpu());
+            run();
+            let seconds = clock.elapsed().as_secs_f64();
+            println!("BENCH {name:<44} {seconds:>6.2} s {:>7.0} MB/s over {:>5} MB, CPU {:>5.2} s, peak memory {} MB",
+                bytes as f64 / seconds / 1e6, bytes >> 20, cpu() - c0, peak());
+        };
+        let never = || false;
+        // The engine this replaced: 1 MB pieces, read then write, then verify by reading both disks.
+        report("old: every sector, then verify both disks", 2 * size, &mut || {
+            crate::imaging::copy_image(&mut src, &mut dst, size, |_, _| {}, |_, _| {}, never).unwrap();
+            let (mut a, mut b) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+            let mut at = 0;
+            while at < size {
+                crate::imaging::read_at(&mut dst, at, &mut b).unwrap();
+                crate::imaging::read_at(&mut src, at, &mut a).unwrap();
+                assert!(a == b);
+                at += 1 << 20;
             }
-            let out = std::process::Command::new("chkdsk").arg(&root(&copy)[..2]).output().unwrap();
-            println!("{fs} copy on {}: {} files match, chkdsk exit {:?}", root(&copy), files.len(), out.status.code());
-            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stdout));
+        });
+        let mut pieces = Vec::new();
+        report("new exact: every sector, then hash verify", 2 * size, &mut || {
+            let copied = crate::fastcopy::copy_ranges(&mut src, &mut dst, &[(0, size)], &mut |_, _, _| {}, &never).unwrap().unwrap();
+            assert_eq!(crate::fastcopy::verify_pieces(&mut src, &mut dst, &copied.pieces, &mut |_, _, _| {}, &never).unwrap(), Some(0));
+            pieces = copied.pieces;
+        });
+        let parts = {
+            let l = crate::disks::sys::ioctl(&src, 0x0007_0050, &[], 65536).unwrap();
+            let count = u32::from_le_bytes(l[4..8].try_into().unwrap()) as usize;
+            (0..count).map(|i| &l[48 + 144 * i..]).filter(|e| e[16..24] != [0; 8])
+                .map(|e| (u64::from_le_bytes(e[8..16].try_into().unwrap()), u64::from_le_bytes(e[16..24].try_into().unwrap())))
+                .collect::<Vec<_>>()
+        };
+        let mut ranges = Vec::new();
+        report("new smart: map used space", size, &mut || ranges = crate::fastcopy::used_on_disk(&mut src, size, &parts));
+        let used = crate::fastcopy::total(&ranges);
+        report("new smart: used space, then hash verify", 2 * used, &mut || {
+            let copied = crate::fastcopy::copy_ranges(&mut src, &mut dst, &ranges, &mut |_, _, _| {}, &never).unwrap().unwrap();
+            assert_eq!(crate::fastcopy::verify_pieces(&mut src, &mut dst, &copied.pieces, &mut |_, _, _| {}, &never).unwrap(), Some(0));
+        });
+        report("new update: nothing changed", 2 * used, &mut || {
+            let done = crate::fastcopy::update_ranges(&mut src, &mut dst, &ranges, &mut |_, _, _| {}, &never).unwrap().unwrap();
+            assert!(done.written.is_empty());
+        });
+        report("read only: source, 8 MB pieces", size, &mut || {
+            let mut b = vec![0u8; 8 << 20];
+            let mut at = 0;
+            while at < size {
+                crate::imaging::read_at(&mut src, at, &mut b[..((size - at).min(8 << 20)) as usize]).unwrap();
+                at += 8 << 20;
+            }
+        });
+        for piece in [1usize, 4, 8, 16] {
+            report(&format!("new copy, every sector, {piece} MB pieces"), size, &mut || {
+                crate::fastcopy::copy_with(&mut src, &mut dst, &[(0, size)], piece << 20, &mut |_, _, _| {}, &never).unwrap().unwrap();
+            });
         }
+        drop(pieces);
+        crate::disks::set_offline(&src, false).unwrap();
+        crate::disks::set_offline(&dst, false).unwrap();
     }
 
     #[test]

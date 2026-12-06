@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AdminButton } from "./Imaging";
 import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
@@ -9,6 +10,22 @@ type Drive = { id: number; name: string; size: number };
 type Progress = {
   running: boolean; title: string; phase: string; done: number; total: number;
   bad_bytes: number; mismatched: number; message: string;
+  mode: string; source_size: number; target_size: number; sector: number; written: number;
+  /** Bytes a second, measured by the engine: over the last few seconds, and on average this phase. */
+  speed: number; average: number; elapsed_ms: number;
+};
+type Journal = { title: string; mode: string; started: number; updated: number; done: number; total: number };
+type CloneMode = "smart" | "exact" | "update";
+const MODES: Record<CloneMode, string> = {
+  smart: "Smart: copy only used space",
+  exact: "Exact: every sector, same disk IDs",
+  update: "Update an earlier clone: write only what changed",
+};
+const rate = (b: number) => `${(b / 1e6).toFixed(b >= 1e8 ? 0 : 1)} MB/s`;
+const clock = (seconds: number) => {
+  const s = Math.max(0, Math.round(seconds));
+  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+    : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
 };
 type ImageProgress = {
   running: boolean; source: number; done: number; total: number; bad_bytes: number; output: string; message: string;
@@ -38,6 +55,10 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const [confirm, setConfirm] = useState("");
   const [newId, setNewId] = useState(true);
   const [verify, setVerify] = useState(true);
+  const [cloneMode, setCloneMode] = useState<CloneMode>("smart");
+  const [table, setTable] = useState("keep");
+  const [grow, setGrow] = useState(false);
+  const [interrupted, setInterrupted] = useState<Journal | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -50,6 +71,13 @@ export function CloneDrive({ drive }: { drive: Drive }) {
       .finally(() => setLoading(false));
   };
   useEffect(load, []);
+  useEffect(() => {
+    invoke<Journal | null>("clone_interrupted").then(setInterrupted).catch(() => {});
+    // The window will not close while a clone writes; say why.
+    const stop = listen("clone-blocks-close", () =>
+      alert("A clone is still writing to the target. Cancel it first, or wait until it finishes."));
+    return () => { stop.then((f) => f()); };
+  }, []);
   // A drive that did not answer may answer later: ask again every few seconds.
   const waiting = disks.some((d) => d.responding === false);
   useEffect(() => {
@@ -78,7 +106,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const chosenPart = targets.find((t) => key(t.disk, t.part) === target);
 
   const problem = mode === "disk"
-    ? (chosenDisk ? unsuitable(source, chosenDisk) : "Choose a target.")
+    ? (chosenDisk ? unsuitable(source, chosenDisk, cloneMode) : "Choose a target.")
     : (chosenPart ? partitionUnsuitable(source, fromPart, chosenPart.disk, chosenPart.part) : "Choose a target.");
   const targetText = mode === "disk"
     ? chosenDisk && `Disk ${chosenDisk.number} (${chosenDisk.model})`
@@ -88,6 +116,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
 
   function switchMode(next: Mode) {
     setMode(next);
+    if (next === "partition" && cloneMode === "update") setCloneMode("smart");
     setTarget("");
     setConfirm("");
   }
@@ -100,6 +129,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
       } else if (mode === "disk" && chosenDisk) {
         await invoke("start_clone", {
           source: drive.id, target: chosenDisk.number, targetId: chosenDisk.id, confirm, newId, verify,
+          mode: cloneMode, table: cloneMode === "smart" ? table : "keep", grow: cloneMode !== "exact" && grow,
         });
       } else if (mode === "partition" && chosenPart && fromPart) {
         await invoke("start_partition_clone", {
@@ -107,6 +137,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             source: drive.id, source_partition: fromPart.number, source_offset: fromPart.offset,
             target: chosenPart.disk.number, target_id: chosenPart.disk.id,
             target_partition: chosenPart.part.number, target_offset: chosenPart.part.offset, confirm, verify,
+            mode: cloneMode === "exact" ? "exact" : "smart",
           },
         });
       }
@@ -133,6 +164,31 @@ export function CloneDrive({ drive }: { drive: Drive }) {
               onClick={() => { if (mode !== m) switchMode(m); }}>{text}</button>
           ))}
         </div>
+        {interrupted && !progress?.running && (
+          <div>
+            ⚠ The clone {interrupted.title} ({interrupted.mode}) stopped at{" "}
+            {interrupted.total ? ((interrupted.done / interrupted.total) * 100).toFixed(0) : 0}% on{" "}
+            {new Date(interrupted.updated * 1000).toLocaleString()}: the app or computer closed while it ran, so that
+            target is incomplete. Start it again; <b>Update</b> copies only what is still missing.
+          </div>
+        )}
+        {mode !== "image" && (
+          <div className="row">
+            <label>
+              How to copy
+              <select value={cloneMode} onChange={(e) => { setCloneMode(e.currentTarget.value as CloneMode); setTarget(""); setConfirm(""); }}>
+                {(mode === "disk" ? ["smart", "exact", "update"] : ["smart", "exact"]).map((m) => (
+                  <option key={m} value={m}>{MODES[m as CloneMode]}</option>
+                ))}
+              </select>
+            </label>
+            <small>
+              {cloneMode === "smart" && "NTFS, exFAT, FAT32, FAT16 and FAT12 are copied by their used space; other file systems and partition tables sector by sector. The target only needs room for the partitions."}
+              {cloneMode === "exact" && "Every sector, unused space included, and the same disk and partition IDs. Windows keeps one of two identical disks offline while both are connected."}
+              {cloneMode === "update" && "For a disk cloned here before: both disks are read at once and only pieces that differ are written. Every piece is compared, so nothing is assumed about the target."}
+            </small>
+          </div>
+        )}
         {mode === "image" ? (
           <>
             <small>
@@ -184,7 +240,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
               <option value="">Choose…</option>
               {mode === "disk"
                 ? others.map((d) => {
-                  const why = unsuitable(source, d);
+                  const why = unsuitable(source, d, cloneMode);
                   return (
                     <option key={d.number} value={d.number} disabled={!!why}>
                       {d.responding === false ? `Disk ${d.number} — Not responding, asking again…` : `${diskName(d)}${why && ` — ${why}`}`}
@@ -208,7 +264,29 @@ export function CloneDrive({ drive }: { drive: Drive }) {
           <button onClick={load} disabled={loading}>{loading ? "Reading…" : "Refresh"}</button>
         </div>
         {targetDisk?.slow && <div>{SLOW_WARNING}</div>}
-        {mode === "disk" && (
+        {mode === "disk" && cloneMode === "smart" && (
+          <label>
+            Partition table on the copy
+            <select value={table} onChange={(e) => setTable(e.currentTarget.value)}>
+              <option value="keep">Same as the source</option>
+              <option value="gpt">Convert to GPT</option>
+              <option value="mbr">Convert to MBR (4 partitions, 2 TB at most)</option>
+            </select>
+          </label>
+        )}
+        {mode === "disk" && cloneMode === "smart" && table !== "keep" && (
+          <small>
+            Partitions stay where they are; only the table and the IDs are new. Boot files are not converted: a copied
+            Windows system disk will not start after a conversion. Use Windows' mbr2gpt for that.
+          </small>
+        )}
+        {mode === "disk" && cloneMode !== "exact" && (
+          <label>
+            <input type="checkbox" checked={grow} onChange={(e) => setGrow(e.currentTarget.checked)} />
+            Afterwards, grow the last partition into the target's extra space (NTFS only).
+          </label>
+        )}
+        {mode === "disk" && cloneMode === "smart" && table === "keep" && (
           <label>
             <input type="checkbox" checked={newId} onChange={(e) => setNewId(e.currentTarget.checked)} />
             Give the copy a new disk ID, so Windows can use both disks at once. Turn this off only if you will boot
@@ -217,7 +295,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         )}
         <label>
           <input type="checkbox" checked={verify} onChange={(e) => setVerify(e.currentTarget.checked)} />
-          Verify afterwards by reading both again (takes about as long as the copy).
+          Verify afterwards: the target is read back and checked against BLAKE3 hashes taken while copying.
         </label>
         {targetText && !problem && (
           <div className="row">
@@ -239,14 +317,26 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             source={{ label: fromText || "Source", detail: "reading" }}
             target={{ label: toText || "Target", detail: progress.phase === "Verifying" ? "comparing" : "writing" }}
             percent={percent} running={progress.running} phase={progress.phase} />
-          <div>{gb(progress.done)} of {gb(progress.total)} ({percent.toFixed(1)}%)</div>
+          <div>{gb(progress.done)} of {gb(progress.total)} ({percent.toFixed(1)}%), {gb(Math.max(0, progress.total - progress.done))} to go</div>
+          {progress.elapsed_ms > 0 && (
+            <div>
+              {progress.running && <>Now {rate(progress.speed)} · </>}average {rate(progress.average)} · {clock(progress.elapsed_ms / 1000)} so far
+              {progress.running && (progress.speed || progress.average) > 0 &&
+                ` · about ${clock((progress.total - progress.done) / (progress.speed || progress.average))} left in this step`}
+            </div>
+          )}
+          <small>
+            Mode: {MODES[progress.mode as CloneMode] ?? progress.mode}. Source {gb(progress.source_size)}, target{" "}
+            {gb(progress.target_size)}{progress.sector ? `, ${progress.sector}-byte sectors` : ""}.
+            {progress.mode === "update" && ` Written so far: ${gb(progress.written)}.`}
+          </small>
           <div>Unreadable: {progress.bad_bytes.toLocaleString()} bytes</div>
-          {progress.phase !== "Copying" && <div>Differences found: {progress.mismatched.toLocaleString()} bytes</div>}
+          {progress.phase === "Verifying" || !progress.running ? <div>Differences found: {progress.mismatched.toLocaleString()} bytes</div> : null}
           {progress.message && <div>{progress.message}</div>}
           {progress.running && (
             <div className="row">
               <button onClick={() => invoke("cancel_clone")}>Cancel</button>
-              <small>Keep the app open until it finishes. A cancelled copy leaves the target unusable.</small>
+              <small>Keep the app open until it finishes. A cancelled copy leaves the target unusable until a clone or Update finishes.</small>
             </div>
           )}
         </div>

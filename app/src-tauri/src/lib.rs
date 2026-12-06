@@ -8,6 +8,8 @@ mod fsformat;
 mod ntfs;
 mod volresize;
 mod fastcopy;
+mod migrate;
+mod journal;
 mod partition;
 mod recovery;
 mod undelete;
@@ -338,11 +340,17 @@ pub fn run() {
             fit_to_screen(app);
             Ok(())
         })
-        .on_window_event(|_, event| {
-            // A hidden scan must not outlive the app.
-            if let tauri::WindowEvent::Destroyed = event {
-                recovery::stop_scan();
+        .on_window_event(|window, event| match event {
+            // Closing while a clone writes would leave the target half copied: the window
+            // stays, and the Clone screen says why.
+            tauri::WindowEvent::CloseRequested { api, .. } if clone::running() => {
+                api.prevent_close();
+                use tauri::Emitter;
+                let _ = window.emit("clone-blocks-close", ());
             }
+            // A hidden scan must not outlive the app.
+            tauri::WindowEvent::Destroyed => recovery::stop_scan(),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             list_drives,
@@ -363,6 +371,7 @@ pub fn run() {
             clone::start_partition_clone,
             clone::clone_status,
             clone::cancel_clone,
+            clone::clone_interrupted,
             partition::disk_layout,
             partition::apply_partition,
             partition::partition_step,
