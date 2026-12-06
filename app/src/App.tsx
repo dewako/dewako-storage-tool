@@ -9,6 +9,7 @@ import Recovery from "./Recovery";
 import { HexView, SurfaceMap } from "./Imaging";
 import { CloneDrive } from "./Clone";
 import Partitions from "./Partitions";
+import SpeedTest from "./SpeedTest";
 import "./App.css";
 
 type Volume = { letter: string; label: string; fs: string; size: number; free: number };
@@ -94,7 +95,16 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
   const t = reading?.smart?.self_test;
-  if (!t) return <div className="card">{reading?.error ?? "Reading…"}</div>;
+  if (!t) {
+    return (
+      <div className="card">
+        <h2>Drive self-test</h2>
+        {reading?.error ?? (reading?.skipped && !reading.reading
+          ? "USB drives are asked for health data only on request: read it on the Overview tab first. The speed test below works without it."
+          : "Reading…")}
+      </div>
+    );
+  }
 
   async function send(action: "short" | "long" | "abort") {
     setSending(true);
@@ -701,6 +711,7 @@ export default function App() {
             {tab === 1 && <SmartTable reading={readings[drive.id]} />}
             {tab === 2 && <Information drive={drive} />}
             {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
+            {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
             {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
             {tab === 5 && <Recovery key={drive.id} drive={drive} />}
             {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}

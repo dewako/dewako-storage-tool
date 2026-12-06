@@ -1,6 +1,7 @@
 //! Drive access and health scoring. Nothing here writes user data; the only
 //! commands sent to a drive besides reads are start/abort of its own self-test.
 mod imaging;
+mod speedtest;
 mod clone;
 mod disks;
 mod native;
@@ -383,6 +384,9 @@ pub fn run() {
             partition::apply_partition,
             partition::partition_step,
             partition::partition_tool,
+            speedtest::start_speed_test,
+            speedtest::speed_test_status,
+            speedtest::stop_speed_test,
             imaging::start_surface,
             imaging::surface_status,
             imaging::cancel_surface,

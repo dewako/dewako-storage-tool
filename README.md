@@ -13,6 +13,7 @@ A Windows desktop app for checking drive health, recovering data and managing pa
 ## Features
 
 - S.M.A.R.T. health, temperature and attributes for HDD, SSD and NVMe drives, with self-tests
+- Drive speed test: sequential and random reads and writes at several queue depths, latency percentiles, read speed across the drive, shown as speedometers or a digital readout ([details](docs/SPEED-TEST.md))
 - Surface scan and surface map, hex view, drive imaging
 - Undelete by folder on NTFS, FAT32 and exFAT
 - Deep recovery with PhotoRec and TestDisk
