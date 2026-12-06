@@ -2,6 +2,7 @@
 //! commands sent to a drive besides reads are start/abort of its own self-test.
 mod imaging;
 mod speedtest;
+mod pdfreport;
 mod clone;
 mod disks;
 mod native;
@@ -387,6 +388,7 @@ pub fn run() {
             speedtest::start_speed_test,
             speedtest::speed_test_status,
             speedtest::stop_speed_test,
+            pdfreport::save_speed_pdf,
             imaging::start_surface,
             imaging::surface_status,
             imaging::cancel_surface,

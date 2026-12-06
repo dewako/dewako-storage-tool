@@ -19,7 +19,8 @@ const MB: u64 = 1 << 20;
 const SAMPLE: Duration = Duration::from_millis(200);
 const PROFILE_POINTS: usize = 64;
 
-#[derive(Serialize, Clone, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
 pub struct TestResult {
     pub name: String,
     pub write: bool,

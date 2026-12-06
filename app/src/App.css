@@ -214,3 +214,8 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .speed-table td:nth-child(6) { border-left: 1px solid var(--line); }
 .profile text { fill: var(--muted); font-size: 12px; }
 .speed-table thead tr:last-child th:first-child { text-align: left; }
+.speed-dial { display: flex; flex-direction: column; align-items: center; }
+.speed-caption { font-weight: 600; margin-top: -6px; }
+.speed-table td.r, .speed-table td.w { cursor: pointer; }
+.speed-table td.picked.r { background: color-mix(in srgb, var(--speed-read) 16%, transparent); }
+.speed-table td.picked.w { background: color-mix(in srgb, var(--speed-write) 16%, transparent); }

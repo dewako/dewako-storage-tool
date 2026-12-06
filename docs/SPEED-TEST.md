@@ -19,6 +19,19 @@ Each test runs for the chosen time (3, 5 or 10 seconds) with several requests in
 
 For each test the table shows MB/s, IOPS, average latency and p99 latency; pointing at the latency shows p50, p99.9, maximum and the app's CPU use. While a test runs, the speedometer shows the live speed and IOPS, with a speed-over-time trace sampled every 200 ms. **Copy results** puts all of it on the clipboard as text.
 
+## Results stay on the speedometer
+
+When a test ends, the speedometer keeps showing a result instead of dropping back to zero: the first test by default. Click any result in the table to show it on the dial (reads in blue, writes in orange). The last results are saved per drive (by serial number) and come back when you switch tabs or restart the app, under **Last test** with the date, target and time per test.
+
+## PDF report
+
+**Save PDF report…** writes the last results to a PDF of your choice. The app draws the PDF itself; no other program is needed.
+
+- Page 1: the drive's details, a speedometer for every test (reads, then writes, on one shared scale), the results table (MB/s, IOPS, latency, p99) and a latency and CPU table (mean, p50, p99, p99.9, maximum, CPU, seconds).
+- Page 2: the speed-over-time chart of every test and, if it was run, the read speed across the drive.
+
+The dials and charts are vector drawings, so they stay sharp when zoomed or printed.
+
 **Read across the drive** (optional) reads 32 MB at 64 places from the start to the end of the raw disk and graphs the speed by position. On hard drives this shows the outer tracks being faster than the inner ones.
 
 ## Where it writes: never on the disk itself
@@ -47,4 +60,4 @@ A 256 MB file is small enough to sit in some drives' own cache; larger files giv
 
 ## Tests
 
-`cargo test` covers the offsets (inside the region, block-aligned), the summary figures, that a test file is read and written and then gone, that an existing file is never reused, that Stop cancels and drains every request quickly, and that a failed read is reported instead of hanging. `real_disk_read_only` (ignored; `DEWAKO_SPEED_DISK=n`) runs the read tests on a real disk. `app/tests/speedMath.test.ts` covers the dial scale, needle angle and number formatting.
+`cargo test` covers the offsets (inside the region, block-aligned), the summary figures, that a test file is read and written and then gone, that an existing file is never reused, that Stop cancels and drains every request quickly, and that a failed read is reported instead of hanging. `real_disk_read_only` (ignored; `DEWAKO_SPEED_DISK=n`) runs the read tests on a real disk. The PDF tests check that the cross-reference table points at every object, that stream lengths match, that text is escaped, that the numbers match the app's, and that a report is only saved to a `.pdf` path and only with results (`DEWAKO_KEEP_PDF=1` keeps the file to look at). `app/tests/speedMath.test.ts` covers the dial scale, needle angle and number formatting.
