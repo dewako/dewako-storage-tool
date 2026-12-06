@@ -17,7 +17,7 @@ A Windows desktop app for checking drive health, recovering data and managing pa
 - Undelete by folder on NTFS, FAT32 and exFAT
 - Deep recovery with PhotoRec and TestDisk
 - Partition management: create, format, delete, resize, split, drive letters and labels
-- Disk and partition cloning: used space only for NTFS, exFAT and FAT, every sector, or update of an earlier clone; GPT and MBR conversion; BLAKE3 verify ([details and measurements](docs/CLONING.md))
+- Disk and partition cloning: used space only for NTFS, exFAT and FAT, every sector, or update of an earlier clone; GPT and MBR conversion; BLAKE3 verify; asynchronous overlapped disk I/O (IOCP) where it measures faster ([details and measurements](docs/CLONING.md))
 - Printable drive report, light and dark themes
 
 ## Warning

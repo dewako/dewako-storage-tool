@@ -35,6 +35,8 @@ pub struct Progress {
     pub(crate) speed: u64,
     pub(crate) average: u64,
     pub(crate) elapsed_ms: u64,
+    /// How the disks are being read and written, for the screen.
+    pub(crate) io: String,
 }
 
 static JOB: Mutex<Option<Progress>> = Mutex::new(None);
@@ -467,8 +469,13 @@ pub fn start_clone(
     mode: Option<String>,
     table: Option<String>,
     grow: Option<bool>,
+    io: Option<String>,
 ) -> Result<(), String> {
     let mode = mode.unwrap_or_else(|| "smart".into());
+    let io = io.unwrap_or_else(|| "auto".into());
+    if !["auto", "threads", "overlapped"].contains(&io.as_str()) {
+        return Err("Unknown disk I/O choice.".into());
+    }
     let table = table.unwrap_or_else(|| "keep".into());
     if !["smart", "exact", "update"].contains(&mode.as_str()) || !["keep", "gpt", "mbr"].contains(&table.as_str()) {
         return Err("Unknown clone mode.".into());
@@ -603,11 +610,10 @@ pub fn start_clone(
                 update(&|p| (p.done, p.bad_bytes, p.written, p.speed, p.average, p.elapsed_ms) = (done, bad, written, speed, average, ms));
                 note_journal(done, total);
             };
-            let copied = if mode == "update" {
-                crate::fastcopy::update_ranges(&mut src, &mut dst, &ranges, &mut tick, &cancelled)?
-            } else {
-                crate::fastcopy::copy_ranges(&mut src, &mut dst, &ranges, &mut tick, &cancelled)?
-            };
+            let mut announce = |text: String| update(&|p| p.io = text.clone());
+            let disks = crate::diskio::Pair { source: &mut src, target: &mut dst, source_base: 0, target_base: 0, sector: pair.sector,
+                source_path: Some(format!(r"\\.\PhysicalDrive{source}")), target_path: Some(format!(r"\\.\PhysicalDrive{target}")) };
+            let (copied, io_report) = crate::diskio::copy(disks, &ranges, mode == "update", &io, &mut announce, &mut tick, &cancelled)?;
             let Some(copied) = copied else {
                 return Ok("Cancelled. The target is incomplete and will not open correctly. Start the clone again \
                            with Update to copy only what is still missing."
@@ -631,11 +637,15 @@ pub fn start_clone(
                     let (speed, average, ms) = meter.tick(done);
                     update(&|p| (p.done, p.mismatched, p.speed, p.average, p.elapsed_ms) = (done, differ, speed, average, ms));
                 };
-                note = match crate::fastcopy::verify_pieces(&mut src, &mut dst, &check, &mut tick, &cancelled)? {
+                let disks = crate::diskio::Pair { source: &mut src, target: &mut dst, source_base: 0, target_base: 0, sector: pair.sector,
+                source_path: Some(format!(r"\\.\PhysicalDrive{source}")), target_path: Some(format!(r"\\.\PhysicalDrive{target}")) };
+                let (differ, verify_report) = crate::diskio::verify(disks, &check, &io, &mut announce, &mut tick, &cancelled)?;
+                note = match differ {
                     None => " Verification was cancelled.".into(),
                     Some(0) => " Verified: every written piece reads back the same (BLAKE3).".into(),
                     Some(n) => format!(" Verification found {n} bytes that differ."),
                 };
+                note += &verify_report.sentence("Verifying");
             }
 
             begin("Finishing", 0);
@@ -678,7 +688,7 @@ pub fn start_clone(
                     size(written)
                 ),
                 _ => format!(" Copied {}: {how}.", size(total)),
-            };
+            } + &io_report.sentence(if mode == "update" { "Updating" } else { "Copying" });
             let same = if mode == "exact" {
                 " The copy has the same disk IDs as the original: Windows keeps one of the two offline while both are connected."
             } else {
@@ -843,6 +853,9 @@ pub struct PartitionRequest {
     /// "smart" (the default) or "exact".
     #[serde(default)]
     mode: Option<String>,
+    /// "auto" (the default), "threads" or "overlapped".
+    #[serde(default)]
+    io: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -993,6 +1006,10 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
     let mut src = open_drive(request.source)?;
     let mut dst = open_disk(request.target, "target")?;
     let smart = request.mode.as_deref() != Some("exact");
+    let io = request.io.clone().unwrap_or_else(|| "auto".into());
+    if !["auto", "threads", "overlapped"].contains(&io.as_str()) {
+        return Err("Unknown disk I/O choice.".into());
+    }
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {
         running: true,
@@ -1028,7 +1045,6 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
         let cancelled = || CANCEL.load(Ordering::SeqCst);
         let result = (|| -> std::io::Result<String> {
             let mut from = Window { inner: &mut src, start: pair.source_offset };
-            let mut to = Window { inner: &mut dst, start: pair.target_offset };
             // Only a source nothing can write to is mapped: one in use could fill space as
             // it is copied.
             let still = !pair.live && (source_lock.is_some() || pair.source_volume.is_none());
@@ -1058,11 +1074,17 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
                     crate::journal::write(&entry);
                 }
             };
-            let Some(copied) = crate::fastcopy::copy_ranges(&mut from, &mut to, &ranges, &mut tick, &cancelled)? else {
+            drop(from);
+            let mut announce = |text: String| update(&|p| p.io = text.clone());
+            // Partitions start on 4 KB boundaries; areas that do not go through the thread pipeline.
+            let disks = crate::diskio::Pair { source: &mut src, target: &mut dst, source_base: pair.source_offset, target_base: pair.target_offset, sector: 4096,
+                source_path: Some(format!(r"\\.\PhysicalDrive{}", request.source)), target_path: Some(format!(r"\\.\PhysicalDrive{}", request.target)) };
+            let (copied, io_report) = crate::diskio::copy(disks, &ranges, false, &io, &mut announce, &mut tick, &cancelled)?;
+            let Some(copied) = copied else {
                 return Ok("Cancelled. The target partition is incomplete and will not open correctly.".into());
             };
-            to.inner.sync_all()?;
-            let mut note = format!(" Copied {}: {how}.", size(total));
+            dst.sync_all()?;
+            let mut note = format!(" Copied {}: {how}.{}", size(total), io_report.sentence("Copying"));
             if request.verify {
                 begin("Verifying", total);
                 let mut meter = Meter::new();
@@ -1070,11 +1092,15 @@ pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
                     let (speed, average, ms) = meter.tick(done);
                     update(&|p| (p.done, p.mismatched, p.speed, p.average, p.elapsed_ms) = (done, differ, speed, average, ms));
                 };
-                note.push_str(match crate::fastcopy::verify_pieces(&mut from, &mut to, &copied.pieces, &mut tick, &cancelled)? {
+                let disks = crate::diskio::Pair { source: &mut src, target: &mut dst, source_base: pair.source_offset, target_base: pair.target_offset, sector: 4096,
+                source_path: Some(format!(r"\\.\PhysicalDrive{}", request.source)), target_path: Some(format!(r"\\.\PhysicalDrive{}", request.target)) };
+                let (differ, verify_report) = crate::diskio::verify(disks, &copied.pieces, &io, &mut announce, &mut tick, &cancelled)?;
+                note.push_str(match differ {
                     None => " Verification was cancelled.",
                     Some(0) => " Verified: every piece reads back the same (BLAKE3).",
                     Some(_) => " Verification found bytes that differ.",
                 });
+                note.push_str(&verify_report.sentence("Verifying"));
             }
             if pair.target_size > pair.size {
                 note.push_str(&format!(
@@ -1196,6 +1222,7 @@ mod tests {
             confirm: "Erase".into(),
             mode: None,
             verify: true,
+            io: None,
         }
     }
 
@@ -1385,7 +1412,7 @@ mod tests {
             .and_then(|d| d["id"].as_str())
             .unwrap()
             .to_string();
-        start_clone(source, target, id, "ERASE".into(), true, true, None, None, None).unwrap();
+        start_clone(source, target, id, "ERASE".into(), true, true, None, None, None, std::env::var("DEWAKO_IO").ok()).unwrap();
         let (clock, mut phase) = (std::time::Instant::now(), String::new());
         while let Some(p) = clone_status().filter(|p| p.running) {
             if p.phase != phase {
@@ -1420,6 +1447,7 @@ mod tests {
         let request = PartitionRequest {
             source, source_partition: sp, source_offset: so, target, target_id: tid,
             target_partition: tp, target_offset: to, confirm: "ERASE".into(), verify: true, mode: None,
+            io: std::env::var("DEWAKO_IO").ok(),
         };
         start_partition_clone(request).unwrap();
         let clock = std::time::Instant::now();

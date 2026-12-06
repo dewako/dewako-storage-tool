@@ -840,7 +840,7 @@ mod tests {
         let clone = |mode: &str, table: &str, grow: bool| {
             let clock = std::time::Instant::now();
             crate::clone::start_clone(source as u32, target as u32, target_id(), "ERASE".into(), true, true,
-                Some(mode.into()), Some(table.into()), Some(grow)).unwrap();
+                Some(mode.into()), Some(table.into()), Some(grow), std::env::var("DEWAKO_IO").ok()).unwrap();
             while crate::clone::clone_status().is_some_and(|p| p.running) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }

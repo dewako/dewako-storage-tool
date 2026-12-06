@@ -13,7 +13,10 @@ type Progress = {
   mode: string; source_size: number; target_size: number; sector: number; written: number;
   /** Bytes a second, measured by the engine: over the last few seconds, and on average this phase. */
   speed: number; average: number; elapsed_ms: number;
+  /** How the disks are being read and written. */
+  io: string;
 };
+type IoChoice = "auto" | "threads" | "overlapped";
 type Journal = { title: string; mode: string; started: number; updated: number; done: number; total: number };
 type CloneMode = "smart" | "exact" | "update";
 const MODES: Record<CloneMode, string> = {
@@ -58,6 +61,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const [cloneMode, setCloneMode] = useState<CloneMode>("smart");
   const [table, setTable] = useState("keep");
   const [grow, setGrow] = useState(false);
+  const [io, setIo] = useState<IoChoice>("auto");
   const [interrupted, setInterrupted] = useState<Journal | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState("");
@@ -129,7 +133,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
       } else if (mode === "disk" && chosenDisk) {
         await invoke("start_clone", {
           source: drive.id, target: chosenDisk.number, targetId: chosenDisk.id, confirm, newId, verify,
-          mode: cloneMode, table: cloneMode === "smart" ? table : "keep", grow: cloneMode !== "exact" && grow,
+          mode: cloneMode, table: cloneMode === "smart" ? table : "keep", grow: cloneMode !== "exact" && grow, io,
         });
       } else if (mode === "partition" && chosenPart && fromPart) {
         await invoke("start_partition_clone", {
@@ -137,7 +141,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             source: drive.id, source_partition: fromPart.number, source_offset: fromPart.offset,
             target: chosenPart.disk.number, target_id: chosenPart.disk.id,
             target_partition: chosenPart.part.number, target_offset: chosenPart.part.offset, confirm, verify,
-            mode: cloneMode === "exact" ? "exact" : "smart",
+            mode: cloneMode === "exact" ? "exact" : "smart", io,
           },
         });
       }
@@ -296,6 +300,20 @@ export function CloneDrive({ drive }: { drive: Drive }) {
           </label>
         )}
         <label>
+          Disk I/O
+          <select value={io} onChange={(e) => setIo(e.currentTarget.value as IoChoice)}>
+            <option value="auto">Automatic: measure, then use the faster</option>
+            <option value="threads">Threads: one read ahead of the write</option>
+            <option value="overlapped">Overlapped: several requests in flight</option>
+          </select>
+        </label>
+        {io === "auto" && (
+          <small>
+            Copies over 2 GB try each way on their first part, with real copying, and finish with the fastest.
+            Smaller copies use threads.
+          </small>
+        )}
+        <label>
           <input type="checkbox" checked={verify} onChange={(e) => setVerify(e.currentTarget.checked)} />
           Verify afterwards: the target is read back and checked against BLAKE3 hashes taken while copying.
         </label>
@@ -331,6 +349,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             Mode: {MODES[progress.mode as CloneMode] ?? progress.mode}. Source {gb(progress.source_size)}, target{" "}
             {gb(progress.target_size)}{progress.sector ? `, ${progress.sector}-byte sectors` : ""}.
             {progress.mode === "update" && ` Written so far: ${gb(progress.written)}.`}
+            {progress.io && ` Disk I/O: ${progress.io}.`}
           </small>
           <div>Unreadable: {progress.bad_bytes.toLocaleString()} bytes</div>
           {progress.phase === "Verifying" || !progress.running ? <div>Differences found: {progress.mismatched.toLocaleString()} bytes</div> : null}

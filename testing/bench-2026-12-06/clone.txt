@@ -1,0 +1,147 @@
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 threads 8MB: 583 MB/s, cpu 0.06s
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x1024K: 911 MB/s, cpu 0.03s, latency mean 1.15 ms p99 9.53 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x1024K: 1527 MB/s, cpu 0.06s, latency mean 2.73 ms p99 4.44 ms, queue 4.0/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x1024K: 1472 MB/s, cpu 0.06s, latency mean 5.64 ms p99 24.09 ms, queue 7.9/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x1024K: 1387 MB/s, cpu 0.03s, latency mean 11.86 ms p99 55.99 ms, queue 15.7/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x1024K: 1430 MB/s, cpu 0.06s, latency mean 22.54 ms p99 51.29 ms, queue 30.8/32
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x2048K: 1453 MB/s, cpu 0.08s, latency mean 1.44 ms p99 2.34 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x2048K: 1488 MB/s, cpu 0.05s, latency mean 5.58 ms p99 15.82 ms, queue 4.0/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x2048K: 1389 MB/s, cpu 0.08s, latency mean 11.84 ms p99 35.96 ms, queue 7.8/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x2048K: 1432 MB/s, cpu 0.09s, latency mean 22.49 ms p99 48.26 ms, queue 15.4/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x2048K: 261 MB/s, cpu 0.14s, latency mean 252.80 ms p99 1136.90 ms, queue 31.5/32
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x8192K: 1549 MB/s, cpu 0.02s, latency mean 5.37 ms p99 6.89 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x8192K: 1381 MB/s, cpu 0.09s, latency mean 23.41 ms p99 61.04 ms, queue 3.9/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x8192K: 751 MB/s, cpu 0.09s, latency mean 79.35 ms p99 594.68 ms, queue 7.1/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x8192K: 652 MB/s, cpu 0.23s, latency mean 191.26 ms p99 1452.75 ms, queue 14.9/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x8192K: 269 MB/s, cpu 0.45s, latency mean 936.83 ms p99 3566.89 ms, queue 30.0/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact threads 8MB: 4096 MB, copy 1464 MB/s (cpu 1.17s), verify 1595 MB/s (cpu 1.06s), copy+verify 763 MB/s, buffers 40 MB
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 4x8192K: 4096 MB, copy 1453 MB/s (cpu 1.20s), verify 3093 MB/s (cpu 1.11s), copy+verify 988 MB/s, buffers 32 MB, read latency 3.15/5.78 ms, write latency 17.76/44.80 ms (mean/p99), queue 4.0/8
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 8x4096K: 4096 MB, copy 754 MB/s (cpu 1.22s), verify 3108 MB/s (cpu 1.11s), copy+verify 607 MB/s, buffers 32 MB, read latency 1.67/3.19 ms, write latency 41.64/202.55 ms (mean/p99), queue 8.0/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 8x2048K: 4096 MB, copy 1408 MB/s (cpu 1.19s), verify 3110 MB/s (cpu 1.17s), copy+verify 969 MB/s, buffers 16 MB, read latency 0.81/1.41 ms, write latency 10.47/39.03 ms (mean/p99), queue 8.0/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 16x2048K: 4096 MB, copy 1442 MB/s (cpu 1.20s), verify 3110 MB/s (cpu 1.08s), copy+verify 985 MB/s, buffers 32 MB, read latency 0.85/2.32 ms, write latency 21.67/47.44 ms (mean/p99), queue 15.9/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 16x1024K: 4096 MB, copy 1418 MB/s (cpu 1.38s), verify 3040 MB/s (cpu 1.19s), copy+verify 967 MB/s, buffers 16 MB, read latency 0.43/0.82 ms, write latency 10.96/42.30 ms (mean/p99), queue 16.0/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 32x1024K: 4096 MB, copy 907 MB/s (cpu 1.27s), verify 3044 MB/s (cpu 1.14s), copy+verify 699 MB/s, buffers 32 MB, read latency 0.49/2.62 ms, write latency 35.76/150.64 ms (mean/p99), queue 31.8/64
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact auto: 1355 MB/s, chose overlapped, 8 requests of 2 MB in flight ([("threads", 795391416.300111), ("overlapped 4×8 MB", 1208943813.6058471), ("overlapped 8×2 MB", 1503604230.1487722), ("overlapped 32×1 MB", 1459184149.8303733)])
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart threads 8MB: 351 MB, copy 1265 MB/s (cpu 0.12s), verify 1496 MB/s (cpu 0.09s), copy+verify 685 MB/s, buffers 40 MB
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 4x8192K: 351 MB, copy 1263 MB/s (cpu 0.09s), verify 2952 MB/s (cpu 0.08s), copy+verify 885 MB/s, buffers 32 MB, read latency 3.48/12.06 ms, write latency 16.80/27.72 ms (mean/p99), queue 3.9/8
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 8x4096K: 351 MB, copy 1449 MB/s (cpu 0.14s), verify 2933 MB/s (cpu 0.09s), copy+verify 970 MB/s, buffers 32 MB, read latency 2.05/7.79 ms, write latency 18.68/39.47 ms (mean/p99), queue 7.7/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 8x2048K: 351 MB, copy 1489 MB/s (cpu 0.16s), verify 3025 MB/s (cpu 0.11s), copy+verify 998 MB/s, buffers 16 MB, read latency 0.92/3.51 ms, write latency 9.38/19.37 ms (mean/p99), queue 7.8/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 16x2048K: 351 MB, copy 630 MB/s (cpu 0.11s), verify 2638 MB/s (cpu 0.11s), copy+verify 509 MB/s, buffers 32 MB, read latency 1.36/7.78 ms, write latency 24.22/317.21 ms (mean/p99), queue 8.2/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 16x1024K: 351 MB, copy 168 MB/s (cpu 0.11s), verify 2904 MB/s (cpu 0.11s), copy+verify 159 MB/s, buffers 16 MB, read latency 0.80/3.89 ms, write latency 95.01/188.57 ms (mean/p99), queue 15.7/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 32x1024K: 351 MB, copy 173 MB/s (cpu 0.11s), verify 2517 MB/s (cpu 0.08s), copy+verify 162 MB/s, buffers 32 MB, read latency 1.17/8.77 ms, write latency 181.42/280.86 ms (mean/p99), queue 30.8/64
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart auto: 400 MB/s, chose threads (one 8 MB read ahead of the write) ([])
+BENCH peak memory 269 MB
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 97.07s
+=== pair b: disk 0 -> VHDX on D: ===
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 threads 8MB: 1649 MB/s, cpu 0.00s
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 1x1024K: 1659 MB/s, cpu 0.06s, latency mean 0.63 ms p99 1.03 ms, queue 1.0/1
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 4x1024K: 1657 MB/s, cpu 0.09s, latency mean 2.52 ms p99 4.49 ms, queue 4.0/4
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 8x1024K: 1640 MB/s, cpu 0.08s, latency mean 5.06 ms p99 7.74 ms, queue 7.9/8
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 16x1024K: 1638 MB/s, cpu 0.12s, latency mean 10.00 ms p99 12.35 ms, queue 15.6/16
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 32x1024K: 1622 MB/s, cpu 0.16s, latency mean 19.74 ms p99 23.65 ms, queue 30.6/32
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 1x2048K: 1558 MB/s, cpu 0.06s, latency mean 1.34 ms p99 1.98 ms, queue 1.0/1
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 4x2048K: 1638 MB/s, cpu 0.11s, latency mean 5.06 ms p99 7.68 ms, queue 4.0/4
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 8x2048K: 1631 MB/s, cpu 0.06s, latency mean 10.05 ms p99 13.21 ms, queue 7.8/8
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 16x2048K: 1593 MB/s, cpu 0.14s, latency mean 20.15 ms p99 24.81 ms, queue 15.3/16
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 32x2048K: 1555 MB/s, cpu 0.27s, latency mean 39.45 ms p99 44.79 ms, queue 29.3/32
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 1x8192K: 1654 MB/s, cpu 0.06s, latency mean 5.02 ms p99 6.80 ms, queue 1.0/1
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 4x8192K: 1600 MB/s, cpu 0.12s, latency mean 20.02 ms p99 23.65 ms, queue 3.8/4
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 8x8192K: 1526 MB/s, cpu 0.16s, latency mean 39.95 ms p99 59.38 ms, queue 7.3/8
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 16x8192K: 1413 MB/s, cpu 0.25s, latency mean 79.28 ms p99 210.78 ms, queue 13.4/16
+BENCH write disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 overlapped 32x8192K: 1242 MB/s, cpu 0.50s, latency mean 153.93 ms p99 292.08 ms, queue 22.8/32
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact threads 8MB: 4096 MB, copy 1160 MB/s (cpu 1.28s), verify 1614 MB/s (cpu 1.27s), copy+verify 675 MB/s, buffers 40 MB
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 4x8192K: 4096 MB, copy 1516 MB/s (cpu 0.95s), verify 3442 MB/s (cpu 1.12s), copy+verify 1052 MB/s, buffers 32 MB, read latency 10.28/42.62 ms, write latency 9.63/17.68 ms (mean/p99), queue 4.0/8
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 8x4096K: 4096 MB, copy 1517 MB/s (cpu 1.38s), verify 3403 MB/s (cpu 1.22s), copy+verify 1049 MB/s, buffers 32 MB, read latency 10.45/46.64 ms, write latency 10.44/20.75 ms (mean/p99), queue 8.0/16
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 8x2048K: 4096 MB, copy 1463 MB/s (cpu 1.44s), verify 3399 MB/s (cpu 1.25s), copy+verify 1023 MB/s, buffers 16 MB, read latency 5.45/25.07 ms, write latency 5.41/11.59 ms (mean/p99), queue 8.0/16
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 16x2048K: 4096 MB, copy 1512 MB/s (cpu 1.25s), verify 3402 MB/s (cpu 1.25s), copy+verify 1047 MB/s, buffers 32 MB, read latency 12.81/50.18 ms, write latency 8.65/21.00 ms (mean/p99), queue 15.9/32
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 16x1024K: 4096 MB, copy 1526 MB/s (cpu 1.44s), verify 3427 MB/s (cpu 1.23s), copy+verify 1056 MB/s, buffers 16 MB, read latency 5.12/25.39 ms, write latency 5.54/11.14 ms (mean/p99), queue 16.0/32
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact overlapped 32x1024K: 4096 MB, copy 1513 MB/s (cpu 1.25s), verify 3438 MB/s (cpu 1.23s), copy+verify 1050 MB/s, buffers 32 MB, read latency 12.32/50.63 ms, write latency 9.40/22.55 ms (mean/p99), queue 31.9/64
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 exact auto: 1450 MB/s, chose overlapped, 8 requests of 2 MB in flight ([("threads", 1008856985.2239262), ("overlapped 4×8 MB", 1355816112.1804795), ("overlapped 8×2 MB", 1479208981.2053962), ("overlapped 32×1 MB", 1451080901.6703606)])
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart threads 8MB: 3888 MB, copy 1011 MB/s (cpu 1.80s), verify 571 MB/s (cpu 1.39s), copy+verify 365 MB/s, buffers 40 MB
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 4x8192K: 3888 MB, copy 1154 MB/s (cpu 1.41s), verify 2079 MB/s (cpu 1.23s), copy+verify 742 MB/s, buffers 32 MB, read latency 0.89/5.90 ms, write latency 0.63/4.78 ms (mean/p99), queue 4.0/8
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 8x4096K: 3888 MB, copy 1325 MB/s (cpu 1.47s), verify 2618 MB/s (cpu 1.20s), copy+verify 880 MB/s, buffers 32 MB, read latency 1.75/8.93 ms, write latency 0.95/5.37 ms (mean/p99), queue 8.0/16
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 8x2048K: 3888 MB, copy 1340 MB/s (cpu 1.52s), verify 2735 MB/s (cpu 1.20s), copy+verify 900 MB/s, buffers 16 MB, read latency 1.64/15.68 ms, write latency 0.90/6.38 ms (mean/p99), queue 8.0/16
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 16x2048K: 3888 MB, copy 1411 MB/s (cpu 1.39s), verify 2959 MB/s (cpu 1.09s), copy+verify 956 MB/s, buffers 32 MB, read latency 3.55/34.09 ms, write latency 1.43/9.20 ms (mean/p99), queue 16.0/32
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 16x1024K: 3888 MB, copy 1419 MB/s (cpu 1.44s), verify 2841 MB/s (cpu 1.19s), copy+verify 946 MB/s, buffers 16 MB, read latency 3.15/22.64 ms, write latency 1.19/7.60 ms (mean/p99), queue 16.0/32
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart overlapped 32x1024K: 3888 MB, copy 1481 MB/s (cpu 1.28s), verify 2844 MB/s (cpu 1.23s), copy+verify 974 MB/s, buffers 32 MB, read latency 6.16/44.15 ms, write latency 2.26/11.85 ms (mean/p99), queue 31.9/64
+BENCH copy disk 0 INTEL SSDPEKKF512G8L -> virtual disk 4 smart auto: 1392 MB/s, chose overlapped, 32 requests of 1 MB in flight ([("threads", 994903681.810985), ("overlapped 4×8 MB", 1125894755.7953334), ("overlapped 8×2 MB", 1375803224.383208), ("overlapped 32×1 MB", 1387467762.1783748)])
+BENCH peak memory 270 MB
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 103.61s
+=== pair c: disk 1 -> VHDX on M: (USB) ===
+pair c failed: The term '.\testing\io-bench.ps1' is not recognized as a name of a cmdlet, function, script file, or executable program.
+Check the spelling of the name, or if a path was included, verify that the path is correct and try again.
+=== pair d: disk 2 (USB) -> VHDX on C: ===
+pair d failed: The term '.\testing\io-bench.ps1' is not recognized as a name of a cmdlet, function, script file, or executable program.
+Check the spelling of the name, or if a path was included, verify that the path is correct and try again.
+ALL PAIRS DONE
+=== pair c: disk 1 -> VHDX on M: (USB) ===
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 threads 8MB: 86 MB/s, cpu 0.03s
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x1024K: 107 MB/s, cpu 0.03s, latency mean 9.83 ms p99 18.50 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x1024K: 63 MB/s, cpu 0.09s, latency mean 65.97 ms p99 326.43 ms, queue 4.0/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x1024K: 108 MB/s, cpu 0.11s, latency mean 77.39 ms p99 112.14 ms, queue 8.0/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x1024K: 108 MB/s, cpu 0.08s, latency mean 153.60 ms p99 203.77 ms, queue 15.8/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x1024K: 66 MB/s, cpu 0.12s, latency mean 501.15 ms p99 4272.81 ms, queue 31.6/32
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x2048K: 108 MB/s, cpu 0.06s, latency mean 19.33 ms p99 29.19 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x2048K: 108 MB/s, cpu 0.03s, latency mean 77.09 ms p99 115.62 ms, queue 4.0/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x2048K: 107 MB/s, cpu 0.08s, latency mean 155.81 ms p99 202.40 ms, queue 7.9/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x2048K: 106 MB/s, cpu 0.06s, latency mean 311.56 ms p99 390.28 ms, queue 15.7/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x2048K: 107 MB/s, cpu 0.14s, latency mean 604.50 ms p99 688.99 ms, queue 30.7/32
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 1x8192K: 108 MB/s, cpu 0.02s, latency mean 77.85 ms p99 97.26 ms, queue 1.0/1
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 4x8192K: 107 MB/s, cpu 0.06s, latency mean 307.86 ms p99 400.06 ms, queue 3.9/4
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 8x8192K: 108 MB/s, cpu 0.12s, latency mean 601.53 ms p99 670.97 ms, queue 7.7/8
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 16x8192K: 105 MB/s, cpu 0.20s, latency mean 1179.03 ms p99 1306.50 ms, queue 14.8/16
+BENCH write disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 overlapped 32x8192K: 104 MB/s, cpu 0.42s, latency mean 2181.09 ms p99 2531.72 ms, queue 27.1/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact threads 8MB: 1024 MB, copy 107 MB/s (cpu 0.34s), verify 110 MB/s (cpu 0.25s), copy+verify 54 MB/s, buffers 40 MB
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 4x8192K: 1024 MB, copy 106 MB/s (cpu 0.27s), verify 109 MB/s (cpu 0.20s), copy+verify 54 MB/s, buffers 32 MB, read latency 3.68/8.54 ms, write latency 302.96/341.83 ms (mean/p99), queue 4.0/8
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 8x4096K: 1024 MB, copy 107 MB/s (cpu 0.19s), verify 109 MB/s (cpu 0.27s), copy+verify 54 MB/s, buffers 32 MB, read latency 1.90/6.33 ms, write latency 301.00/323.25 ms (mean/p99), queue 7.9/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 8x2048K: 1024 MB, copy 107 MB/s (cpu 0.39s), verify 109 MB/s (cpu 0.27s), copy+verify 54 MB/s, buffers 16 MB, read latency 1.09/2.53 ms, write latency 152.67/183.52 ms (mean/p99), queue 7.9/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 16x2048K: 1024 MB, copy 107 MB/s (cpu 0.31s), verify 109 MB/s (cpu 0.38s), copy+verify 54 MB/s, buffers 32 MB, read latency 1.18/6.18 ms, write latency 303.32/337.87 ms (mean/p99), queue 15.8/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 16x1024K: 1024 MB, copy 106 MB/s (cpu 0.45s), verify 109 MB/s (cpu 0.36s), copy+verify 54 MB/s, buffers 16 MB, read latency 0.80/2.56 ms, write latency 153.37/192.16 ms (mean/p99), queue 15.9/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact overlapped 32x1024K: 1024 MB, copy 106 MB/s (cpu 0.33s), verify 110 MB/s (cpu 0.41s), copy+verify 54 MB/s, buffers 32 MB, read latency 0.84/5.74 ms, write latency 306.05/342.63 ms (mean/p99), queue 31.5/64
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 exact auto: 108 MB/s, chose threads (one 8 MB read ahead of the write) ([])
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart threads 8MB: 351 MB, copy 105 MB/s (cpu 0.17s), verify 110 MB/s (cpu 0.11s), copy+verify 54 MB/s, buffers 40 MB
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 4x8192K: 351 MB, copy 102 MB/s (cpu 0.09s), verify 110 MB/s (cpu 0.06s), copy+verify 53 MB/s, buffers 32 MB, read latency 4.30/11.07 ms, write latency 303.75/364.13 ms (mean/p99), queue 3.9/8
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 8x4096K: 351 MB, copy 100 MB/s (cpu 0.17s), verify 110 MB/s (cpu 0.08s), copy+verify 52 MB/s, buffers 32 MB, read latency 2.21/7.81 ms, write latency 309.56/368.08 ms (mean/p99), queue 7.7/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 8x2048K: 351 MB, copy 103 MB/s (cpu 0.16s), verify 108 MB/s (cpu 0.11s), copy+verify 53 MB/s, buffers 16 MB, read latency 1.14/3.77 ms, write latency 153.00/185.38 ms (mean/p99), queue 7.8/16
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 16x2048K: 351 MB, copy 100 MB/s (cpu 0.06s), verify 110 MB/s (cpu 0.11s), copy+verify 52 MB/s, buffers 32 MB, read latency 1.50/8.13 ms, write latency 309.82/389.10 ms (mean/p99), queue 15.4/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 16x1024K: 351 MB, copy 101 MB/s (cpu 0.12s), verify 110 MB/s (cpu 0.09s), copy+verify 53 MB/s, buffers 16 MB, read latency 0.86/3.48 ms, write latency 156.97/205.13 ms (mean/p99), queue 15.7/32
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart overlapped 32x1024K: 351 MB, copy 104 MB/s (cpu 0.11s), verify 110 MB/s (cpu 0.06s), copy+verify 54 MB/s, buffers 32 MB, read latency 1.25/9.01 ms, write latency 298.25/348.77 ms (mean/p99), queue 30.7/64
+BENCH copy disk 1 SAMSUNG MZVKW512HMJP-000H1 -> virtual disk 4 smart auto: 107 MB/s, chose threads (one 8 MB read ahead of the write) ([])
+BENCH peak memory 269 MB
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 386.78s
+=== pair d: disk 2 (USB) -> VHDX on C: ===
+BENCH write disk 2 JMS 578 -> virtual disk 4 threads 8MB: 1542 MB/s, cpu 0.03s
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 1x1024K: 1527 MB/s, cpu 0.03s, latency mean 0.68 ms p99 0.83 ms, queue 1.0/1
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 4x1024K: 1510 MB/s, cpu 0.02s, latency mean 2.75 ms p99 4.48 ms, queue 4.0/4
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 8x1024K: 1579 MB/s, cpu 0.03s, latency mean 5.20 ms p99 7.38 ms, queue 7.8/8
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 16x1024K: 1580 MB/s, cpu 0.06s, latency mean 10.16 ms p99 19.75 ms, queue 15.3/16
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 32x1024K: 1059 MB/s, cpu 0.09s, latency mean 29.79 ms p99 137.33 ms, queue 30.1/32
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 1x2048K: 1564 MB/s, cpu 0.00s, latency mean 1.33 ms p99 1.49 ms, queue 1.0/1
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 4x2048K: 1584 MB/s, cpu 0.05s, latency mean 5.19 ms p99 7.07 ms, queue 3.9/4
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 8x2048K: 1580 MB/s, cpu 0.09s, latency mean 10.16 ms p99 17.87 ms, queue 7.7/8
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 16x2048K: 1152 MB/s, cpu 0.05s, latency mean 27.33 ms p99 80.73 ms, queue 15.0/16
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 32x2048K: 1424 MB/s, cpu 0.09s, latency mean 39.73 ms p99 75.38 ms, queue 27.0/32
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 1x8192K: 1578 MB/s, cpu 0.02s, latency mean 5.22 ms p99 6.62 ms, queue 1.0/1
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 4x8192K: 1521 MB/s, cpu 0.06s, latency mean 20.28 ms p99 35.73 ms, queue 3.7/4
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 8x8192K: 811 MB/s, cpu 0.11s, latency mean 61.89 ms p99 531.92 ms, queue 6.0/8
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 16x8192K: 337 MB/s, cpu 0.20s, latency mean 368.66 ms p99 1864.17 ms, queue 14.8/16
+BENCH write disk 2 JMS 578 -> virtual disk 4 overlapped 32x8192K: 1025 MB/s, cpu 0.39s, latency mean 144.01 ms p99 298.91 ms, queue 17.7/32
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact threads 8MB: 1024 MB, copy 126 MB/s (cpu 0.38s), verify 1652 MB/s (cpu 0.22s), copy+verify 117 MB/s, buffers 40 MB
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 4x8192K: 1024 MB, copy 141 MB/s (cpu 0.33s), verify 3014 MB/s (cpu 0.23s), copy+verify 135 MB/s, buffers 32 MB, read latency 227.96/260.66 ms, write latency 4.32/4.90 ms (mean/p99), queue 4.0/8
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 8x4096K: 1024 MB, copy 66 MB/s (cpu 0.28s), verify 3112 MB/s (cpu 0.28s), copy+verify 65 MB/s, buffers 32 MB, read latency 501.76/6003.65 ms, write latency 2.44/6.57 ms (mean/p99), queue 7.9/16
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 8x2048K: 1024 MB, copy 144 MB/s (cpu 0.42s), verify 3082 MB/s (cpu 0.27s), copy+verify 137 MB/s, buffers 16 MB, read latency 114.18/115.70 ms, write latency 1.19/1.54 ms (mean/p99), queue 7.9/16
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 16x2048K: 1024 MB, copy 142 MB/s (cpu 0.34s), verify 3072 MB/s (cpu 0.23s), copy+verify 136 MB/s, buffers 32 MB, read latency 230.90/264.81 ms, write latency 1.18/1.53 ms (mean/p99), queue 15.8/32
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 16x1024K: 1024 MB, copy 138 MB/s (cpu 0.36s), verify 3036 MB/s (cpu 0.30s), copy+verify 132 MB/s, buffers 16 MB, read latency 118.77/159.79 ms, write latency 1.19/21.42 ms (mean/p99), queue 15.9/32
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact overlapped 32x1024K: 1024 MB, copy 139 MB/s (cpu 0.39s), verify 2996 MB/s (cpu 0.30s), copy+verify 132 MB/s, buffers 32 MB, read latency 237.30/266.00 ms, write latency 0.92/2.95 ms (mean/p99), queue 31.5/64
+BENCH copy disk 2 JMS 578 -> virtual disk 4 exact auto: 102 MB/s, chose threads (one 8 MB read ahead of the write) ([])
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart threads 8MB: 1024 MB, copy 100 MB/s (cpu 0.33s), verify 1504 MB/s (cpu 0.20s), copy+verify 94 MB/s, buffers 40 MB
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 4x8192K: 1024 MB, copy 63 MB/s (cpu 0.28s), verify 3084 MB/s (cpu 0.23s), copy+verify 62 MB/s, buffers 32 MB, read latency 524.88/6011.89 ms, write latency 4.35/5.42 ms (mean/p99), queue 4.0/8
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 8x4096K: 1024 MB, copy 142 MB/s (cpu 0.31s), verify 3010 MB/s (cpu 0.25s), copy+verify 135 MB/s, buffers 32 MB, read latency 230.08/252.85 ms, write latency 2.32/2.76 ms (mean/p99), queue 7.9/16
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 8x2048K: 1024 MB, copy 137 MB/s (cpu 0.39s), verify 3044 MB/s (cpu 0.27s), copy+verify 131 MB/s, buffers 16 MB, read latency 120.27/170.18 ms, write latency 1.16/1.51 ms (mean/p99), queue 8.0/16
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 16x2048K: 1024 MB, copy 142 MB/s (cpu 0.30s), verify 3042 MB/s (cpu 0.30s), copy+verify 136 MB/s, buffers 32 MB, read latency 229.78/264.96 ms, write latency 1.65/21.52 ms (mean/p99), queue 15.8/32
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 16x1024K: 1024 MB, copy 140 MB/s (cpu 0.30s), verify 3063 MB/s (cpu 0.34s), copy+verify 134 MB/s, buffers 16 MB, read latency 117.77/164.17 ms, write latency 0.93/8.91 ms (mean/p99), queue 15.9/32
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart overlapped 32x1024K: 1024 MB, copy 142 MB/s (cpu 0.42s), verify 3007 MB/s (cpu 0.31s), copy+verify 136 MB/s, buffers 32 MB, read latency 231.37/265.95 ms, write latency 0.77/1.09 ms (mean/p99), queue 31.5/64
+BENCH copy disk 2 JMS 578 -> virtual disk 4 smart auto: 134 MB/s, chose threads (one 8 MB read ahead of the write) ([])
+BENCH peak memory 270 MB
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 170.02s
+ALL PAIRS DONE 2

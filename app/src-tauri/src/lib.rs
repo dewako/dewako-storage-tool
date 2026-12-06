@@ -8,6 +8,13 @@ mod fsformat;
 mod ntfs;
 mod volresize;
 mod fastcopy;
+mod diskio;
+#[cfg(windows)]
+mod overlapped;
+#[cfg(all(test, windows))]
+mod iobench;
+#[cfg(all(test, windows))]
+mod ioring;
 mod migrate;
 mod journal;
 mod partition;

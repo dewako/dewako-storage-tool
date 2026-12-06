@@ -383,7 +383,7 @@ struct Piece {
 }
 
 /// The ranges cut into pieces of at most `piece` bytes.
-fn pieces(ranges: &[Range], piece: u64) -> Vec<Range> {
+pub(crate) fn pieces(ranges: &[Range], piece: u64) -> Vec<Range> {
     let mut out = Vec::new();
     for &(start, length) in ranges {
         let mut done = 0;
@@ -459,6 +459,20 @@ fn pipeline<R: Read + Seek + Send>(
         }
         result
     })
+}
+
+/// Reads and hashes `ranges` through the thread pipeline, writing nothing: the read
+/// half of a copy, for measuring.
+#[cfg(test)]
+pub fn read_ranges<R: Read + Seek + Send>(source: &mut R, ranges: &[Range], piece: usize, cancelled: &(dyn Fn() -> bool + Sync)) -> std::io::Result<u64> {
+    let list = pieces(ranges, piece as u64);
+    let mut done = 0;
+    pipeline(source, &list, piece, 3, cancelled, |p, give_back| {
+        done += p.data.len() as u64;
+        give_back(p.data);
+        Ok(true)
+    })?;
+    Ok(done)
 }
 
 /// Copies `ranges` from `source` to the same places on `target`, reading ahead on

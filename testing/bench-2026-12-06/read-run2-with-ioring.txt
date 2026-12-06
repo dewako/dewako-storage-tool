@@ -1,0 +1,153 @@
+BENCH read disk 0 INTEL SSDPEKKF512G8L threads 8MB: 971 MB/s, cpu 0.78s, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 1x256K: 894 MB/s, cpu 0.81s, latency mean 0.15 ms p99 0.59 ms, queue 1.0/1, buffers 0 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 2x256K: 1179 MB/s, cpu 0.72s, latency mean 0.25 ms p99 0.83 ms, queue 2.0/2, buffers 0 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 4x256K: 1326 MB/s, cpu 0.83s, latency mean 0.47 ms p99 1.21 ms, queue 4.0/4, buffers 1 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x256K: 1370 MB/s, cpu 0.59s, latency mean 0.96 ms p99 1.95 ms, queue 8.0/8, buffers 2 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 16x256K: 1379 MB/s, cpu 0.77s, latency mean 1.97 ms p99 3.39 ms, queue 16.0/16, buffers 4 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x256K: 1434 MB/s, cpu 0.56s, latency mean 3.83 ms p99 6.19 ms, queue 32.0/32, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 1x1024K: 1020 MB/s, cpu 0.66s, latency mean 0.22 ms p99 1.05 ms, queue 1.0/1, buffers 1 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 2x1024K: 1310 MB/s, cpu 0.55s, latency mean 0.37 ms p99 1.46 ms, queue 2.0/2, buffers 2 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 4x1024K: 1361 MB/s, cpu 0.75s, latency mean 0.77 ms p99 2.38 ms, queue 4.0/4, buffers 4 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x1024K: 1381 MB/s, cpu 0.62s, latency mean 1.61 ms p99 3.99 ms, queue 8.0/8, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 16x1024K: 1432 MB/s, cpu 0.48s, latency mean 3.18 ms p99 7.16 ms, queue 16.0/16, buffers 16 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x1024K: 1494 MB/s, cpu 0.61s, latency mean 6.18 ms p99 13.46 ms, queue 31.9/32, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 1x2048K: 1106 MB/s, cpu 0.69s, latency mean 0.21 ms p99 1.28 ms, queue 1.0/1, buffers 2 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 2x2048K: 1272 MB/s, cpu 0.67s, latency mean 0.41 ms p99 1.95 ms, queue 2.0/2, buffers 4 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 4x2048K: 1355 MB/s, cpu 0.55s, latency mean 0.83 ms p99 2.98 ms, queue 4.0/4, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x2048K: 1374 MB/s, cpu 0.72s, latency mean 1.73 ms p99 5.05 ms, queue 8.0/8, buffers 16 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 16x2048K: 1451 MB/s, cpu 0.59s, latency mean 3.36 ms p99 9.04 ms, queue 16.0/16, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x2048K: 1507 MB/s, cpu 0.73s, latency mean 6.54 ms p99 16.64 ms, queue 31.9/32, buffers 64 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 1x8192K: 1127 MB/s, cpu 0.61s, latency mean 0.21 ms p99 1.69 ms, queue 1.0/1, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 2x8192K: 1290 MB/s, cpu 0.81s, latency mean 0.41 ms p99 2.51 ms, queue 2.0/2, buffers 16 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 4x8192K: 1338 MB/s, cpu 0.69s, latency mean 0.86 ms p99 3.95 ms, queue 4.0/4, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x8192K: 1380 MB/s, cpu 0.66s, latency mean 1.75 ms p99 6.69 ms, queue 8.0/8, buffers 64 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 16x8192K: 1475 MB/s, cpu 0.58s, latency mean 3.37 ms p99 10.51 ms, queue 16.0/16, buffers 128 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x8192K: 1509 MB/s, cpu 0.67s, latency mean 6.68 ms p99 18.97 ms, queue 31.9/32, buffers 256 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x256K nohash: 1372 MB/s, cpu 0.16s, latency mean 1.01 ms p99 2.04 ms, queue 8.0/8, buffers 2 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x256K nohash: 1437 MB/s, cpu 0.23s, latency mean 3.88 ms p99 5.83 ms, queue 32.0/32, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x1024K nohash: 1381 MB/s, cpu 0.09s, latency mean 1.70 ms p99 4.12 ms, queue 8.0/8, buffers 8 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x1024K nohash: 1506 MB/s, cpu 0.09s, latency mean 6.22 ms p99 13.51 ms, queue 31.9/32, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x2048K nohash: 1399 MB/s, cpu 0.09s, latency mean 1.79 ms p99 5.29 ms, queue 8.0/8, buffers 16 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x2048K nohash: 1508 MB/s, cpu 0.16s, latency mean 6.65 ms p99 16.88 ms, queue 31.9/32, buffers 64 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 8x8192K nohash: 1392 MB/s, cpu 0.14s, latency mean 1.85 ms p99 6.42 ms, queue 8.0/8, buffers 64 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L overlapped 32x8192K nohash: 1503 MB/s, cpu 0.14s, latency mean 6.84 ms p99 19.42 ms, queue 31.9/32, buffers 256 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L threads 8MB (again): 1115 MB/s, cpu 0.78s, buffers 32 MB
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 8x1024K: 1376 MB/s, cpu 0.55s, latency mean 1.63 ms p99 4.04 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 8x2048K: 1383 MB/s, cpu 0.45s, latency mean 1.74 ms p99 5.10 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 32x1024K: 1497 MB/s, cpu 0.45s, latency mean 6.19 ms p99 13.11 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 32x2048K: 1507 MB/s, cpu 0.73s, latency mean 6.58 ms p99 16.70 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 4x8192K: 1321 MB/s, cpu 0.62s, latency mean 0.89 ms p99 4.22 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 8x1024K nohash: 1387 MB/s, cpu 0.14s, latency mean 1.69 ms p99 4.15 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 8x2048K nohash: 1387 MB/s, cpu 0.11s, latency mean 1.81 ms p99 5.30 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 32x1024K nohash: 1490 MB/s, cpu 0.05s, latency mean 6.30 ms p99 13.43 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 32x2048K nohash: 1508 MB/s, cpu 0.11s, latency mean 6.65 ms p99 16.90 ms
+BENCH read disk 0 INTEL SSDPEKKF512G8L ioring 4x8192K nohash: 1372 MB/s, cpu 0.16s, latency mean 0.94 ms p99 3.94 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1: 2048 MB of used space from 0.1 GB in
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 threads 8MB: 1630 MB/s, cpu 0.50s, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 1x256K: 1439 MB/s, cpu 0.64s, latency mean 0.12 ms p99 0.28 ms, queue 1.0/1, buffers 0 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 2x256K: 2795 MB/s, cpu 0.66s, latency mean 0.12 ms p99 0.23 ms, queue 2.0/2, buffers 0 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 4x256K: 3348 MB/s, cpu 0.55s, latency mean 0.23 ms p99 0.38 ms, queue 4.0/4, buffers 1 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x256K: 3365 MB/s, cpu 0.59s, latency mean 0.49 ms p99 0.78 ms, queue 8.0/8, buffers 2 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 16x256K: 3377 MB/s, cpu 0.56s, latency mean 0.88 ms p99 1.56 ms, queue 16.0/16, buffers 4 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x256K: 3376 MB/s, cpu 0.61s, latency mean 1.88 ms p99 3.02 ms, queue 31.9/32, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 1x1024K: 1087 MB/s, cpu 0.69s, latency mean 0.70 ms p99 1.32 ms, queue 1.0/1, buffers 1 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 2x1024K: 3162 MB/s, cpu 0.52s, latency mean 0.41 ms p99 0.59 ms, queue 2.0/2, buffers 2 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 4x1024K: 3461 MB/s, cpu 0.58s, latency mean 0.95 ms p99 1.23 ms, queue 4.0/4, buffers 4 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x1024K: 3461 MB/s, cpu 0.55s, latency mean 2.16 ms p99 2.57 ms, queue 8.0/8, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 16x1024K: 3454 MB/s, cpu 0.50s, latency mean 4.57 ms p99 5.15 ms, queue 15.9/16, buffers 16 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x1024K: 3444 MB/s, cpu 0.56s, latency mean 9.34 ms p99 10.46 ms, queue 31.8/32, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 1x2048K: 1446 MB/s, cpu 0.62s, latency mean 0.93 ms p99 1.66 ms, queue 1.0/1, buffers 2 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 2x2048K: 3311 MB/s, cpu 0.61s, latency mean 0.76 ms p99 1.01 ms, queue 2.0/2, buffers 4 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 4x2048K: 3480 MB/s, cpu 0.56s, latency mean 1.89 ms p99 2.21 ms, queue 4.0/4, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x2048K: 3460 MB/s, cpu 0.61s, latency mean 4.24 ms p99 5.11 ms, queue 8.0/8, buffers 16 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 16x2048K: 3471 MB/s, cpu 0.53s, latency mean 9.03 ms p99 9.70 ms, queue 15.9/16, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x2048K: 3469 MB/s, cpu 0.56s, latency mean 18.23 ms p99 19.21 ms, queue 31.5/32, buffers 64 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 1x8192K: 1744 MB/s, cpu 0.56s, latency mean 2.83 ms p99 3.63 ms, queue 1.0/1, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 2x8192K: 3415 MB/s, cpu 0.50s, latency mean 2.87 ms p99 3.93 ms, queue 2.0/2, buffers 16 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 4x8192K: 3469 MB/s, cpu 0.53s, latency mean 7.53 ms p99 7.84 ms, queue 4.0/4, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x8192K: 3454 MB/s, cpu 0.56s, latency mean 16.93 ms p99 17.67 ms, queue 7.9/8, buffers 64 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 16x8192K: 3426 MB/s, cpu 0.50s, latency mean 35.01 ms p99 38.60 ms, queue 15.5/16, buffers 128 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x8192K: 3364 MB/s, cpu 0.56s, latency mean 67.70 ms p99 115.79 ms, queue 30.1/32, buffers 256 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x256K nohash: 3384 MB/s, cpu 0.16s, latency mean 0.62 ms p99 0.87 ms, queue 8.0/8, buffers 2 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x256K nohash: 3403 MB/s, cpu 0.19s, latency mean 2.46 ms p99 3.41 ms, queue 31.9/32, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x1024K nohash: 3344 MB/s, cpu 0.06s, latency mean 2.50 ms p99 2.94 ms, queue 8.0/8, buffers 8 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x1024K nohash: 3357 MB/s, cpu 0.03s, latency mean 9.88 ms p99 10.57 ms, queue 31.8/32, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x2048K nohash: 3366 MB/s, cpu 0.09s, latency mean 4.96 ms p99 5.54 ms, queue 8.0/8, buffers 16 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x2048K nohash: 3379 MB/s, cpu 0.03s, latency mean 19.41 ms p99 20.42 ms, queue 31.5/32, buffers 64 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 8x8192K nohash: 3371 MB/s, cpu 0.05s, latency mean 19.45 ms p99 20.42 ms, queue 7.9/8, buffers 64 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 overlapped 32x8192K nohash: 3343 MB/s, cpu 0.08s, latency mean 73.22 ms p99 110.35 ms, queue 30.2/32, buffers 256 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 threads 8MB (again): 1615 MB/s, cpu 0.67s, buffers 32 MB
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 8x1024K: 3367 MB/s, cpu 0.55s, latency mean 2.23 ms p99 2.69 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 8x2048K: 3443 MB/s, cpu 0.53s, latency mean 4.35 ms p99 4.73 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 32x1024K: 3432 MB/s, cpu 0.56s, latency mean 9.44 ms p99 10.47 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 32x2048K: 3430 MB/s, cpu 0.55s, latency mean 18.76 ms p99 19.71 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 4x8192K: 3418 MB/s, cpu 0.52s, latency mean 7.69 ms p99 8.30 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 8x1024K nohash: 3328 MB/s, cpu 0.03s, latency mean 2.51 ms p99 2.95 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 8x2048K nohash: 3355 MB/s, cpu 0.05s, latency mean 4.98 ms p99 5.62 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 32x1024K nohash: 3342 MB/s, cpu 0.03s, latency mean 9.96 ms p99 10.61 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 32x2048K nohash: 3347 MB/s, cpu 0.08s, latency mean 19.74 ms p99 20.66 ms
+BENCH read disk 1 SAMSUNG MZVKW512HMJP-000H1 ioring 4x8192K nohash: 3328 MB/s, cpu 0.02s, latency mean 9.97 ms p99 10.91 ms
+BENCH read disk 2 JMS 578: 256 MB of used space from 0.1 GB in
+BENCH read disk 2 JMS 578 threads 8MB: 143 MB/s, cpu 0.08s, buffers 32 MB
+BENCH read disk 2 JMS 578 overlapped 1x1024K: 143 MB/s, cpu 0.06s, latency mean 7.07 ms p99 7.75 ms, queue 1.0/1, buffers 1 MB
+BENCH read disk 2 JMS 578 overlapped 4x1024K: 143 MB/s, cpu 0.11s, latency mean 28.94 ms p99 29.94 ms, queue 4.0/4, buffers 4 MB
+BENCH read disk 2 JMS 578 overlapped 8x1024K: 133 MB/s, cpu 0.06s, latency mean 61.77 ms p99 102.28 ms, queue 7.9/8, buffers 8 MB
+BENCH read disk 2 JMS 578 overlapped 32x1024K: 139 MB/s, cpu 0.09s, latency mean 226.82 ms p99 265.59 ms, queue 30.1/32, buffers 32 MB
+BENCH read disk 2 JMS 578 overlapped 1x2048K: 113 MB/s, cpu 0.06s, latency mean 18.05 ms p99 58.92 ms, queue 1.0/1, buffers 2 MB
+BENCH read disk 2 JMS 578 overlapped 4x2048K: 134 MB/s, cpu 0.08s, latency mean 61.31 ms p99 101.68 ms, queue 4.0/4, buffers 8 MB
+BENCH read disk 2 JMS 578 overlapped 8x2048K: 145 MB/s, cpu 0.06s, latency mean 111.66 ms p99 148.86 ms, queue 7.8/8, buffers 16 MB
+BENCH read disk 2 JMS 578 overlapped 32x2048K: 155 MB/s, cpu 0.08s, latency mean 376.30 ms p99 465.38 ms, queue 27.8/32, buffers 64 MB
+BENCH read disk 2 JMS 578 overlapped 1x8192K: 120 MB/s, cpu 0.03s, latency mean 67.98 ms p99 100.50 ms, queue 1.0/1, buffers 8 MB
+BENCH read disk 2 JMS 578 overlapped 4x8192K: 154 MB/s, cpu 0.08s, latency mean 205.43 ms p99 230.96 ms, queue 3.8/4, buffers 32 MB
+BENCH read disk 2 JMS 578 overlapped 8x8192K: 154 MB/s, cpu 0.06s, latency mean 383.01 ms p99 463.17 ms, queue 7.1/8, buffers 64 MB
+BENCH read disk 2 JMS 578 overlapped 32x8192K: 154 MB/s, cpu 0.11s, latency mean 836.04 ms p99 1713.49 ms, queue 15.6/32, buffers 256 MB
+BENCH read disk 2 JMS 578 overlapped 8x1024K nohash: 154 MB/s, cpu 0.03s, latency mean 53.69 ms p99 91.07 ms, queue 7.9/8, buffers 8 MB
+BENCH read disk 2 JMS 578 overlapped 32x1024K nohash: 153 MB/s, cpu 0.03s, latency mean 205.41 ms p99 232.93 ms, queue 29.9/32, buffers 32 MB
+BENCH read disk 2 JMS 578 overlapped 8x2048K nohash: 150 MB/s, cpu 0.02s, latency mean 108.04 ms p99 149.61 ms, queue 7.7/8, buffers 16 MB
+BENCH read disk 2 JMS 578 overlapped 32x2048K nohash: 152 MB/s, cpu 0.02s, latency mean 387.88 ms p99 640.05 ms, queue 28.2/32, buffers 64 MB
+BENCH read disk 2 JMS 578 overlapped 8x8192K nohash: 155 MB/s, cpu 0.00s, latency mean 381.32 ms p99 465.43 ms, queue 7.1/8, buffers 64 MB
+BENCH read disk 2 JMS 578 overlapped 32x8192K nohash: 155 MB/s, cpu 0.05s, latency mean 834.74 ms p99 1703.01 ms, queue 15.7/32, buffers 256 MB
+BENCH read disk 2 JMS 578 threads 8MB (again): 106 MB/s, cpu 0.06s, buffers 32 MB
+BENCH read disk 2 JMS 578 ioring 8x1024K: 139 MB/s, cpu 0.11s, latency mean 59.31 ms p99 101.89 ms
+BENCH read disk 2 JMS 578 ioring 8x2048K: 139 MB/s, cpu 0.12s, latency mean 117.25 ms p99 170.96 ms
+BENCH read disk 2 JMS 578 ioring 32x1024K: 144 MB/s, cpu 0.06s, latency mean 218.57 ms p99 232.78 ms
+BENCH read disk 2 JMS 578 ioring 32x2048K: 144 MB/s, cpu 0.05s, latency mean 412.46 ms p99 470.64 ms
+BENCH read disk 2 JMS 578 ioring 4x8192K: 138 MB/s, cpu 0.11s, latency mean 230.33 ms p99 264.06 ms
+BENCH read disk 2 JMS 578 ioring 8x1024K nohash: 143 MB/s, cpu 0.00s, latency mean 57.83 ms p99 90.97 ms
+BENCH read disk 2 JMS 578 ioring 8x2048K nohash: 141 MB/s, cpu 0.00s, latency mean 115.63 ms p99 160.58 ms
+BENCH read disk 2 JMS 578 ioring 32x1024K nohash: 141 MB/s, cpu 0.02s, latency mean 225.16 ms p99 265.54 ms
+BENCH read disk 2 JMS 578 ioring 32x2048K nohash: 143 MB/s, cpu 0.00s, latency mean 413.11 ms p99 481.06 ms
+BENCH read disk 2 JMS 578 ioring 4x8192K nohash: 141 MB/s, cpu 0.03s, latency mean 227.95 ms p99 265.74 ms
+BENCH read disk 3 JMS 578: 256 MB of used space from 0.1 GB in
+BENCH read disk 3 JMS 578 threads 8MB: 136 MB/s, cpu 0.12s, buffers 32 MB
+BENCH read disk 3 JMS 578 overlapped 1x1024K: 138 MB/s, cpu 0.14s, latency mean 7.34 ms p99 8.25 ms, queue 1.0/1, buffers 1 MB
+BENCH read disk 3 JMS 578 overlapped 4x1024K: 138 MB/s, cpu 0.12s, latency mean 30.02 ms p99 33.96 ms, queue 4.0/4, buffers 4 MB
+BENCH read disk 3 JMS 578 overlapped 8x1024K: 138 MB/s, cpu 0.09s, latency mean 59.80 ms p99 64.57 ms, queue 7.9/8, buffers 8 MB
+BENCH read disk 3 JMS 578 overlapped 32x1024K: 138 MB/s, cpu 0.06s, latency mean 228.30 ms p99 247.17 ms, queue 30.1/32, buffers 32 MB
+BENCH read disk 3 JMS 578 overlapped 1x2048K: 138 MB/s, cpu 0.09s, latency mean 14.72 ms p99 19.79 ms, queue 1.0/1, buffers 2 MB
+BENCH read disk 3 JMS 578 overlapped 4x2048K: 138 MB/s, cpu 0.08s, latency mean 59.70 ms p99 65.22 ms, queue 4.0/4, buffers 8 MB
+BENCH read disk 3 JMS 578 overlapped 8x2048K: 138 MB/s, cpu 0.12s, latency mean 117.89 ms p99 125.61 ms, queue 7.8/8, buffers 16 MB
+BENCH read disk 3 JMS 578 overlapped 32x2048K: 138 MB/s, cpu 0.05s, latency mean 426.17 ms p99 488.23 ms, queue 28.1/32, buffers 64 MB
+BENCH read disk 3 JMS 578 overlapped 1x8192K: 137 MB/s, cpu 0.08s, latency mean 59.20 ms p99 71.69 ms, queue 1.0/1, buffers 8 MB
+BENCH read disk 3 JMS 578 overlapped 4x8192K: 138 MB/s, cpu 0.08s, latency mean 230.16 ms p99 245.35 ms, queue 3.8/4, buffers 32 MB
+BENCH read disk 3 JMS 578 overlapped 8x8192K: 137 MB/s, cpu 0.12s, latency mean 432.68 ms p99 489.38 ms, queue 7.1/8, buffers 64 MB
+BENCH read disk 3 JMS 578 overlapped 32x8192K: 137 MB/s, cpu 0.09s, latency mean 995.28 ms p99 1923.16 ms, queue 16.5/32, buffers 256 MB
+BENCH read disk 3 JMS 578 overlapped 8x1024K nohash: 138 MB/s, cpu 0.05s, latency mean 60.13 ms p99 64.69 ms, queue 7.9/8, buffers 8 MB
+BENCH read disk 3 JMS 578 overlapped 32x1024K nohash: 138 MB/s, cpu 0.02s, latency mean 228.61 ms p99 247.13 ms, queue 30.1/32, buffers 32 MB
+BENCH read disk 3 JMS 578 overlapped 8x2048K nohash: 138 MB/s, cpu 0.02s, latency mean 118.37 ms p99 125.86 ms, queue 7.8/8, buffers 16 MB
+BENCH read disk 3 JMS 578 overlapped 32x2048K nohash: 138 MB/s, cpu 0.03s, latency mean 426.98 ms p99 488.94 ms, queue 28.1/32, buffers 64 MB
+BENCH read disk 3 JMS 578 overlapped 8x8192K nohash: 137 MB/s, cpu 0.02s, latency mean 434.22 ms p99 489.70 ms, queue 7.1/8, buffers 64 MB
+BENCH read disk 3 JMS 578 overlapped 32x8192K nohash: 138 MB/s, cpu 0.05s, latency mean 989.40 ms p99 1916.91 ms, queue 16.5/32, buffers 256 MB
+BENCH read disk 3 JMS 578 threads 8MB (again): 137 MB/s, cpu 0.09s, buffers 32 MB
+BENCH read disk 3 JMS 578 ioring 8x1024K: 138 MB/s, cpu 0.06s, latency mean 59.75 ms p99 64.55 ms
+BENCH read disk 3 JMS 578 ioring 8x2048K: 138 MB/s, cpu 0.00s, latency mean 118.04 ms p99 125.70 ms
+BENCH read disk 3 JMS 578 ioring 32x1024K: 138 MB/s, cpu 0.08s, latency mean 228.54 ms p99 246.96 ms
+BENCH read disk 3 JMS 578 ioring 32x2048K: 138 MB/s, cpu 0.08s, latency mean 427.18 ms p99 488.63 ms
+BENCH read disk 3 JMS 578 ioring 4x8192K: 137 MB/s, cpu 0.06s, latency mean 231.26 ms p99 253.78 ms
+BENCH read disk 3 JMS 578 ioring 8x1024K nohash: 138 MB/s, cpu 0.00s, latency mean 59.98 ms p99 64.59 ms
+BENCH read disk 3 JMS 578 ioring 8x2048K nohash: 138 MB/s, cpu 0.02s, latency mean 118.51 ms p99 126.21 ms
+BENCH read disk 3 JMS 578 ioring 32x1024K nohash: 138 MB/s, cpu 0.02s, latency mean 228.80 ms p99 247.42 ms
+BENCH read disk 3 JMS 578 ioring 32x2048K nohash: 138 MB/s, cpu 0.03s, latency mean 427.66 ms p99 488.92 ms
+BENCH read disk 3 JMS 578 ioring 4x8192K nohash: 137 MB/s, cpu 0.02s, latency mean 232.98 ms p99 253.96 ms
+BENCH peak memory 262 MB
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 222.68s
