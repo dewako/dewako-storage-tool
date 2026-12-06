@@ -351,18 +351,6 @@ pub fn grow_last(disk_number: u32) -> Result<String, String> {
     }
 }
 
-/// Whether automatic mounting of new volumes is turned off (mountvol /N).
-#[cfg(windows)]
-pub fn automount_off() -> bool {
-    crate::run_hidden("reg", &["query", r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr", "/v", "NoAutoMount"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("0x1"))
-        .unwrap_or(false)
-}
-#[cfg(not(windows))]
-pub fn automount_off() -> bool {
-    false
-}
-
 /// After a clone converted the partition table: Windows treats the copy's partitions,
 /// whose IDs it has never seen, as foreign and leaves their volumes hidden (MBR) or
 /// offline (GPT), so none is mounted. Clears hidden and brings them online, as

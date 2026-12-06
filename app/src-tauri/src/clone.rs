@@ -703,11 +703,7 @@ pub fn start_clone(
             begin("Waiting for Windows to mount the copy", 0);
             if let Err(e) = crate::native::show_volumes(target) {
                 mounted = false;
-                grown = format!(" Windows left the copy's volumes unmounted ({e}).");
-                if crate::native::automount_off() {
-                    grown += concat!(" Automatic mounting of new volumes is turned off on this computer (mountvol /N),",
-                        " and a converted copy's partitions are new to Windows, which can keep it from mounting them.");
-                }
+                grown = format!(" Windows left the copy's volumes unmounted ({e}). The copy is written and verified, but its files cannot be opened until Windows mounts it.");
             }
         }
         if finished && grow == Some(true) && online {

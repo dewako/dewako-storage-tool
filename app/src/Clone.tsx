@@ -278,6 +278,8 @@ export function CloneDrive({ drive }: { drive: Drive }) {
           <small>
             Partitions stay where they are; only the table and the IDs are new. Boot files are not converted: a copied
             Windows system disk will not start after a conversion. Use Windows' mbr2gpt for that.
+            {table === "mbr" &&
+              " In testing, Windows often left a copy converted to MBR with its volumes hidden, so its files could not be opened. The copy itself was always complete."}
           </small>
         )}
         {mode === "disk" && cloneMode !== "exact" && (

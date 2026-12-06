@@ -59,7 +59,7 @@ Converting changes only the table. Boot code and boot configuration are not migr
 - Partitions are never shrunk: the target must be large enough for the source's partitions as they are.
 - Update reads both disks in full; only the writes are saved.
 - I/O is a reader thread and a writer working on 8 MB pieces. Overlapped I/O completion ports and I/O rings were not adopted; see the measurements below.
-- With automatic mounting of new volumes turned off on the computer (`mountvol /N`), Windows may leave a converted copy's volumes hidden or offline, since its partitions are new to Windows. The app tries to show them, and if Windows refuses, the result says so; the copy itself is written and verified.
+- **GPT to MBR is unreliable on the test computer**: Windows often left the copy's volumes hidden, and refused to clear that ("Incorrect function"), from the app and from diskpart alike. The copy is written and verified, but its files cannot be opened until Windows mounts it. The cause is not known. It is not automatic mounting (it happened with automount on and off), not the clone made just before, and not the MBR being written raw (it also happened when Windows wrote the MBR itself). The app warns before this conversion and says so in the result when it happens.
 
 ## Tests
 
@@ -67,15 +67,14 @@ Unit tests (`cargo test` in `app/src-tauri`) cover the used-space maps of each f
 
 `testing/clone-engine.ps1` runs the end-to-end test `real_fast_clone` on two throwaway VHDX disks, never on a real one; the test refuses disks that are not virtual. It creates exFAT, FAT16, FAT32 and NTFS partitions with files on the source, then runs Smart, Update after changing files, Exact, and a conversion with Grow, checking files and running chkdsk on the copy after each.
 
-Results on 2026-12-06, Windows 11 Pro 26300 (build of this commit):
+Results on 2026-12-05 and 2026-12-06, Windows 11 Pro 26300, on throwaway VHDX disks:
 
-| Run | Smart, Update, Exact | Conversion with Grow |
-|---|---|---|
-| GPT source, to MBR, with benchmark | Pass: files and chkdsk clean | Pass: mounted, files and chkdsk clean, grown |
-| MBR source, to GPT | Pass | Pass: mounted, files and chkdsk clean, grown |
-| GPT source, to MBR, `testing/clone-engine.ps1` | Pass | Written and verified, but Windows left the volumes hidden: `NOT CHECKED` |
+| Conversion | Runs | Mounted, files and chkdsk clean, grown | Volumes left hidden: `NOT CHECKED` |
+|---|---|---|---|
+| MBR to GPT | 4 | 4 | 0 |
+| GPT to MBR | 13 | 2 | 11 |
 
-This computer has automatic mounting of new volumes turned off (`mountvol /N`). With it off, Windows sometimes left a converted copy's volumes hidden (MBR) or offline (GPT), and refused to clear that ("Incorrect function") from the app and from diskpart alike. The test then prints `NOT CHECKED` for that step's files and grow instead of passing it. Conversion has not been tested with automatic mounting on.
+Runs are counted from when the app began bringing a converted copy's volumes online; the way it does that changed between some runs. Smart, Update and Exact passed in every run, from both GPT and MBR sources. The GPT to MBR runs include two with automatic mounting of new volumes turned on (it is off on this computer) and one without the Exact clone before it; all three left the volumes hidden. A copy whose volumes were left hidden still passed the verify.
 
 ## Measurements
 
