@@ -46,7 +46,11 @@ const offlineWhy = (disk: Disk) =>
  */
 const share100 = (size: number, of: number) => 100 * Math.max(size / of, 0.08);
 
-type Menu = { x: number; y: number; disk: Disk; part?: Part; region?: Region };
+type Menu = {
+  x: number; y: number; disk: Disk; part?: Part; region?: Region;
+  /** MB a pending shrink of `part` gives up: the menu is for that space. */
+  freed?: number;
+};
 
 /** Partition types Windows treats as ordinary data. Anything else is protected. */
 const ORDINARY = ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"];
@@ -264,7 +268,7 @@ function Operation({ disk, part, region, start, size, setSize, onDone, onPlan }:
         {action === "create" && input("Size in MB", size, setSize,
           region ? `up to ${Math.floor(region.size / 1048576)} (all of it)` : "all free space")}
         {action === "split" && part && input("New partition size in MB", size, setSize,
-          part.free != null ? `up to about ${Math.floor(Math.max(0, part.free - 32 * 1048576) / 1048576)} (its free space)` : "")}
+          part.free != null ? `up to ${Math.floor(Math.max(0, part.free - 32 * 1048576) / 1048576)}` : "")}
         {action === "initialize" && select("Partition style", style, setStyle, ["GPT", "MBR"])}
       </div>
       {action === "resize" && part && <Resize disk={disk} part={part} value={size} onChange={setSize} />}
@@ -362,14 +366,14 @@ export default function Partitions() {
     setPicked({ disk: diskNumber, offset, region });
   };
 
-  function openMenu(e: React.MouseEvent, d: Disk, p?: Part, r?: Region) {
+  function openMenu(e: React.MouseEvent, d: Disk, p?: Part, r?: Region, freed?: number) {
     e.preventDefault();
     // A menu opened from the keyboard has no pointer position.
     const box = e.currentTarget.getBoundingClientRect();
     const x = Math.min(e.clientX || box.left, window.innerWidth - 260);
     const y = Math.min(e.clientY || box.bottom, window.innerHeight - 560);
     select(d.number, p?.offset ?? r?.offset ?? null, !!r);
-    setMenu({ x, y: Math.max(8, y), disk: d, part: p, region: r });
+    setMenu({ x, y: Math.max(8, y), disk: d, part: p, region: r, freed });
   }
 
   const properties = (d: Disk, p: Part) => setInfo({
@@ -492,10 +496,14 @@ export default function Partitions() {
               const selected = picked?.disk === d.number && picked.offset === p.offset;
               const resizable = selected && p.fs === "NTFS" && !blocked(d, p);
               const range = resizeRange(p, d.partitions, d.size);
-              const bytes = resizable && size ? Number(size) * 1048576 : p.size;
+              // The size box is this partition's new size, except for Split, where it is the new
+              // partition's size: this one keeps the rest.
+              const totalMb = Math.floor(p.size / 1048576);
+              const newMb = !resizable || !size ? null : start.action === "split" ? totalMb - Number(size) : Number(size);
+              const bytes = newMb != null ? newMb * 1048576 : p.size;
               // The edge follows the mouse: 300 px stands for the whole allowed range.
-              const shift = resizable && size && range.max > range.min
-                ? ((Number(size) - range.current) * 300) / (range.max - range.min) : 0;
+              const shift = newMb != null && range.max > range.min
+                ? ((newMb - range.current) * 300) / (range.max - range.min) : 0;
               const used = p.fs && p.free != null && p.size > 0 ? p.size - p.free : null;
               const share = (n: number, of: number) => `${((n / of) * 100).toFixed(1)}%`;
               return (
@@ -514,13 +522,20 @@ export default function Partitions() {
                     )}
                   </button>
                   {resizable && (
-                    <Edge disk={d} part={p} value={size} onChange={setSize}
-                      onStart={() => setStart((s) => (s.action === "resize" ? s : { action: "resize", n: s.n + 1 }))} />
+                    <Edge disk={d} part={p} value={newMb != null ? String(newMb) : ""} onChange={setSize}
+                      onStart={() => {
+                        // Dragging is a resize: the box then holds this partition's new size.
+                        if (start.action === "split" && newMb != null) setSize(String(newMb));
+                        setStart((s) => (s.action === "resize" ? s : { action: "resize", n: s.n + 1 }));
+                      }} />
                   )}
                   {shift < 0 && (
-                    <div className="freed" style={{ width: -shift }}>
+                    <button type="button" className="freed" style={{ width: -shift }}
+                      title="Click or right-click: create a partition in this space, or only shrink"
+                      onClick={(e) => { e.stopPropagation(); openMenu(e, d, p, undefined, totalMb - (newMb ?? totalMb)); }}
+                      onContextMenu={(e) => openMenu(e, d, p, undefined, totalMb - (newMb ?? totalMb))}>
                       <small>Free<br />{gb(p.size - bytes)}<br />{share(p.size - bytes, d.size)}</small>
-                    </div>
+                    </button>
                   )}
                 </Fragment>
               );
@@ -560,6 +575,24 @@ export default function Partitions() {
       })()}
       {menu && (
         <div className="menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+          {menu.freed != null && menu.part ? (
+            <>
+              <button role="menuitem" onClick={() => {
+                setSize(String(menu.freed));
+                setPopup(true);
+                setStart((s) => ({ action: "split", n: s.n + 1 }));
+              }}>
+                Create partition here ({gb(menu.freed * 1048576)})…
+              </button>
+              <button role="menuitem" onClick={() => {
+                setSize(String(Math.floor(menu.part!.size / 1048576) - menu.freed!));
+                setPopup(true);
+                setStart((s) => ({ action: "resize", n: s.n + 1 }));
+              }}>
+                Only shrink {name(menu.part)}, leave it unallocated…
+              </button>
+            </>
+          ) : <>
           {menu.part && <button role="menuitem" onClick={() => properties(menu.disk, menu.part!)}>Properties</button>}
           {menu.part?.letter && (
             <>
@@ -595,11 +628,19 @@ export default function Partitions() {
           )}
           {actionsFor(menu.disk, menu.part).map((a) => (
             <button key={a} role="menuitem" disabled={!!blocked(menu.disk, menu.part)}
-              onClick={() => { setSize(""); setPopup(true); setStart((s) => ({ action: a, n: s.n + 1 })); }}>
+              onClick={() => {
+                // A shrink dragged on this partition: Split takes the space it frees, Resize keeps it.
+                const total = menu.part ? Math.floor(menu.part.size / 1048576) : 0;
+                const dragged = !menu.part || !size ? 0 : start.action === "split" ? Number(size) : total - Number(size);
+                setSize(a === "split" && dragged > 0 ? String(dragged) : a === "resize" && dragged > 0 ? String(total - dragged) : "");
+                setPopup(true);
+                setStart((s) => ({ action: a, n: s.n + 1 }));
+              }}>
               {NAMES[a]}…
             </button>
           ))}
           {blocked(menu.disk, menu.part) && <small>{blocked(menu.disk, menu.part)}</small>}
+          </>}
         </div>
       )}
     </>

@@ -29,6 +29,8 @@ pre{font:13px/1.5 Consolas,monospace;overflow-x:auto;margin:8px 0}
 .map{display:grid;grid-template-columns:repeat(50,1fr);gap:2px;margin:10px 0}.map i{aspect-ratio:1;border-radius:2px}
 .key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
 .parts{display:flex;gap:4px;overflow-x:auto}.parts button{flex-basis:0;min-width:110px}
+/* The space a pending shrink frees: as wide as the drag, and clickable. */
+.parts button.freed{flex:none;min-width:0;padding:0;cursor:pointer}
 /* Unallocated space: hatched, so it does not read as a partition. */
 .parts button.free{background:repeating-linear-gradient(135deg,transparent 0 6px,color-mix(in srgb,currentColor 10%,transparent) 6px 12px);border-style:dashed}
 select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
