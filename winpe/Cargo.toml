@@ -1,0 +1,38 @@
+[package]
+name = "dewako-winpe"
+version = "0.1.0"
+description = "Dewako Storage Suite - recovery environment (WinPE) programs"
+edition = "2024"
+publish = false
+
+# The recovery environment is a build of its own, separate from the desktop app
+# (app/src-tauri): its own package, lock file, target folder and output, built by
+# recovery/Build-DewakoSuiteMedia.ps1 with the C runtime linked in (WinPE has no Visual
+# C++ runtime). Only the storage engine library (app_lib) is shared, so both use the
+# same, tested disk code.
+
+[[bin]]
+name = "dewako-launcher"
+path = "src/bin/dewako-launcher.rs"
+
+[[bin]]
+name = "dewako-recovery"
+path = "src/bin/dewako-recovery.rs"
+
+# The DSB console tool is the same program on Windows and in WinPE; its source stays
+# with the engine it drives, and this package builds its own WinPE copy of it.
+[[bin]]
+name = "dsb"
+path = "../app/src-tauri/src/bin/dsb.rs"
+
+[dependencies]
+app = { path = "../app/src-tauri" }
+serde_json = "1"
+zeroize = "1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

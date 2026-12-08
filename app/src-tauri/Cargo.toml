@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
-# The desktop app; `dsb` (src/bin/dsb.rs) is the recovery-environment console tool.
+# The desktop app, and `dsb` (src/bin/dsb.rs), its console tool. The recovery
+# environment (WinPE) is a separate build: see winpe/Cargo.toml.
 default-run = "app"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

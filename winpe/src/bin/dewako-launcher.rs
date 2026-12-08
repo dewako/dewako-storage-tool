@@ -1,7 +1,8 @@
 //! The Dewako Storage Suite desktop of the recovery environment (WinPE).
 //!
-//! A plain Win32 window, so it starts even where WebView2 does not. It opens the storage
-//! app, the `dsb` console, a command prompt and the five hardware diagnostic tools,
+//! Part of the WinPE build (winpe/), separate from the desktop app. A plain Win32 window,
+//! so it starts even where WebView2 does not. It opens the storage window
+//! (DewakoRecovery.exe), the `dsb` console, a command prompt and the five hardware diagnostic tools,
 //! shows the disks and the Windows installations it finds, and asks for a folder on a
 //! real disk for logs and journals (WinPE's X: is a RAM disk). It never writes to a disk
 //! by itself, except the log folder the user picks.
@@ -452,10 +453,9 @@ mod ui {
     }
 
     fn start_app(owner: Hwnd) {
-        // WebView2 does not run in WinPE (even with Windows' graphics DLLs added, its
-        // browser process quits at once), so the recovery environment uses the native
-        // storage window over the same engine.
-        let exe = home().join(if env::is_winpe() { "DewakoRecovery.exe" } else { "DewakoStorageSuite.exe" });
+        // The recovery environment's own storage window (a separate build from the desktop
+        // app, whose WebView2 window cannot run in WinPE).
+        let exe = home().join("DewakoRecovery.exe");
         if !exe.is_file() {
             message(owner, &format!("{} is missing from this image.", exe.display()), 0x10);
             return;
@@ -465,32 +465,9 @@ mod ui {
                 return;
             }
         }
-        if env::is_winpe() {
-            env::log("launch", json!({ "program": "recovery-gui" }));
-            if let Err(e) = Command::new(&exe).current_dir(home()).spawn() {
-                message(owner, &format!("The storage window did not start: {e}"), 0x10);
-            }
-            return;
-        }
-        let mut c = Command::new(&exe);
-        match webview2_folder() {
-            Some(f) => {
-                c.env("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &f);
-            }
-            None if env::is_winpe() => {
-                message(owner, "The graphical storage app needs the WebView2 runtime, which is not in this image.\n\nUse \"Storage console\" instead: it backs up, verifies and restores DSB archives with the same engine.", 0x30);
-                return;
-            }
-            None => {}
-        }
-        // WebView2 keeps its profile in a writable folder; in WinPE that is the RAM disk,
-        // which is fine for a browser cache.
-        if env::is_winpe() {
-            c.env("WEBVIEW2_USER_DATA_FOLDER", PathBuf::from(system_drive() + "\\").join(r"Temp\DewakoWebView2"));
-        }
-        env::log("launch", json!({ "program": "storage-app" }));
-        if let Err(e) = c.spawn() {
-            message(owner, &format!("The storage app did not start: {e}"), 0x10);
+        env::log("launch", json!({ "program": "recovery-gui" }));
+        if let Err(e) = Command::new(&exe).current_dir(home()).spawn() {
+            message(owner, &format!("The storage window did not start: {e}"), 0x10);
         }
     }
 

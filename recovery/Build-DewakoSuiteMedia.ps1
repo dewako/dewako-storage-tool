@@ -81,11 +81,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$app = Join-Path $repo 'app'
-$tauri = Join-Path $app 'src-tauri'
+$winpe = Join-Path $repo 'winpe'
 $product = 'Dewako Storage Suite'
 $label = 'DEWAKO_SUITE_X64'
-$version = (Select-String -Path (Join-Path $tauri 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+$version = (Select-String -Path (Join-Path $winpe 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
 $log = Join-Path $OutputDir "build-$stamp.log"
@@ -144,15 +143,15 @@ if ($UsbDisk -ge 0) {
 }
 
 # ============================================================ 2. programs
-$static = Join-Path $tauri 'target-recovery\release'
+# The recovery environment is its own build (winpe/), separate from the desktop app: the
+# desktop app is neither built nor put on the media.
+$static = Join-Path $winpe 'target\release'
 if (-not $SkipBuild) {
-    # The WebView2 storage app is not built for the image: WebView2 does not run in WinPE
-    # (docs/winpe/TEST-REPORT.md, 5a). DewakoRecovery.exe is the storage window there.
-    Step 'Building DewakoRecovery.exe, dsb.exe and DewakoLauncher.exe (C runtime linked in: WinPE has no Visual C++ runtime)'
-    Push-Location $tauri
+    Step 'Building the WinPE programs: DewakoRecovery.exe, dsb.exe, DewakoLauncher.exe (C runtime linked in: WinPE has no Visual C++ runtime)'
+    Push-Location $winpe
     try {
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
-        Run 'cargo' @('build', '--release', '--bin', 'dsb', '--bin', 'dewako-launcher', '--bin', 'dewako-recovery', '--target-dir', 'target-recovery')
+        Run 'cargo' @('build', '--release')
     } finally { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue; Pop-Location }
 }
 $programs = [ordered]@{

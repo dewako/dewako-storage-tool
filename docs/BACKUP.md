@@ -346,8 +346,8 @@ $env:DEWAKO_BACKUP_DISK = "N"; cargo test --release --lib real_ -- --ignored --n
 ```
 
 The benchmark test also needs `DEWAKO_BENCH_FOLDER` set to a folder on that VHD.
-Recovery `dsb.exe`:
+Recovery `dsb.exe` (built by the separate WinPE package, `winpe/`, with the other WinPE programs):
 
 ```powershell
-$env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release --bin dsb --target-dir target-recovery
+cd winpe; $env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release
 ```

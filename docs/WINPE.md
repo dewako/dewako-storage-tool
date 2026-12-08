@@ -35,6 +35,20 @@ ISO / USB (label DEWAKO_SUITE_X64)
     └── WebView2\    WebView2 runtime, only with -WebView2Runtime (it does not run in plain WinPE)
 ```
 
+### Two separate builds
+
+| | Desktop app | Recovery environment (WinPE) |
+|---|---|---|
+| Package | `app/src-tauri` (Tauri, WebView2) | `winpe/` (its own `Cargo.toml`, lock file and `target/`) |
+| Programs | `app.exe`, `dsb.exe` | `DewakoLauncher.exe`, `DewakoRecovery.exe`, `dsb.exe` |
+| Built by | `npm run tauri build` | `recovery/Build-DewakoSuiteMedia.ps1` (`cargo build --release` in `winpe/`, static C runtime) |
+| Ships as | the Windows app | the ISO / USB stick only |
+
+Neither build contains the other's programs: the desktop app is not on the media, and
+the launcher and recovery window are not in the desktop app. What they share is the
+storage engine library (`app_lib`), so both run the same tested disk code, and the
+source of the `dsb` console tool.
+
 One engine: WinPE is Windows, so the app's existing backend (disk and volume IOCTLs,
 VHDX, DSB, NTFS resize, partition tables) runs unchanged. What differs in WinPE is decided
 in [`environment.rs`](../app/src-tauri/src/environment.rs):
@@ -62,7 +76,7 @@ passphrase, key-encryption keys) are removed before anything is written; this is
 
 ### The launcher
 
-`DewakoLauncher.exe` (`app/src-tauri/src/bin/dewako-launcher.rs`) is a plain Win32 window
+`DewakoLauncher.exe` (`winpe/src/bin/dewako-launcher.rs`) is a plain Win32 window
 so that something always works even when WebView2 or .NET do not:
 
 * **Open Dewako Storage Suite** – in WinPE it starts the native storage window
@@ -84,7 +98,7 @@ was connected.
 
 ### The storage window (`DewakoRecovery.exe`)
 
-`app/src-tauri/src/bin/dewako-recovery.rs`: a plain Win32 window (user32/gdi32 only;
+`winpe/src/bin/dewako-recovery.rs`: a plain Win32 window (user32/gdi32 only;
 comctl32 and comdlg32 are loaded when present, for the progress bar and file dialogs).
 It calls the engine directly (`app_lib::backup::engine`, `app_lib::ops`), so the request
 checks are the app's own. Pages:
@@ -127,7 +141,7 @@ Prerequisites (free, from Microsoft; the script installs nothing):
 
 1. Windows ADK with **Deployment Tools** – `winget install --id Microsoft.WindowsADK -e`
 2. **WinPE add-on** of the same version – `winget install --id Microsoft.WindowsADK.WinPEAddon -e`
-3. Node.js, Rust (MSVC) as for the normal app build.
+3. Rust (MSVC). Node.js is not needed: the desktop app is not part of this build.
 4. Not useful in plain WinPE (see the note at the top): a **fixed-version WebView2 runtime** (x64) from
    <https://developer.microsoft.com/microsoft-edge/webview2/> (“Fixed Version”), unpacked.
    The Evergreen runtime folder of an installed PC also works for testing, but a release
