@@ -78,6 +78,37 @@ On the disk Windows runs from (installed Windows, not the recovery environment):
   3. The shrink is committed only if the space is empty.
   4. Then the partition entry is shortened.
 - **NTFS grow:** the entry is lengthened into free space directly after it, then `FSCTL_EXTEND_VOLUME`.
+- **exFAT shrink and grow** (`exfatresize.rs`; Windows cannot resize exFAT at all). Offline, through
+  `\\.\PhysicalDriveN`. Resize, "Create partition here" and Extend all use it:
+  1. Read the whole file system: both boot regions and their checksums, the FAT, the allocation bitmap,
+     the up-case table and every directory, following each file's chain (or its contiguous run when the
+     NoFatChain flag is set). The resize is refused on a dirty volume, TexFAT (two FATs), vendor
+     allocation entries, an unknown critical entry, or any cluster that is claimed twice, marked bad,
+     used but not in the bitmap, or past the end.
+  2. Plan the new geometry. A smaller volume keeps every cluster below the new end and gives the others
+     free clusters lower down. A larger volume gets a FAT for the new cluster count; when that FAT no
+     longer fits before the cluster heap, the heap start moves up and every cluster is renumbered (its
+     bytes stay where they are). The bitmap is resized, file chains are rewritten (NoFatChain is kept
+     only for runs that are still contiguous) and each changed file entry set gets its checksum again.
+  3. Take the volume offline: dismount and lock it.
+  4. Copy the clusters that move, only into clusters that are free in both the old and the new layout,
+     then read each one back and compare. Until here the old file system is untouched.
+  5. Save an undo record (`exfat-undo` in the app's data folder): the current bytes of every sector about
+     to change.
+  6. Make both boot sectors unmountable (`RESIZING`), then write the FAT, the directories, the bitmap and
+     finally both boot regions. Remove the undo record.
+  7. Change the partition entry, after the file system in both directions: a grown file system is written
+     into the free space after the partition first. So Windows never re-adds the volume half-way, and an
+     interrupted resize leaves either the old file system in the old partition (with its undo record) or the
+     new one waiting only for its table entry. Running the same resize again finishes it.
+  8. Bring the volume back. Windows brings a re-added volume back offline after a table rewrite (seen every
+     time on the test VHDs, for NTFS as well), so it is put online and given its drive letter again, or a
+     free one if another volume took that letter in the meantime.
+
+  If a write fails after the undo record is saved, the saved sectors are written straight back. If that
+  fails too, the Partitions screen (desktop) and **Interrupted jobs** (recovery media) list the record and
+  offer **Roll back**, which checks that it is the same disk first. On the Windows disk, exFAT is not
+  resized: changes there go only through Windows' storage service, which cannot resize exFAT.
 - **Move (NTFS, FAT12/16/32, exFAT):**
   1. Lock the volume (`FSCTL_LOCK_VOLUME`). This fails if any file is open, and then nothing has changed.
   2. Dismount the volume.
@@ -103,7 +134,7 @@ table in the app with **What can be done with each file system**.
 |---|---|---|---|---|---|---|---|---|---|
 | NTFS | ✓ | ✓ | ✓ | ✓ online | ✓ online | ✓ offline | ✓ | ✓ | ✓ |
 | FAT12/16/32 | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ offline | ✓ | ✓ | ✓ |
-| exFAT | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ offline | ✓ | ✓ | ✓ |
+| exFAT | ✓ | ✓ | ✓ | ✓ offline | ✓ offline | ✓ offline | ✓ | ✓ | ✓ |
 | BitLocker | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Unknown | ✗ (only delete and format are offered) | | | | | | | | |
 
@@ -124,6 +155,9 @@ tests are `#[ignore]` and refuse any disk whose model is not "Virtual Disk".
 | Journal: atomic records, decisions after interruption | `opjournal::records_are_written_atomically_and_reloaded`, `interrupted_moves`, `interrupted_resizes_formats_and_others` |
 | Whole engine on a real (virtual) disk | `engine::real_plan_engine`, run on a 4 GB VHDX (details below) |
 | Process killed mid-move, then resumed by a new process | `engine::real_crash_during_move` |
+| exFAT shrink (files moved down), grow past the FAT's room (heap moved, every cluster renumbered), refusals (too small, dirty, TexFAT, foreign), an interrupted resize undone byte for byte | `exfatresize::a_volume_with_files_at_the_end_shrinks_and_keeps_every_byte`, `growing_past_the_fats_room_moves_the_heap_and_renumbers_everything`, `too_small_is_refused_before_anything_is_written`, `dirty_texfat_and_foreign_volumes_are_refused`, `an_interrupted_resize_is_undone_exactly` |
+| exFAT resize and split on a real (virtual) disk | `partition::real_exfat_resize` on a 1 GB VHDX, volume formatted by Windows with 4, 32, 64 and 128 KB clusters: 300 long-named files in one folder (several clusters), nested folders, a volume filled then every other file freed, a 40 MB file written into the holes (fragmented, FAT chain). Shrink to 40 MB above the used space, grow to 900 MB (with 4 KB and 32 KB clusters the FAT outgrew its room and the heap moved), then split off 100 MB as NTFS. After each step `chkdsk` exits 0 and all 450–475 files are byte-identical; no undo record is left |
+| Rolling back an interrupted exFAT resize on a real (virtual) disk | `partition::real_exfat_rollback`: run after a grow that failed during development (see below); Windows mounted it again as the 280 MB exFAT it was before, listing all 475 files (their contents were not compared, and `chkdsk` stopped early because the partition was still the grown size and its last sector held an old NTFS backup boot sector; the redesigned order below no longer leaves a partition larger than its file system) |
 
 `real_plan_engine` on the VHDX covers these plans:
 1. Create NTFS, exFAT, FAT32 and exFAT partitions.
@@ -205,8 +239,9 @@ No measurements on a physical disk are given, because no destructive test was ru
 - **No WinPE or boot-time mode.** Operations that need the volume offline, such as moving the Windows volume
   or any volume with open files, are refused with an explanation; they are not scheduled for a restart. The
   Windows (system) disk stays locked as before.
-- **FAT12/16/32 and exFAT cannot shrink or grow.** That needs the FAT, and for exFAT the bitmap, rebuilt.
-  They can be moved.
+- **FAT12/16/32 cannot shrink or grow.** That needs the FAT rebuilt. They can be moved.
+- **exFAT with TexFAT (two FATs) or vendor allocation entries** is refused for resizing, as is a volume
+  marked dirty. Check it with Windows first.
 - **Logical MBR partitions cannot be moved or resized.** They are detected and validated, and the planner
   marks them.
 - **BitLocker volumes:** detected only. Suspend or remove BitLocker in Windows first.
@@ -226,3 +261,15 @@ These came from read-only analysis of the attached drives. Nothing was changed o
 - **Disk 2 (USB JMS578):** its large NTFS partition (475.7 GB as the app shows it) has **no NTFS backup boot sector**. That copy was made
   by an older version of this app's clone. The current clone copies the backup boot sector. Re-clone that
   copy, or repair it with `chkdsk`, if you need it to be fully valid.
+
+These came from the exFAT resize tests on virtual disks:
+
+- **A re-added volume comes back offline.** After its partition entry is rewritten, Windows re-added the
+  volume offline on every run (exFAT and NTFS alike), so it had no file system and no drive letter. Raw
+  writes to an offline volume's sectors fail with "device not ready". The app now brings such a volume
+  online and gives it its letter back after every table change, and before writing to it.
+- **Growing exFAT with the table first** raced Windows re-adding the volume, and the writes failed. Grow now
+  writes the file system first, into the free space after the partition, then the table.
+- **Raw disk writes need an aligned buffer.** The first rollback failed with "the parameter is incorrect"
+  because the saved bytes were written straight from the undo file's buffer, at an odd address. Each range
+  is now copied into a buffer of its own first.

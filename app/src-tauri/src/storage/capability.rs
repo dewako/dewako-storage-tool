@@ -76,12 +76,15 @@ pub fn support(fs: FsKind, c: Capability) -> Support {
         (k, Validation) if k.is_fat() => yes(c, true, "Boot sector geometry, FAT32 backup boot sector and FSInfo, every FAT copy against the first, and the media byte."),
         (k, AllocationAnalysis) if k.is_fat() => yes(c, true, "Every FAT entry read from the disk."),
         (FsKind::ExFat, AllocationAnalysis) => yes(c, true, "The allocation bitmap read from the disk."),
-        (k, Shrink) if k.is_fat() || k == FsKind::ExFat => no(c, "Not offered: shrinking FAT or exFAT means rewriting the FAT (and for exFAT the allocation bitmap and up-case table placement), which this app does not do yet."),
-        (k, Expand) if k.is_fat() || k == FsKind::ExFat => no(c, "Not offered: growing FAT or exFAT means rebuilding the FAT for more clusters, which this app does not do yet. Windows cannot extend them either."),
+        (FsKind::ExFat, Shrink) => yes(c, false, "Offline: the volume is locked and dismounted; clusters past the new end are copied into free clusters lower down and read back, then an undo record of every metadata sector about to change is saved, both boot sectors are made unmountable, and the FAT, directories, allocation bitmap and boot regions are rewritten. Refused on a dirty volume, TexFAT, vendor allocations or any inconsistency found while reading it."),
+        (FsKind::ExFat, Expand) => yes(c, false, "Offline: the partition grows into free space directly after it, then the file system is rebuilt for the larger cluster count; when the FAT needs more room, the cluster heap start moves and every cluster number is rewritten. Windows cannot extend exFAT."),
+        (k, Shrink) if k.is_fat() => no(c, "Not offered: shrinking FAT means rewriting the FAT, which this app does not do yet."),
+        (k, Expand) if k.is_fat() => no(c, "Not offered: growing FAT means rebuilding the FAT for more clusters, which this app does not do yet. Windows cannot extend it either."),
         (k, Move) if k.is_fat() || k == FsKind::ExFat => yes(c, false, "Offline: the same verified sector copy as NTFS. FAT and exFAT address everything relative to the volume start; the boot sector's record of the partition start is updated (exFAT boot checksums resealed)."),
         (k, MetadataPreservation) if k.is_fat() || k == FsKind::ExFat => yes(c, false, "A move copies every sector unchanged."),
         (k, Verification) if k.is_fat() || k == FsKind::ExFat => yes(c, true, "The partition table read back and the file system validated again at its new place."),
-        (k, Recovery) if k.is_fat() || k == FsKind::ExFat => yes(c, false, "An interrupted move resumes from its last verified point."),
+        (FsKind::ExFat, Recovery) => yes(c, false, "An interrupted move resumes from its last verified point; an interrupted resize is rolled back exactly from its undo record (Partitions screen or Interrupted jobs)."),
+        (k, Recovery) if k.is_fat() => yes(c, false, "An interrupted move resumes from its last verified point."),
 
         (FsKind::BitLocker, Detection) => yes(c, true, "Recognised by its boot sector."),
         (FsKind::BitLocker, _) => no(c, "Encrypted volumes are protected: suspend or remove BitLocker in Windows first."),
@@ -118,9 +121,12 @@ mod tests {
         assert!(supported(FsKind::Ntfs, Capability::Shrink));
         assert!(supported(FsKind::Ntfs, Capability::Expand));
         assert!(supported(FsKind::Ntfs, Capability::Move));
+        // exFAT resizes offline through exfatresize; FAT does not resize at all.
+        assert_eq!(support(FsKind::ExFat, Capability::Shrink).level, Level::Supported);
+        assert_eq!(support(FsKind::ExFat, Capability::Expand).level, Level::Supported);
         for k in [FsKind::Fat12, FsKind::Fat16, FsKind::Fat32, FsKind::ExFat] {
-            assert!(!supported(k, Capability::Shrink), "{k:?}");
-            assert!(!supported(k, Capability::Expand), "{k:?}");
+            assert_eq!(supported(k, Capability::Shrink), k == FsKind::ExFat, "{k:?}");
+            assert_eq!(supported(k, Capability::Expand), k == FsKind::ExFat, "{k:?}");
             assert!(supported(k, Capability::Move), "{k:?}");
             assert!(supported(k, Capability::Validation), "{k:?}");
         }

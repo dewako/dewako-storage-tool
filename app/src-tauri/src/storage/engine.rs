@@ -798,6 +798,12 @@ fn resume(rec: &mut Record) -> Result<(), String> {
             let target = Target { disk: n, number: b.number, offset: b.offset, windows_id: rec.disk.windows_id.clone() };
             let found = snapshot(&layout).into_iter().find(|p| p.offset == b.offset).ok_or("The partition is not in the table.")?;
             let target = Target { number: found.number, ..target };
+            let sector = native::sector_size(&disk)?;
+            if native::is_exfat(&disk, target.offset, sector) {
+                // The exFAT resize skips whatever half is done already.
+                drop(disk);
+                return native::resize_staged(&target, length, &mut |s| stage(rec, s));
+            }
             if rec.stage == "fs-shrunk" {
                 let index = native::find(&layout, &target)?;
                 let letters = native::volume_on(&target).map(|v| v.1).unwrap_or_default();

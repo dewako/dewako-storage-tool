@@ -998,17 +998,29 @@ mod ui {
 
     fn refresh_jobs() {
         let mut jobs = engine::backup_interrupted();
+        // exFAT resizes that stopped part-way: Continue rolls them back from their undo record.
+        for u in ops::exfat_pending().as_array().into_iter().flatten() {
+            let mut u = u.clone();
+            u["kind"] = "exfat".into();
+            jobs.push(u);
+        }
         let mut lines: Vec<String> = jobs
             .iter()
-            .map(|j| format!("{}  {}  {}", j["kind"].as_str().unwrap_or(""), j["id"].as_str().unwrap_or(""), j["partial"].as_str().or(j["request"]["archive"].as_str()).unwrap_or("")))
+            .map(|j| match j["kind"].as_str() {
+                Some("exfat") => format!("exFAT resize  disk {}  {}  (Continue rolls it back)", j["disk"], j["what"].as_str().unwrap_or("")),
+                _ => format!("{}  {}  {}", j["kind"].as_str().unwrap_or(""), j["id"].as_str().unwrap_or(""), j["partial"].as_str().or(j["request"]["archive"].as_str()).unwrap_or("")),
+            })
             .collect();
         let c = ops::clone_interrupted();
         let mut t = String::from("Backups and restores can be continued from where they stopped. A restore continues only on the same disk, after its written data is read back and found unchanged.");
         if !c.is_null() {
             t += &format!("\r\nAn interrupted clone was found ({}): its target is incomplete. Start the clone again on the Clone page.", c["title"].as_str().unwrap_or(""));
         }
+        if jobs.iter().any(|j| j["kind"] == "exfat") {
+            t += "\r\nAn interrupted exFAT resize leaves its volume unmountable until it is rolled back: select it and press Continue.";
+        }
         if jobs.is_empty() {
-            lines.push("(no interrupted backups or restores)".into());
+            lines.push("(no interrupted backups, restores or exFAT resizes)".into());
         }
         list_fill(ID_J_LIST, &lines);
         set_text(ID_J_TEXT, &t);
@@ -1023,6 +1035,18 @@ mod ui {
             return error("Select an interrupted job first.");
         };
         let id = j["id"].as_str().unwrap_or("").to_string();
+        if j["kind"] == "exfat" {
+            if !ask(&format!("Roll back the {} on disk {}?\n\nThe saved file system sectors are written back, so the volume is exactly as it was before the resize.", j["what"].as_str().unwrap_or("exFAT resize"), j["disk"])) {
+                return;
+            }
+            match ops::exfat_rollback(&id) {
+                Ok(text) => {
+                    message(&text, 0x40);
+                }
+                Err(e) => error(&e),
+            }
+            return refresh_jobs();
+        }
         let pw = take_secret(ID_J_PW);
         if j["kind"] == "backup" {
             begin(Active::Job, "Continue backup");

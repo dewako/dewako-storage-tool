@@ -56,6 +56,18 @@ fn filesystem(request: &Request, size_bytes: u64) -> Result<(String, String), St
     Ok((fs, label))
 }
 
+/// NTFS resizes through Windows' NTFS driver; exFAT, which Windows cannot resize, through
+/// this app's own exFAT code, which needs raw access: not on the Windows disk, where only
+/// Windows' storage service changes the table.
+fn resizable(partition: &Value, windisk: bool, what: &str) -> Result<(), String> {
+    match partition["fs"].as_str() {
+        Some("NTFS") => Ok(()),
+        Some("exFAT") if !windisk => Ok(()),
+        Some("exFAT") => Err(format!("On the Windows disk only NTFS partitions can be {what}.")),
+        _ => Err(format!("Only NTFS and exFAT partitions can be {what}.")),
+    }
+}
+
 fn check_label(label: &str, max: usize) -> Result<(), String> {
     let allowed = |c: char| c.is_alphanumeric() || " _-".contains(c);
     if label.chars().count() > max || !label.chars().all(allowed) {
@@ -176,7 +188,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
                 None => disk["largest_free"].as_u64().unwrap_or(0),
             };
             if free < 8 << 20 {
-                return Err("There is no unallocated space on this disk. Shrink or delete a partition first, or use \"Create partition here\" on an NTFS partition.".into());
+                return Err("There is no unallocated space on this disk. Shrink or delete a partition first, or use \"Create partition here\" on an NTFS or exFAT partition.".into());
             }
             let size = match request.size_mb {
                 Some(mb) => mb.checked_mul(1 << 20).ok_or("That size is too large.")?,
@@ -270,9 +282,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             "$null = $p"
         }
         "resize" => {
-            if partition["fs"] != "NTFS" {
-                return Err("Only NTFS partitions can be resized.".into());
-            }
+            resizable(partition, windisk, "resized")?;
             let bytes = request
                 .size_mb
                 .and_then(|mb| mb.checked_mul(1 << 20))
@@ -286,9 +296,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             "Resize-Partition -InputObject $p -Size ([uint64]$env:P_SIZE)"
         }
         "split" => {
-            if partition["fs"] != "NTFS" {
-                return Err("Only an NTFS partition can give up space for a new one.".into());
-            }
+            resizable(partition, windisk, "split to make a new one")?;
             let bytes = request
                 .size_mb
                 .and_then(|mb| mb.checked_mul(1 << 20))
@@ -343,6 +351,18 @@ fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process::Outp
 #[tauri::command(async)]
 pub fn disk_layout() -> Result<Value, String> {
     Ok(crate::disks::layout())
+}
+
+/// exFAT resizes that were interrupted, for the banner on the Partitions screen.
+#[tauri::command]
+pub fn exfat_pending() -> Vec<crate::exfatresize::Undo> {
+    crate::native::exfat_pending()
+}
+
+/// Puts back what an interrupted exFAT resize changed, from its undo record.
+#[tauri::command(async)]
+pub fn exfat_rollback(id: String) -> Result<String, String> {
+    crate::native::exfat_rollback(&id)
 }
 
 /// What the running change is doing, for the screen: {"step", "seconds"}.
@@ -1073,6 +1093,170 @@ mod tests {
         let new = mounted(new["offset"].as_u64().unwrap());
         assert_eq!(new["label"], "Split");
         chkdsk(&new);
+    }
+
+    /// Rolls back every interrupted exFAT resize left by a failed `real_exfat_resize`.
+    #[test]
+    #[ignore]
+    fn real_exfat_rollback() {
+        for u in crate::exfatresize::pending() {
+            println!("{}: {:?}", u.what, crate::native::exfat_rollback(&u.id));
+        }
+        assert!(crate::exfatresize::pending().is_empty());
+    }
+
+    /// exFAT resize and split end to end, on an empty spare or virtual disk of about 1 GB.
+    /// The volume is formatted by Windows and filled with nested folders, a folder big
+    /// enough to span clusters, files freed all over it and a large file written into the
+    /// holes (so it is fragmented, with a FAT chain). It is shrunk (moving files down),
+    /// grown far enough that the FAT needs more room (moving the heap and renumbering
+    /// every cluster), and split. chkdsk must stay clean and every file read back the
+    /// same. Run elevated with DEWAKO_PART_DISK set:
+    /// `cargo test real_exfat_resize -- --ignored --nocapture --test-threads 1`.
+    #[test]
+    #[ignore]
+    fn real_exfat_resize() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let model = disk()["model"].as_str().unwrap_or("").to_string();
+        assert!(model.contains("Virtual Disk"), "disk {number} is \"{model}\", not a virtual disk: refusing to erase it");
+        let run = |action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
+            let d = disk();
+            let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
+                partition: part.and_then(|p| p["number"].as_u64()), offset: part.and_then(|p| p["offset"].as_u64()),
+                confirm: "yes".into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<7} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result
+        };
+        let mounted = |offset: u64| {
+            for _ in 0..120 {
+                if let Some(p) = disk()["partitions"].as_array().unwrap().iter()
+                    .find(|p| p["offset"].as_u64() == Some(offset) && p["letter"] != "" && p["fs"] != "") {
+                    return p.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} never mounted with a letter: {}", disk()["partitions"]);
+        };
+        let root = |p: &Value| format!("{}:\\", p["letter"].as_str().unwrap());
+        let content = |i: usize, len: usize| (0..len).map(|b| (b * 31 + i * 7 + b / 4093) as u8).collect::<Vec<u8>>();
+        // The exFAT layout, from the volume's boot sector: (cluster size, FAT length, heap start).
+        let geometry = |p: &Value| {
+            let mut boot = vec![0u8; 512];
+            let volume = std::fs::File::open(format!(r"\\.\{}:", p["letter"].as_str().unwrap())).ok()?;
+            std::os::windows::fs::FileExt::seek_read(&volume, &mut boot, 0).ok()?;
+            let g = crate::exfatresize::geometry(&boot).ok()?;
+            Some((g.cs, g.fat_len, g.heap))
+        };
+        let chkdsk = |p: &Value| {
+            println!("        {} {} {} MB, {} MB free, exFAT (cluster, FAT, heap) {:?}", p["letter"], p["fs"], p["size"].as_u64().unwrap() >> 20,
+                p["free"].as_u64().unwrap_or(0) >> 20, if p["fs"] == "exFAT" { geometry(p) } else { None });
+            let out = std::process::Command::new("chkdsk").arg(&root(p)[..2]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(0), "{text}");
+        };
+        // Every file kept, by path under the root, with its content.
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let same = |p: &Value, files: &[(String, Vec<u8>)]| {
+            for (path, data) in files {
+                let got = std::fs::read(format!("{}{path}", root(p))).unwrap_or_else(|e| panic!("{path}: {e}"));
+                assert!(&got == data, "{path} changed");
+            }
+        };
+        while let Some(p) = disk()["partitions"].as_array().unwrap().first().cloned() {
+            run("delete", Some(&p), &|r| r.confirm = "protected".into()).unwrap();
+        }
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (Some(400), Some("exFAT".into()), Some("ExResize".into()))).unwrap();
+        let offset = disk()["partitions"].as_array().unwrap().iter()
+            .find(|p| ordinary(p["type"].as_str().unwrap())).unwrap()["offset"].as_u64().unwrap();
+        let p = mounted(offset);
+        // Windows' own formatter, as on a real drive; DEWAKO_EXFAT_CLUSTER picks the
+        // cluster size (small clusters make the FAT outgrow its room sooner).
+        let unit = std::env::var("DEWAKO_EXFAT_CLUSTER").map(|c| format!(" -AllocationUnitSize {c}")).unwrap_or_default();
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!("Format-Volume -DriveLetter {} -FileSystem exFAT -NewFileSystemLabel ExResize -Force{unit}",
+                &root(&p)[..1])])
+            .output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let p = mounted(offset);
+        let r = root(&p);
+        std::fs::create_dir_all(format!("{r}data\\deep\\deeper\\deepest")).unwrap();
+        std::fs::create_dir_all(format!("{r}data\\many")).unwrap();
+        // A folder of 300 entries with long names spans several clusters.
+        for i in 0..300 {
+            let path = format!("data\\many\\a file with a rather long name number {i:04}.txt");
+            let data = content(i, 100 + i * 13);
+            std::fs::write(format!("{r}{path}"), &data).unwrap();
+            files.push((path, data));
+        }
+        // Fill the volume, then free every other file, so files are left all over it.
+        let mut written = Vec::new();
+        for i in 0..400 {
+            let dir = ["data", "data\\deep", "data\\deep\\deeper", "data\\deep\\deeper\\deepest"][i % 4];
+            let path = format!("{dir}\\file{i}.bin");
+            let data = content(i, (i % 7 + 1) * 300_000);
+            if std::fs::write(format!("{r}{path}"), &data).is_err() {
+                let _ = std::fs::remove_file(format!("{r}{path}"));
+                break;
+            }
+            written.push((i, path, data));
+        }
+        for (i, path, data) in written {
+            if i % 2 == 1 {
+                std::fs::remove_file(format!("{r}{path}")).unwrap();
+            } else {
+                files.push((path, data));
+            }
+        }
+        // A large file written into the holes: fragmented, so it has a FAT chain.
+        let big = content(9999, 40 << 20);
+        std::fs::write(format!("{r}data\\fragmented.bin"), &big).unwrap();
+        files.push(("data\\fragmented.bin".into(), big));
+        println!("        {} files kept", files.len());
+        chkdsk(&mounted(offset));
+        same(&mounted(offset), &files);
+
+        let p = mounted(offset);
+        assert!(run("resize", Some(&p), &|r| r.size_mb = Some(20)).is_err(), "too small must be refused");
+        same(&mounted(offset), &files);
+        let used = (p["size"].as_u64().unwrap() - p["free"].as_u64().unwrap()) >> 20;
+        let target = used + 40;
+        run("resize", Some(&p), &|r| r.size_mb = Some(target)).unwrap();
+        let p = mounted(offset);
+        assert_eq!(p["size"].as_u64().unwrap() >> 20, target);
+        chkdsk(&p);
+        same(&p, &files);
+        // Far enough that the FAT outgrows its room: the heap moves.
+        run("resize", Some(&p), &|r| r.size_mb = Some(900)).unwrap();
+        let p = mounted(offset);
+        assert_eq!(p["size"].as_u64().unwrap() >> 20, 900);
+        assert!(p["free"].as_u64().unwrap() >> 20 > 900 - target - 20, "the file system did not grow: {p}");
+        chkdsk(&p);
+        same(&p, &files);
+        // Still writable after both.
+        std::fs::write(format!("{}data\\after.bin", root(&p)), content(77, 5 << 20)).unwrap();
+        files.push(("data\\after.bin".into(), content(77, 5 << 20)));
+        // Fill the rest of the disk, then make room for a new partition out of this one.
+        run("create", None, &|r| (r.size_mb, r.fs, r.label) = (None, Some("NTFS".into()), Some("Rest".into()))).unwrap();
+        let p = mounted(offset);
+        run("split", Some(&p), &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Split".into()))).unwrap();
+        let p = mounted(offset);
+        assert!(p["size"].as_u64().unwrap() >> 20 <= 800);
+        chkdsk(&p);
+        same(&p, &files);
+        let new = disk()["partitions"].as_array().unwrap().iter()
+            .find(|q| q["offset"].as_u64().unwrap() > offset && q["size"].as_u64().unwrap() >> 20 == 100).cloned()
+            .expect("the new 100 MB partition");
+        let new = mounted(new["offset"].as_u64().unwrap());
+        assert_eq!(new["label"], "Split");
+        chkdsk(&new);
+        assert!(crate::exfatresize::pending().is_empty(), "an undo record was left behind");
     }
 
     /// The clone engine end to end, on two empty spare or virtual disks: the source

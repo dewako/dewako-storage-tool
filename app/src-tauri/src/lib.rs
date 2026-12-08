@@ -9,6 +9,7 @@ mod native;
 mod fsformat;
 mod ntfs;
 mod volresize;
+mod exfatresize;
 mod fastcopy;
 mod diskio;
 #[cfg(windows)]
@@ -68,6 +69,16 @@ pub mod ops {
     /// What the running partition change is doing: {"step", "seconds"}.
     pub fn partition_step() -> Option<Value> {
         crate::partition::partition_step()
+    }
+
+    /// exFAT resizes that were interrupted, each with its undo record.
+    pub fn exfat_pending() -> Value {
+        serde_json::to_value(crate::native::exfat_pending()).unwrap_or(Value::Null)
+    }
+
+    /// Puts back what an interrupted exFAT resize changed.
+    pub fn exfat_rollback(id: &str) -> Result<String, String> {
+        crate::native::exfat_rollback(id)
     }
 }
 
@@ -530,6 +541,8 @@ pub fn run() {
             partition::apply_partition,
             partition::partition_step,
             partition::partition_tool,
+            partition::exfat_pending,
+            partition::exfat_rollback,
             speedtest::start_speed_test,
             speedtest::speed_test_status,
             speedtest::stop_speed_test,

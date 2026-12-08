@@ -405,7 +405,11 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
                 if let Some(why) = bounds(disk, p.offset, *length).or_else(|| collides(disk, p.offset, *length, &key)) {
                     issue!("resize-room", format!("It cannot grow that far: {why}. A partition grows only into free space directly after it."));
                 }
-                s.consequences.push("The partition grows into the free space after it, then NTFS extends into it. Files stay where they are.".into());
+                s.consequences.push(if fs == FsKind::ExFat {
+                    "The partition grows into the free space after it, then the volume is taken offline and its exFAT tables are rebuilt for the new size.".into()
+                } else {
+                    "The partition grows into the free space after it, then NTFS extends into it. Files stay where they are.".into()
+                });
             } else {
                 match p.min_length {
                     Some(min) if *length < min => issue!(
@@ -416,10 +420,17 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
                     _ => {}
                 }
                 s.moves = used_past(&p, *length);
-                s.consequences.push(format!(
-                    "NTFS moves the files in the space given up ({} estimated) into free space lower down, then shrinks. If anything cannot be moved, nothing changes.",
-                    size(s.moves)
-                ));
+                s.consequences.push(if fs == FsKind::ExFat {
+                    format!(
+                        "The volume is taken offline; the data in the space given up ({} estimated) is copied lower down and checked, then the exFAT tables are rewritten. An undo record is kept until it is done.",
+                        size(s.moves)
+                    )
+                } else {
+                    format!(
+                        "NTFS moves the files in the space given up ({} estimated) into free space lower down, then shrinks. If anything cannot be moved, nothing changes.",
+                        size(s.moves)
+                    )
+                });
             }
             if s.issues.is_empty() {
                 disk.parts[index].length = *length;
@@ -631,7 +642,6 @@ mod tests {
     #[test]
     fn unsupported_and_unsafe_operations_are_refused() {
         let cases: Vec<(Op, &str)> = vec![
-            (Op::Resize { key: "p2".into(), length: 200 * MIB }, "unsupported"), // exFAT shrink
             (Op::Resize { key: "p1".into(), length: 50 * MIB }, "resize-too-small"),
             (Op::Resize { key: "p1".into(), length: 400 * MIB + 512 }, "resize-alignment"),
             (Op::Move { key: "p1".into(), offset: 900 * MIB }, "move-place"),
@@ -649,6 +659,14 @@ mod tests {
             let p = simulate(&disk(), std::slice::from_ref(&op));
             assert!(!p.valid && errors(&p).contains(&code), "{op:?} gave {:?}", errors(&p));
         }
+        // exFAT resizes offline through exfatresize; FAT still does not resize.
+        let shrink = Op::Resize { key: "p2".into(), length: 200 * MIB };
+        let p = simulate(&disk(), std::slice::from_ref(&shrink));
+        assert!(!errors(&p).contains(&"unsupported"), "{:?}", errors(&p));
+        let mut d = disk();
+        d.parts[1].fs = "FAT32".into();
+        let p = simulate(&d, std::slice::from_ref(&shrink));
+        assert!(!p.valid && errors(&p).contains(&"unsupported"), "{:?}", errors(&p));
     }
 
     #[test]

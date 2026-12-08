@@ -109,7 +109,7 @@ checks are the app's own. Pages:
 | Back up | whole disk to a `.dsb` archive, volumes locked offline, Zstandard / LZ4 / none, optional password, every chunk verified afterwards | a summary to accept; unencrypted archives are named as such |
 | Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, or verify the archive | type `ERASE DISK n` |
 | Clone | whole disk, Smart (used space) or Exact, verify, new identifiers | type `ERASE`, then accept a summary |
-| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS), split (NTFS), bring an offline disk online (an exact copy gets a new disk ID) | type `YES` (`PROTECTED` for system partitions), then accept a summary |
+| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID) | type `YES` (`PROTECTED` for system partitions), then accept a summary |
 | Interrupted jobs | continue a backup or restore from its journal; an interrupted clone is reported | – |
 
 Progress, the engine's log lines and Cancel are at the bottom. The window cannot be

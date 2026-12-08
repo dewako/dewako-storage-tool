@@ -398,6 +398,9 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
     let (sector, disk_end) = (u64::from(le32(&geometry, 20)), le64(&geometry, 24));
     let length = le64(&layout, HEAD + ENTRY * index + 16);
     let new_length = new_length / sector * sector;
+    if is_exfat(&disk, target.offset, sector) {
+        return exfat_resize(target, disk, &layout, index, sector, disk_end, new_length, stage);
+    }
     let (volume, letters) = volume_on(target).ok_or("Windows has not mounted this partition, so it cannot be resized.")?;
     if new_length > length {
         let end = room_end(&layout, index, disk_end, sector);
@@ -435,6 +438,183 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
         disks::note_layout(target.disk, &now);
     }
     Ok(())
+}
+
+/// Whether the partition at `offset` holds exFAT, as its boot sector says.
+#[cfg(windows)]
+pub(crate) fn is_exfat(disk: &File, offset: u64, sector: u64) -> bool {
+    let mut boot = vec![0u8; sector.max(512) as usize];
+    std::os::windows::fs::FileExt::seek_read(disk, &mut boot, offset).is_ok_and(|n| n >= 512) && &boot[3..11] == b"EXFAT   "
+}
+
+/// Resizes an exFAT partition, which Windows cannot do: the volume is taken offline and
+/// its clusters, FAT, bitmap and directories are rewritten by `exfatresize`, then the
+/// partition table changes. The file system goes first in both directions: when
+/// growing, it is written into the free space after the partition (raw writes outside
+/// any volume are allowed), so Windows never re-adds the volume half-way, and an
+/// interrupted run leaves either the old file system in the old partition, with an undo
+/// record, or the new one waiting only for its table entry. Each half is skipped when
+/// already done, so running the same resize again finishes it.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn exfat_resize(
+    target: &Target,
+    disk: File,
+    layout: &[u8],
+    index: usize,
+    sector: u64,
+    disk_end: u64,
+    new_length: u64,
+    stage: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::exfatresize as ex;
+    if ex::pending().iter().any(|u| u.disk == target.disk) {
+        return Err("An earlier exFAT resize on this disk was interrupted. Roll it back first (Partitions, the banner above the disks).".into());
+    }
+    let length = le64(layout, HEAD + ENTRY * index + 16);
+    let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
+    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: disk_end, sector };
+    let fs_length = |device: &crate::storage::device::Disk| -> Result<u64, String> {
+        let boot = crate::storage::device::Device::read_span(device, target.offset, 512).map_err(|e| format!("Could not read the volume: {e}."))?;
+        Ok(ex::geometry(&boot)?.length)
+    };
+
+    if new_length > length {
+        let end = room_end(layout, index, disk_end, sector);
+        if target.offset + new_length > end {
+            return Err(format!("There is room for at most {} MB.", (end - target.offset) >> 20));
+        }
+    }
+    let now = fs_length(&device)?;
+    if now != new_length {
+        // The volume is taken offline: raw writes inside a mounted volume are refused,
+        // and nothing may change files while clusters move.
+        step(Some("Taking the volume offline"));
+        let lock = match volume_on(target) {
+            Some((volume, _)) => {
+                volume_back_online(&volume);
+                Some(disks::lock_volume(&volume, true)?)
+            }
+            None => None,
+        };
+        step(Some("Reading the file system"));
+        let v = ex::Vol { dev: &device, base: target.offset };
+        let model = ex::load(&v)?;
+        let plan = ex::plan(&model, new_length)?;
+        let id = crate::clone::random_guid().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let path = ex::undo_dir()?.join(format!("{id}.undo"));
+        let mut undo = ex::Undo {
+            id,
+            disk_id: target.windows_id.clone(),
+            disk: target.disk,
+            offset: target.offset,
+            what: format!("exFAT resize from {} MB to {} MB", now >> 20, new_length >> 20),
+            time: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            ranges: Vec::new(),
+        };
+        if let Err(e) = ex::apply(&v, &plan, &mut undo, &path, &|s| step(Some(&s))) {
+            if path.exists() {
+                step(Some("Undoing the partial change"));
+                return match ex::restore(&device, &path) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&path);
+                        Err(format!("{e} The file system was put back as it was."))
+                    }
+                    Err(r) => Err(format!("{e} Putting it back failed too ({r}); roll it back from the Partitions tab.")),
+                };
+            }
+            return Err(e);
+        }
+        drop(lock);
+        stage(if new_length > now { "fs-extended" } else { "fs-shrunk" })?;
+        // After a shrink the table changes only once Windows has the volume mounted
+        // again, as for NTFS. (A grown exFAT mounts only once its partition is larger.)
+        if let (Some((volume, _)), true) = (volume_on(target), new_length < length) {
+            step(Some("Waiting for Windows to mount the volume"));
+            let started = std::time::Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(20)
+                && !sys::volume(&volume).is_some_and(|(_, fs, _, _)| fs.eq_ignore_ascii_case("exFAT"))
+            {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    if new_length != length {
+        step(Some(if new_length > length { "Growing the partition" } else { "Writing the partition table" }));
+        let fresh = read_layout(&disk)?;
+        let index = find(&fresh, target)?;
+        write_layout(&disk, target.disk, &with_length(&fresh, index, new_length))
+            .map_err(|e| format!("{e} The file system already has its new size: run the same resize again to finish."))?;
+        stage("table-written")?;
+        remount(target, &letters)?;
+    } else if now != new_length {
+        remount(target, &letters)?;
+    }
+    if let Ok(now) = read_layout(&disk) {
+        disks::note_layout(target.disk, &now);
+    }
+    Ok(())
+}
+
+/// Windows refuses every write to the sectors of an offline volume ("device not ready"),
+/// even through the disk: brings one that is offline back online. Asked first, since
+/// bringing a hidden MBR volume "online" takes it offline instead.
+#[cfg(windows)]
+fn volume_back_online(volume: &str) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const IS_OFFLINE: u32 = 0x0056_0010; // IOCTL_VOLUME_IS_OFFLINE: succeeds only when offline
+    const ONLINE: u32 = 0x0056_C008; // IOCTL_VOLUME_ONLINE
+    let Ok(handle) = std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(volume.trim_end_matches('\\')) else { return false };
+    let offline = sys::ioctl(&handle, IS_OFFLINE, &[], 0).is_ok();
+    #[cfg(test)]
+    if offline {
+        println!("        (the volume was offline: bringing it online)");
+    }
+    offline && sys::ioctl(&handle, ONLINE, &[], 0).is_ok()
+}
+
+/// Interrupted exFAT resizes, for the screen.
+#[cfg(windows)]
+pub fn exfat_pending() -> Vec<crate::exfatresize::Undo> {
+    crate::exfatresize::pending()
+}
+
+/// Puts back what an interrupted exFAT resize changed, from its undo record, after
+/// checking that the disk is the one it was taken from.
+#[cfg(windows)]
+pub fn exfat_rollback(id: &str) -> Result<String, String> {
+    use crate::exfatresize as ex;
+    let undo = ex::pending().into_iter().find(|u| u.id == id).ok_or("That undo record is gone.")?;
+    let disk = open_disk(undo.disk)?;
+    let layout = read_layout(&disk)?;
+    if layout_id(&layout) != undo.disk_id {
+        return Err(format!("Disk {} is not the disk this record was made on. Connect that disk and try again.", undo.disk));
+    }
+    let sector = sector_size(&disk)?;
+    let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).map_err(|e| format!("Could not read the disk size: {e}"))?;
+    let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    let number = (0..count)
+        .map(|i| &layout[HEAD + ENTRY * i..])
+        .find(|e| le64(e, 16) > 0 && le64(e, 8) == undo.offset)
+        .map(|e| le32(e, 24));
+    let target = number.map(|number| Target { disk: undo.disk, number, offset: undo.offset, windows_id: undo.disk_id.clone() });
+    let letters = target.as_ref().and_then(volume_on).map(|(_, l)| l).unwrap_or_default();
+    let lock = match target.as_ref().and_then(volume_on) {
+        Some((volume, _)) => {
+            volume_back_online(&volume);
+            Some(disks::lock_volume(&volume, true)?)
+        }
+        None => None,
+    };
+    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: le64(&geometry, 24), sector };
+    let path = ex::undo_dir()?.join(format!("{}.undo", undo.id));
+    ex::restore(&device, &path)?;
+    drop(lock);
+    std::fs::remove_file(&path).map_err(|e| format!("Rolled back, but the record could not be removed: {e}."))?;
+    if let Some(target) = target {
+        let _ = remount(&target, &letters);
+    }
+    Ok(format!("Rolled back: {}.", undo.what))
 }
 
 /// After a clone onto a larger disk: grows the disk's last partition into the free
@@ -566,9 +746,31 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
 /// rewritten, and the drive letters do not always follow: waits for it and gives them back.
 #[cfg(windows)]
 pub(crate) fn remount(target: &Target, letters: &[String]) -> Result<String, String> {
-    let (volume, given) = wait_for_volume(target, true)?;
+    let (volume, _) = wait_for_volume(target, true)?;
+    // Windows sometimes brings a re-added volume back offline: it then has no file
+    // system and no letter until it is put online.
+    if volume_back_online(&volume) {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    // It can also go offline a moment later: watch it for a few seconds.
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(4) {
+        if volume_back_online(&volume) {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let given = volume_on(target).map(|(_, l)| l).unwrap_or_default();
+    let mut back = !given.is_empty();
     for letter in letters.iter().filter(|l| !given.contains(l)) {
-        let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
+        back |= sys::add_mount(&format!(r"{letter}\"), &volume).is_ok();
+    }
+    // While the volume was away its letter was free, and another volume may have taken
+    // it: a volume that had a letter still gets one.
+    if !letters.is_empty() && !back {
+        if let Some(letter) = sys::unused_letter() {
+            let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
+        }
     }
     Ok(volume)
 }
@@ -927,6 +1129,14 @@ pub fn resize(_: &Target, _: u64) -> Result<(), String> {
 }
 #[cfg(not(windows))]
 pub fn split(_: &Target, _: u64, _: &str, _: &str) -> Result<(), String> {
+    Err("Partitions can only be changed on Windows.".into())
+}
+#[cfg(not(windows))]
+pub fn exfat_pending() -> Vec<crate::exfatresize::Undo> {
+    Vec::new()
+}
+#[cfg(not(windows))]
+pub fn exfat_rollback(_: &str) -> Result<String, String> {
     Err("Partitions can only be changed on Windows.".into())
 }
 #[cfg(not(windows))]

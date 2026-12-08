@@ -235,10 +235,13 @@ pub fn assess(r: &Record, now: Option<(&DiskIdentity, &[PartSnapshot])>, probe: 
             let grow = x.length > b.length;
             match now {
                 Some(p) if p.length == x.length && grow && r.stage == "table-written" => a("resume", true, &["resume", "dismiss"],
-                    "The partition was enlarged but NTFS was not yet extended into the new space. The volume is safe; resume to extend it."),
+                    "The partition was enlarged, but the file system may not yet fill the new space. The volume is safe; resume to finish."),
                 Some(p) if p.length == x.length => a("verify", true, &["verify", "dismiss"], "The resize finished. Verify it to close the record."),
                 Some(p) if p.length == b.length && !grow && r.stage == "fs-shrunk" => a("resume", true, &["resume", "dismiss"],
-                    "NTFS was shrunk but the partition was not yet made smaller. The volume is safe as it is; resume to free the space."),
+                    "The file system was shrunk but the partition was not yet made smaller. The volume is safe as it is; resume to free the space."),
+                // exFAT grows its file system first, into the free space after the partition.
+                Some(p) if p.length == b.length && grow && r.stage == "fs-extended" => a("resume", false, &["resume", "dismiss"],
+                    "exFAT was rebuilt for the larger size, but the partition was not yet enlarged, so Windows cannot mount it. Resume to enlarge the partition."),
                 Some(p) if p.length == b.length => a("nothing-changed", true, &["dismiss"],
                     "The partition kept its size. If files were moved to make room, NTFS moved them safely; nothing else changed."),
                 _ => a("manual", false, &["dismiss"], "The partition is not where the record expects it. Nothing will be done."),

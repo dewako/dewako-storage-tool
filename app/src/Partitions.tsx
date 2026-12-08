@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { resizeRange } from "./resize";
-import Planner, { CapabilityTable, OperationsRecovery, type Incoming } from "./Planner";
+import Planner, { CapabilityTable, ExfatRollback, OperationsRecovery, type Incoming } from "./Planner";
 
 type Part = {
   number: number; offset: number; size: number; type: string; letter: string;
@@ -68,13 +68,17 @@ const blocked = (disk: Disk, part?: Part) =>
     ? `The ${part.type} partition of the Windows disk is locked.` : "")
     : part?.locked ? "Windows is using this partition, so it is locked." : "";
 
+/** NTFS resizes through Windows; exFAT through this app's own code, which writes the disk
+ * directly and so is not used on the Windows disk. */
+const canResize = (disk: Disk, part: Part) => part.fs === "NTFS" || (part.fs === "exFAT" && !disk.system);
+
 const actionsFor = (disk: Disk, part?: Part) =>
   disk.offline ? ["online", ...(part ? ["delete"] : [])]
   : disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
-      : part.windows ? [...(part.fs === "NTFS" ? ["resize", "split"] : []), "label"]
+      : part.windows ? [...(canResize(disk, part) ? ["resize", "split"] : []), "label"]
       : isProtected(part) ? ["format", "delete"]
-      : [...(part.fs === "NTFS" ? ["resize", "split"] : []), "format", "letter",
+      : [...(canResize(disk, part) ? ["resize", "split"] : []), "format", "letter",
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
 
 /** A window over the page. Esc or Close dismisses it. */
@@ -126,7 +130,9 @@ function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
 /** Why a partition cannot take the free space after it, or "" when it can. */
 function noExtend(disk: Disk, part: Part) {
   if (blocked(disk, part)) return blocked(disk, part);
-  if (part.fs !== "NTFS") return `Only NTFS can be resized and extended, and this is ${part.fs || "unreadable"}.`;
+  if (!canResize(disk, part)) return part.fs === "exFAT"
+    ? "On the Windows disk only NTFS can be resized and extended."
+    : `Only NTFS and exFAT can be resized and extended, and this is ${part.fs || "unreadable"}.`;
   const { current, max } = resizeRange(part, disk.partitions, disk.size);
   return max - current < 8 ? "There is no free space directly after this partition." : "";
 }
@@ -446,6 +452,7 @@ export default function Partitions() {
         <small>Right-click a partition for more. Back up first.</small>
       </div>
       <OperationsRecovery onChanged={load} />
+      <ExfatRollback onChanged={load} />
       {caps && <CapabilityTable onClose={() => setCaps(false)} />}
       {message && <div className="card">{message}</div>}
       {disks.map((d) => (
@@ -501,7 +508,7 @@ export default function Partitions() {
               }
               if (!p) return null;
               const selected = picked?.disk === d.number && picked.offset === p.offset;
-              const resizable = selected && p.fs === "NTFS" && !blocked(d, p);
+              const resizable = selected && canResize(d, p) && !blocked(d, p);
               const range = resizeRange(p, d.partitions, d.size);
               // The size box is this partition's new size, except for Split, where it is the new
               // partition's size: this one keeps the rest.
@@ -624,7 +631,7 @@ export default function Partitions() {
                 </button>
               ))}
               {!menu.disk.partitions.some((p) => !noExtend(menu.disk, p)) && (
-                <small>No NTFS partition sits directly before free space, so it cannot be merged.</small>
+                <small>No NTFS or exFAT partition sits directly before free space, so it cannot be merged.</small>
               )}
             </>
           )}

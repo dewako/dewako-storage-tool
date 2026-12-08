@@ -655,7 +655,10 @@ fn exfat(part: &Part, boot: &[u8], allocation: bool) -> FsInfo {
     let mut a = Allocation::from_bits(&bits, f.clusters, 0);
     a.heap = heap_bytes - 2 * f.cluster;
     a.source = "raw".into();
-    f.min_size = Some(a.last_used.map_or(heap_bytes, |c| heap_bytes + (c + 1) * f.cluster));
+    // A shrink moves clusters lower down, so what counts is how many are in use, plus
+    // some room, rounded up to a whole MB.
+    let need = heap_bytes + (a.used + 16 + a.used / 100) * f.cluster;
+    f.min_size = Some(need.div_ceil(super::MIB) * super::MIB);
     f.allocation = Some(a);
     f.allocation_ms = alloc_started.elapsed().as_secs_f64() * 1000.0;
     f

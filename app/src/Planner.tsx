@@ -67,7 +67,7 @@ const NAMES: Record<Op["op"], string> = {
 /** The operations the planner offers for a partition, following the capability registry. */
 function actionsOf(p: VPart): Op["op"][] {
   return [
-    ...(p.fs === "NTFS" && !p.encrypted && !p.logical ? ["resize" as const] : []),
+    ...((p.fs === "NTFS" || p.fs === "exFAT") && !p.encrypted && !p.logical ? ["resize" as const] : []),
     ...(MOVABLE.includes(p.fs) && p.ordinary && !p.planned && !p.logical && !p.encrypted ? ["move" as const] : []),
     "format", "delete",
     ...(p.fs ? ["label" as const] : []),
@@ -281,6 +281,49 @@ export function OperationsRecovery({ onChanged }: { onChanged: () => void }) {
         </div>
       ))}
       {running && status && <RunStatus s={status} />}
+      {message && <small>{message}</small>}
+    </div>
+  );
+}
+
+type ExfatUndo = { id: string; disk: number; offset: number; what: string; time: number };
+
+/** exFAT resizes that stopped part-way, each with the undo record that puts the volume back. */
+export function ExfatRollback({ onChanged }: { onChanged: () => void }) {
+  const [open, setOpen] = useState<ExfatUndo[]>([]);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => { invoke<ExfatUndo[]>("exfat_pending").then(setOpen).catch(() => {}); }, []);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [load]);
+  const rollback = async (u: ExfatUndo) => {
+    if (!window.confirm(`Roll back the ${u.what} on disk ${u.disk}? The saved file system sectors are written back, so the volume is exactly as it was before. Keep the drive connected.`)) return;
+    setBusy(true);
+    try {
+      setMessage(await invoke<string>("exfat_rollback", { id: u.id }));
+    } catch (e) {
+      setMessage(String(e));
+    }
+    setBusy(false);
+    load();
+    onChanged();
+  };
+  if (!open.length && !message) return null;
+  return (
+    <div className="card recovery-card">
+      <h2>⚠ Interrupted exFAT resize</h2>
+      {open.map((u) => (
+        <div key={u.id} className="recovery-item">
+          <b>{u.what}</b> <small>Disk {u.disk}, partition at {(u.offset / 1048576).toFixed(0)} MB · {new Date(u.time * 1000).toLocaleString()}</small>
+          <p className="sev-warning">The volume cannot be mounted until this is rolled back.</p>
+          <div className="row">
+            <button type="button" className="danger" disabled={busy} onClick={() => rollback(u)}>Roll back</button>
+          </div>
+        </div>
+      ))}
       {message && <small>{message}</small>}
     </div>
   );
@@ -577,7 +620,7 @@ export default function Planner({ disk, incoming, onIncomingUsed, onChanged, onC
           {target && form.action === "move" && (
             <small>The volume is unmounted while it moves; close every file on it first. It moves to any free space that holds {size(target.length)}, on 1 MB boundaries.</small>
           )}
-          {target && !actions.includes("resize") && target.fs && target.fs !== "NTFS" && (
+          {target && !actions.includes("resize") && target.fs && !["NTFS", "exFAT"].includes(target.fs) && (
             <small>{target.fs} cannot be resized here: {analysis.partitions.find((p) => `p${p.entry.offset}` === target.key)?.capabilities.find((c) => c.capability === "shrink")?.how ?? "not supported."}</small>
           )}
         </div>
