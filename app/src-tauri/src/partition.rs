@@ -508,9 +508,48 @@ fn tool_script(letter: &str, tool: &str, layout: &Value) -> Result<&'static str,
     }
 }
 
+/// The file system on the volume with drive `letter`, as the layout reports it.
+fn fs_of(letter: &str, layout: &Value) -> String {
+    layout
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|d| d["partitions"].as_array().into_iter().flatten())
+        .find(|p| p["letter"] == letter)
+        .and_then(|p| p["fs"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// What `chkdsk`'s read-only scan found, without its progress lines: Repair-Volume scans
+/// only NTFS and ReFS, so exFAT and FAT are checked this way.
+fn chkdsk_summary(letter: &str, code: Option<i32>, output: &str) -> String {
+    let lines: Vec<&str> = output
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("percent completed") && !l.to_lowercase().contains("shadow cop"))
+        .collect();
+    let verdict = match code {
+        Some(0) => "No problems were found.".to_string(),
+        Some(c) => format!(
+            "chkdsk found problems (exit code {c}). Nothing was changed. To repair them, close every file on {letter}: and run \"chkdsk {letter}: /f\" as administrator; back up anything important first."
+        ),
+        None => "chkdsk stopped without a result.".to_string(),
+    };
+    format!("{verdict}\n\n{}", lines.join("\n"))
+}
+
 #[tauri::command(async)]
 pub fn partition_tool(letter: String, tool: String) -> Result<String, String> {
-    let command = tool_script(&letter, &tool, &disk_layout()?)?;
+    let layout = disk_layout()?;
+    let command = tool_script(&letter, &tool, &layout)?;
+    if tool == "check" && !["NTFS", "ReFS"].contains(&fs_of(&letter, &layout).as_str()) {
+        let out = std::process::Command::new("chkdsk.exe")
+            .arg(format!("{letter}:"))
+            .output()
+            .map_err(|e| format!("Could not run chkdsk: {e}"))?;
+        return Ok(chkdsk_summary(&letter, out.status.code(), &String::from_utf8_lossy(&out.stdout)));
+    }
     let script = format!(
         "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\n{command} | Out-String"
     );
@@ -844,6 +883,25 @@ mod tests {
         assert!(tool_script("Z", "check", &layout()).is_err());
         assert!(tool_script("E", "format", &layout()).is_err());
         assert!(tool_script("E; x", "check", &layout()).is_err());
+        assert_eq!(fs_of("E", &layout()), "NTFS");
+    }
+
+    /// The Check tool on a real volume, read-only: DEWAKO_CHECK_LETTER=E.
+    #[test]
+    #[ignore]
+    fn real_check() {
+        let letter = std::env::var("DEWAKO_CHECK_LETTER").expect("DEWAKO_CHECK_LETTER");
+        println!("{}", partition_tool(letter, "check".into()).unwrap());
+    }
+
+    #[test]
+    fn chkdsk_output_is_summarised_without_progress() {
+        let out = "The type of the file system is exFAT.\r\n0 percent completed.\r50 percent completed.\r\nWindows has scanned the file system and found no problems.\r\n";
+        let clean = chkdsk_summary("D", Some(0), out);
+        assert!(clean.starts_with("No problems were found."));
+        assert!(clean.contains("found no problems") && !clean.contains("percent"));
+        let bad = chkdsk_summary("D", Some(3), out);
+        assert!(bad.contains("chkdsk D: /f") && bad.contains("Nothing was changed"));
     }
 
     #[test]
