@@ -6,6 +6,8 @@ import Planner, { CapabilityTable, OperationsRecovery, type Incoming } from "./P
 type Part = {
   number: number; offset: number; size: number; type: string; letter: string;
   label: string; fs: string; free: number | null; locked: boolean;
+  /** Windows runs from it: resize, split and label only. */
+  windows?: boolean;
 };
 type Region = { offset: number; size: number };
 type Disk = {
@@ -59,13 +61,18 @@ const isProtected = (part?: Part) => !!part && !ORDINARY.includes(part.type);
 /** Why changes are off for this disk or partition, or "" when they are allowed. */
 const blocked = (disk: Disk, part?: Part) =>
   disk.responding === false ? "This disk is not responding, so Windows cannot change it right now."
-  : disk.system ? "The Windows disk is locked." : disk.readonly ? "This disk is read-only."
+  : disk.readonly ? "This disk is read-only."
+  // On the Windows disk, its System, Reserved and Recovery partitions are locked; the
+  // partition Windows runs from is limited to resize and label (see actionsFor).
+  : disk.system ? (part && (isProtected(part) || (part.locked && !part.windows))
+    ? `The ${part.type} partition of the Windows disk is locked.` : "")
     : part?.locked ? "Windows is using this partition, so it is locked." : "";
 
 const actionsFor = (disk: Disk, part?: Part) =>
   disk.offline ? ["online", ...(part ? ["delete"] : [])]
   : disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
+      : part.windows ? [...(part.fs === "NTFS" ? ["resize", "split"] : []), "label"]
       : isProtected(part) ? ["format", "delete"]
       : [...(part.fs === "NTFS" ? ["resize", "split"] : []), "format", "letter",
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
@@ -445,7 +452,7 @@ export default function Partitions() {
         <div className="card" key={d.number} data-drive={d.number % 5}>
           <h2>
             Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
-            {d.system && " · 🔒 Windows disk, locked"}
+            {d.system && " · Windows disk"}
             {d.readonly && " · read-only"}
             {d.style !== "RAW" && d.responding !== false && planning !== d.number && (
               <button type="button" className="plan-open" onClick={() => plan(d)}>Analyse and plan changes…</button>
@@ -621,7 +628,7 @@ export default function Partitions() {
               )}
             </>
           )}
-          {menu.part && menu.disk.style !== "RAW" && (
+          {menu.part && menu.disk.style !== "RAW" && !menu.disk.system && (
             <button role="menuitem" onClick={() => plan(menu.disk, { op: "move", key: `p${menu.part!.offset}` }, true)}>
               Move (in the planner)…
             </button>

@@ -29,10 +29,13 @@ $ProgressPreference = 'SilentlyContinue'
 $d = Get-Disk -Number ([int]$env:P_DISK)
 $wid = switch ("$($d.PartitionStyle)") { 'GPT' { "$($d.Guid)" } 'MBR' { "$($d.Signature)" } default { '' } }
 if ($wid -ne $env:P_ID -or "$($d.Size)" -ne $env:P_DSIZE) { throw 'The disk changed. Refresh and try again.' }
-if ($d.IsBoot -or $d.IsSystem) { throw 'The Windows disk is locked.' }
+$win = $env:P_WINDISK -eq '1'
+if (($d.IsBoot -or $d.IsSystem) -and -not $win) { throw 'The Windows disk is locked.' }
 if ($env:P_PART) {
   $p = Get-Partition -DiskNumber $d.Number -PartitionNumber ([int]$env:P_PART)
   if ("$($p.Offset)" -ne $env:P_OFFSET) { throw 'The partition changed. Refresh and try again.' }
+  if ($win -and ($p.IsSystem -or $p.IsActive -or "$($p.Type)" -in 'System','Reserved','Recovery','Unknown')) { throw 'This partition of the Windows disk is locked.' }
+  if ($win -and $p.IsBoot -and $env:P_ACTION -notin 'resize','split','label') { throw 'Windows runs from this partition: it cannot be formatted, deleted or given another drive letter.' }
 }
 "#;
 
@@ -79,9 +82,16 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     if request.id.is_empty() || disk["id"] != request.id.as_str() {
         return Err("The disk changed. Refresh and try again.".into());
     }
-    // The whole disk holding Windows is off limits, not only its system partitions.
-    if disk["system"].as_bool() != Some(false) {
-        return Err("This disk holds Windows or the boot files, so it is locked.".into());
+    // On the Windows disk, the partition Windows runs from can be resized and relabelled,
+    // its System, Reserved and Recovery partitions are locked, and other data partitions
+    // and unallocated space can be changed as on any disk. In the recovery environment the
+    // "system" disk is the recovery media itself: locked entirely.
+    let windisk = disk["system"].as_bool() != Some(false);
+    if windisk && crate::environment::is_winpe() {
+        return Err("This is the disk the recovery media runs from, so it is locked.".into());
+    }
+    if windisk && !["create", "format", "delete", "letter", "unletter", "label", "resize", "split"].contains(&request.action.as_str()) {
+        return Err("This disk holds Windows, so that is not offered for it.".into());
     }
     if disk["readonly"].as_bool() != Some(false) {
         return Err("This disk is read-only.".into());
@@ -96,6 +106,8 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     }
 
     let mut env = vec![
+        ("P_WINDISK", if windisk { "1".into() } else { String::new() }),
+        ("P_ACTION", request.action.clone()),
         ("P_DISK", request.disk.to_string()),
         // The disk's GPT GUID or MBR signature and size, as Get-Disk shows them.
         ("P_ID", disk["windows_id"].as_str().unwrap_or("").to_string()),
@@ -174,6 +186,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
                 return Err(format!("Choose 8 to {} MB: that is the unallocated space there.", free >> 20));
             }
             env.push(("P_LENGTH", size.to_string()));
+            env.push(("P_AT", request.offset.map(|o| o.to_string()).unwrap_or_default()));
             let (fs, label) = filesystem(request, size)?;
             env.push((
                 "P_SIZE",
@@ -186,7 +199,8 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             env.push(("P_LABEL", label));
             return Ok((
                 "$a = @{ DiskNumber = $d.Number; AssignDriveLetter = $true }\n\
-                 if ($env:P_SIZE) { $a.Size = [uint64]$env:P_SIZE } else { $a.UseMaximumSize = $true }\n\
+                 if ($env:P_AT) { $a.Offset = [uint64]$env:P_AT; $a.Size = [uint64]$env:P_LENGTH } \
+                 elseif ($env:P_SIZE) { $a.Size = [uint64]$env:P_SIZE } else { $a.UseMaximumSize = $true }\n\
                  New-Partition @a | Format-Volume -FileSystem $env:P_FS -NewFileSystemLabel \"$env:P_LABEL\" -Confirm:$false",
                 env,
             ));
@@ -202,7 +216,15 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         })
         .ok_or("The partition changed. Refresh and try again.")?;
     let kind = partition["type"].as_str().unwrap_or("");
-    if partition["locked"].as_bool() != Some(false) {
+    let windows = partition["windows"] == true;
+    if windisk {
+        if !ordinary(kind) || (partition["locked"].as_bool() != Some(false) && !windows) {
+            return Err(format!("This {kind} partition of the Windows disk is locked."));
+        }
+        if windows && !["resize", "split", "label"].contains(&request.action.as_str()) {
+            return Err("Windows runs from this partition: only Resize, Create partition here and Change label are allowed.".into());
+        }
+    } else if partition["locked"].as_bool() != Some(false) {
         return Err(format!("This {kind} partition is in use by Windows, so it is locked."));
     }
     if !ordinary(kind) {
@@ -259,8 +281,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
                 return Err("The smallest size is 16 MB.".into());
             }
             env.push(("P_SIZE", bytes.to_string()));
-            // Checked and done from Rust, through the disk and NTFS drivers.
-            "$null = $p"
+            // Done from Rust through the disk and NTFS drivers, except on the Windows disk,
+            // where Windows' storage service does it.
+            "Resize-Partition -InputObject $p -Size ([uint64]$env:P_SIZE)"
         }
         "split" => {
             if partition["fs"] != "NTFS" {
@@ -277,7 +300,10 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             env.push(("P_SIZE", bytes.to_string()));
             env.push(("P_FS", fs));
             env.push(("P_LABEL", label));
-            "$null = $p"
+            // As for resize: this script runs only on the Windows disk.
+            "$new = [uint64]([math]::Floor(($p.Size - [uint64]$env:P_SIZE) / 1MB) * 1MB)\n\
+             Resize-Partition -InputObject $p -Size $new\n\
+             New-Partition -DiskNumber $d.Number -Offset ($p.Offset + $new) -Size ([uint64]$env:P_SIZE) -AssignDriveLetter | Format-Volume -FileSystem $env:P_FS -NewFileSystemLabel \"$env:P_LABEL\" -Confirm:$false"
         }
         other => return Err(format!("Unknown action: {other}")),
     };
@@ -345,7 +371,15 @@ fn apply(request: Request) -> Result<(), String> {
     let _guard = BUSY
         .try_lock()
         .map_err(|_| "Another change is still running.")?;
-    let layout = disk_layout()?;
+    #[allow(unused_mut)]
+    let mut layout = disk_layout()?;
+    // Tests only: treats a virtual disk as the Windows disk, to run its storage-service path.
+    #[cfg(test)]
+    if let Some(n) = std::env::var("DEWAKO_TEST_AS_WINDOWS_DISK").ok().and_then(|n| n.parse::<u64>().ok()) {
+        for d in layout.as_array_mut().into_iter().flatten().filter(|d| d["number"].as_u64() == Some(n)) {
+            d["system"] = serde_json::json!(true);
+        }
+    }
     let (command, env) = plan(&request, &layout)?;
     let value = |name: &str| env.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()).unwrap_or_default();
     let disk = layout
@@ -358,6 +392,10 @@ fn apply(request: Request) -> Result<(), String> {
         .into_iter()
         .flatten()
         .find(|p| p["number"].as_u64() == request.partition && p["offset"].as_u64() == request.offset);
+    // The Windows disk is changed only through Windows' storage service, below: writing its
+    // partition table directly would make Windows take volumes away and back while in use.
+    let windisk = value("P_WINDISK") == "1";
+    let disk = disk.filter(|_| !windisk);
     if let (Some(d), "online") = (disk, request.action.as_str()) {
         return crate::native::bring_online(request.disk as u32, d["windows_id"].as_str().unwrap_or(""), !value("P_NEWID").is_empty());
     }
@@ -417,7 +455,7 @@ fn apply(request: Request) -> Result<(), String> {
         return crate::disks::set_label(volume, request.label.as_deref().unwrap_or(""));
     }
     // P_PART is cleared unless this request names a partition.
-    let mut all = vec![("P_PART", String::new())];
+    let mut all = vec![("P_PART", String::new()), ("P_AT", String::new())];
     all.extend(env);
     let out = powershell(&format!("{GUARD}\n{command} | Out-Null"), &all)?;
     crate::disks::forget(request.disk as u32);
@@ -474,7 +512,11 @@ mod tests {
         json!([
             {"number": 0, "id": "win", "model": "Windows Disk", "system": true, "readonly": false,
              "style": "GPT", "largest_free": 0, "partitions": [
-                {"number": 3, "offset": 100, "size": 1000, "type": "Basic", "letter": "C", "fs": "NTFS", "locked": true}]},
+                {"number": 1, "offset": 10, "size": 50, "type": "System", "letter": "", "fs": "FAT32", "locked": true},
+                {"number": 2, "offset": 60, "size": 16, "type": "Reserved", "letter": "", "fs": "", "locked": false},
+                {"number": 3, "offset": 100, "size": 64u64 << 30, "type": "Basic", "letter": "C", "fs": "NTFS", "volume": "vol-c", "locked": true, "windows": true},
+                {"number": 4, "offset": 2000, "size": 500, "type": "Recovery", "letter": "", "fs": "NTFS", "locked": false},
+                {"number": 5, "offset": 3000, "size": 64u64 << 30, "type": "Basic", "letter": "D", "fs": "NTFS", "volume": "vol-d", "locked": false}]},
             {"number": 2, "id": "usb", "model": "Test Disk", "system": false, "readonly": false,
              "style": "GPT", "largest_free": 64u64 << 30, "partitions": [
                 {"number": 1, "offset": 1048576, "size": 64u64 << 30, "type": "Basic", "letter": "E", "fs": "NTFS", "locked": false},
@@ -609,6 +651,61 @@ mod tests {
         println!("        end: free={} parts={}", disk()["free"], disk()["partitions"].as_array().unwrap().len());
     }
 
+    /// The Windows disk's path, through Windows' storage service, on a spare virtual disk
+    /// treated as the Windows disk: create in a chosen region, shrink, split, label, letter,
+    /// format and delete a data partition. Run elevated, DEWAKO_PART_DISK set:
+    /// `cargo test real_windows_disk_path -- --ignored --nocapture --test-threads 1`.
+    #[test]
+    #[ignore]
+    fn real_windows_disk_path() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        unsafe { std::env::set_var("DEWAKO_TEST_AS_WINDOWS_DISK", number.to_string()) };
+        let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
+        let parts = || disk()["partitions"].as_array().unwrap().iter().filter(|p| ordinary(p["type"].as_str().unwrap())).cloned().collect::<Vec<_>>();
+        let run = |action: &str, part: Option<&Value>, edit: &dyn Fn(&mut Request)| {
+            let mut r = Request { action: action.into(), disk: number, id: disk()["id"].as_str().unwrap().into(),
+                partition: part.and_then(|p| p["number"].as_u64()), offset: part.and_then(|p| p["offset"].as_u64()),
+                confirm: "yes".into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<8} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result.unwrap();
+        };
+        let mounted = |offset: u64| {
+            for _ in 0..120 {
+                if let Some(p) = parts().into_iter().find(|p| p["offset"].as_u64() == Some(offset) && p["letter"] != "" && p["fs"] != "") {
+                    return p;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} never mounted with a letter: {}", disk()["partitions"]);
+        };
+        let region = disk()["free"][0].clone();
+        println!("free: {}", disk()["free"]);
+        let at = region["offset"].as_u64().unwrap();
+        run("create", None, &|r| (r.offset, r.size_mb, r.fs, r.label) = (Some(at), Some(400), Some("NTFS".into()), Some("WinPath".into())));
+        let p = mounted(at);
+        assert_eq!((p["fs"].as_str(), p["label"].as_str(), p["size"].as_u64()), (Some("NTFS"), Some("WinPath"), Some(400 << 20)));
+        run("resize", Some(&p), &|r| r.size_mb = Some(300));
+        let p = mounted(at);
+        assert_eq!(p["size"].as_u64(), Some(300 << 20));
+        run("split", Some(&p), &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Split".into())));
+        let p = mounted(at);
+        assert_eq!(p["size"].as_u64(), Some(200 << 20));
+        let new = mounted(at + (200 << 20));
+        assert_eq!((new["label"].as_str(), new["size"].as_u64()), (Some("Split"), Some(100 << 20)));
+        run("label", Some(&p), &|r| r.label = Some("Relabel".into()));
+        assert_eq!(mounted(at)["label"], "Relabel");
+        run("format", Some(&new), &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Fmt".into())));
+        let new = mounted(at + (200 << 20));
+        assert_eq!((new["fs"].as_str(), new["label"].as_str()), (Some("exFAT"), Some("Fmt")));
+        run("delete", Some(&new), &|_| {});
+        run("delete", Some(&mounted(at)), &|_| {});
+        assert!(parts().iter().all(|p| p["offset"].as_u64() != Some(at)));
+        unsafe { std::env::remove_var("DEWAKO_TEST_AS_WINDOWS_DISK") };
+    }
+
     #[test]
     fn create_goes_in_the_unallocated_region_chosen_and_no_bigger() {
         let mut l = layout();
@@ -656,10 +753,10 @@ mod tests {
         assert!(env_of(&online, &l).contains(&("P_NEWID", String::new())));
         l[1]["offline"] = json!(false);
         assert!(plan(&online, &l).unwrap_err().contains("already online"));
-        // The Windows disk stays locked.
+        // Not offered on the Windows disk.
         let mut r = request("online");
         (r.disk, r.id) = (0, "win".into());
-        assert!(plan(&r, &l).unwrap_err().contains("locked"));
+        assert!(plan(&r, &l).unwrap_err().contains("not offered"));
     }
 
     #[test]
@@ -668,16 +765,44 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_disk_is_always_refused() {
-        for action in ["delete", "format", "create", "initialize", "resize"] {
+    fn on_the_windows_disk_only_the_windows_partition_and_its_boot_partitions_are_held_back() {
+        let on = |number: u64, offset: u64, action: &str| {
             let mut r = request(action);
-            (r.disk, r.id) = (0, "win".into());
-            (r.partition, r.offset) = (Some(3), Some(100));
-            assert!(
-                plan(&r, &layout()).err().unwrap().contains("locked"),
-                "{action}"
-            );
+            (r.disk, r.id, r.partition, r.offset) = (0, "win".into(), Some(number), Some(offset));
+            (r.size_mb, r.label, r.letter) = (Some(100), Some("Win".into()), Some("Q".into()));
+            r
+        };
+        let l = layout();
+        // C: can be resized, split and relabelled, through Windows' storage service.
+        for action in ["resize", "split", "label"] {
+            let (command, env) = plan(&on(3, 100, action), &l).unwrap_or_else(|e| panic!("{action}: {e}"));
+            assert!(env.contains(&("P_WINDISK", "1".into())), "{action}");
+            assert!(!command.starts_with("$null") || action == "label", "{action} runs a storage command");
         }
+        for action in ["format", "delete", "letter", "unletter"] {
+            assert!(plan(&on(3, 100, action), &l).unwrap_err().contains("Windows runs from this partition"), "{action}");
+        }
+        // System, Reserved and Recovery are locked for everything, whatever is typed.
+        for (number, offset) in [(1, 10), (2, 60), (4, 2000)] {
+            for action in ["format", "delete", "letter", "label", "resize", "split"] {
+                let mut r = on(number, offset, action);
+                r.confirm = "protected".into();
+                assert!(plan(&r, &l).unwrap_err().contains("of the Windows disk is locked"), "{number} {action}");
+            }
+        }
+        // Another data partition on it: everything.
+        for action in ["format", "delete", "letter", "label", "resize", "split"] {
+            assert!(plan(&on(5, 3000, action), &l).is_ok(), "{action}");
+        }
+        // Unallocated space on it can take a new partition; whole-disk changes are refused.
+        let mut l = layout();
+        l[0]["free"] = json!([{"offset": 9000, "size": 64u64 << 20}]);
+        l[0]["largest_free"] = json!(64u64 << 20);
+        let mut r = on(0, 9000, "create");
+        (r.partition, r.size_mb) = (None, None);
+        assert!(plan(&r, &l).is_ok());
+        r.action = "initialize".into();
+        assert!(plan(&r, &l).unwrap_err().contains("not offered"));
     }
 
     #[test]

@@ -51,6 +51,23 @@ until **Apply**. Apply then does the following:
   created in the two unallocated regions chosen. In that test Windows left both copies online, so the copy was
   taken offline with `Set-Disk -IsOffline` first; the collision itself was seen on a real USB disk.
 
+## The Windows disk
+
+On the disk Windows runs from (installed Windows, not the recovery environment):
+- The partition Windows runs from (C:) can be resized (shrunk or extended), split ("Create partition
+  here") and relabelled. It cannot be formatted, deleted or given another drive letter.
+- Its System (EFI), Reserved (MSR), Recovery and any other non-data partition, and an MBR active
+  partition, are locked for every change, whatever is typed.
+- Other data partitions and unallocated space on it can be changed as on any disk.
+- Every change on it goes through Windows' storage service (`New-Partition`, `Resize-Partition`,
+  `Format-Volume`, `Remove-Partition`, `Set-Partition`), not through the direct table writes used on other
+  disks, which make Windows take a volume away and add it back. The script rechecks the partition with
+  `Get-Partition` (System, Active, Reserved, Recovery, Boot) just before acting.
+- In the recovery environment the protected disk is the recovery media itself, and it stays fully locked.
+- Tested: `on_the_windows_disk_only_the_windows_partition_and_its_boot_partitions_are_held_back`; on a
+  virtual disk treated as the Windows disk (`real_windows_disk_path`): create in a chosen region, shrink,
+  split, label, format and delete through the storage service. Not tested on a real Windows disk.
+
 ## How each operation is done
 
 - **Create, format, delete, label, drive letter:** through the existing Windows-native code (`native.rs`).

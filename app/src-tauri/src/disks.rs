@@ -839,6 +839,8 @@ pub fn layout() -> Value {
                     "number": p.number, "offset": p.offset, "size": p.size, "type": p.kind,
                     "letter": letter.unwrap_or_default(), "volume": volume.map(|v| v.path.as_str()).unwrap_or(""),
                     "label": label, "fs": fs, "free": free,
+                    // Windows runs from it: it can be resized and relabelled, never formatted or deleted.
+                    "windows": holds_windows,
                     // Boot files are locked only on the disk Windows uses; elsewhere they are
                     // protected partitions, which need a stronger confirmation.
                     "locked": holds_windows || (system && (p.kind == "System" || p.active)),
