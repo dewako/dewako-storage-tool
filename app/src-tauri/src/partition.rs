@@ -292,9 +292,15 @@ pub fn partition_step() -> Option<Value> {
 
 #[tauri::command(async)]
 pub fn apply_partition(request: Request) -> Result<(), String> {
+    let facts = serde_json::json!({ "type": "partition", "action": request.action, "disk": request.disk, "disk_id": request.id, "partition": request.partition, "offset": request.offset });
+    crate::environment::log("operation-start", facts.clone());
     crate::native::step(Some("Checking the disk"));
     let result = apply(request);
     crate::native::step(None);
+    let mut end = facts;
+    end["status"] = serde_json::json!(if result.is_ok() { "finished" } else { "failed" });
+    end["error"] = serde_json::json!(result.as_ref().err());
+    crate::environment::log("operation-end", end);
     result
 }
 

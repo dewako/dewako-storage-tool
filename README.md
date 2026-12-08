@@ -1,4 +1,4 @@
-# Dewako Storage Tool
+# Dewako Storage Suite
 
 A Windows desktop app for checking drive health, recovering data and managing partitions. Built with Tauri 2, React/TypeScript and Rust. By Shuaib Hunzai.
 
@@ -20,8 +20,9 @@ A Windows desktop app for checking drive health, recovering data and managing pa
 - Partition management: create, format, delete, resize, split, drive letters and labels
 - Operation planner: queue changes, preview the resulting layout, check the whole plan, then apply it with a journal. Includes crash-safe partition moves for NTFS, FAT and exFAT that resume after power loss, plus GPT/MBR and file-system validation and a capability table that states what is not supported ([details, tests and measurements](docs/PARTITION-ENGINE.md))
 - Disk and partition cloning: used space only for NTFS, exFAT and FAT, every sector, or update of an earlier clone; GPT and MBR conversion; BLAKE3 verify; asynchronous overlapped disk I/O (IOCP) where it measures faster ([details and measurements](docs/CLONING.md))
-- Backup, archives and restore: DSB archives of disks, partitions or files, with live VSS snapshots (crash-consistent), LZ4/Zstandard compression, Argon2id + XChaCha20-Poly1305 encryption with a recovery key, split parts, verification up to read-back and a restore test in a disposable virtual disk, file browsing and extraction, and journalled, resumable backups and restores; a `dsb.exe` command line and a WinPE recovery-media script (untested) ([guide, tests and measurements](docs/BACKUP.md), [format](docs/DSB-FORMAT.md)). No scheduled backups.
+- Backup, archives and restore: DSB archives of disks, partitions or files, with live VSS snapshots (crash-consistent), LZ4/Zstandard compression, Argon2id + XChaCha20-Poly1305 encryption with a recovery key, split parts, verification up to read-back and a restore test in a disposable virtual disk, file browsing and extraction, and journalled, resumable backups and restores; a `dsb.exe` command line ([guide, tests and measurements](docs/BACKUP.md), [format](docs/DSB-FORMAT.md)). No scheduled backups.
 - Printable drive report, light and dark themes
+- Recovery environment: a bootable WinPE x64 ISO or USB stick with the storage app, the `dsb` console, a desktop launcher (driver loading, BitLocker unlock help, log folder, computer facts) and the five Dewako hardware diagnostic tools. No boot repair. See [docs/WINPE.md](docs/WINPE.md) for the build and [the test report](docs/winpe/TEST-REPORT.md) for what was tested
 
 ## Warning
 

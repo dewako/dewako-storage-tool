@@ -204,7 +204,10 @@ The app shows the same table with a reason in every cell (`capability.rs`).
 ## Journals and resume
 
 Journals are JSON files in `%LOCALAPPDATA%\Dewako Storage Tool\backup-jobs`
-(`DEWAKO_JOURNAL_DIR` overrides it; use a real disk in WinPE).
+(`DEWAKO_JOURNAL_DIR` overrides it). In WinPE they go to the log folder chosen in the
+launcher (`DEWAKO_DATA_DIR`), which must be on a real disk; backups and restores refuse
+to start there without one. In WinPE every backup is offline: `auto` means a lock, and
+VSS is refused ([WINPE.md](WINPE.md)).
 
 - **Backup**: the request (no secrets), the partial archive, the plan hash and the
   pieces written. Continuing re-reads the source plan and refuses if its hash differs;
@@ -283,12 +286,10 @@ and exFAT (W:) volumes. Logs: `testing/backup-real-run4.log`,
 
 ### Recovery environment
 
-`recovery/make-recovery-media.ps1` builds WinPE media with `dsb.exe` (static C runtime;
-it imports only Windows DLLs present in WinPE, including the Universal CRT and
-virtdisk.dll). **Untested:** the Windows ADK is not installed on the development PC,
-so the script was checked only for its refusal path (it stops and changes nothing
-without the ADK), and no WinPE image has been booted. Booting the restored test VHDs in
-a VM was not possible either (Hyper-V is not enabled). Test the media in a virtual
+`recovery/Build-DewakoSuiteMedia.ps1` builds the WinPE ISO or USB stick with the storage
+app, `dsb.exe` (static C runtime), a launcher and the diagnostic tools ([WINPE.md](WINPE.md)).
+The ISO has been built and its structure and DLL dependencies checked. It has **not been
+booted yet**: see [the test report](winpe/TEST-REPORT.md). Test the media in a virtual
 machine before relying on it.
 
 ## Benchmarks

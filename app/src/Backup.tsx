@@ -2,6 +2,7 @@
 // figure shown comes from the backup engine (estimate, destination check, benchmark,
 // job progress); nothing is simulated.
 import { useEffect, useMemo, useState } from "react";
+import { useIdentity } from "./identity";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -49,6 +50,7 @@ function DiskMap({ disk, picked, onToggle }: { disk: Disk; picked: (offset: numb
 }
 
 export default function Backup() {
+  const ident = useIdentity();
   const today = useMemo(() => new Date(), []);
   const [cfg, setCfg] = useState<Config>(() => defaults(today));
   const set = (p: Partial<Config>) => { setCfg((c) => ({ ...c, ...p })); setStarted(false); };
@@ -163,7 +165,7 @@ export default function Backup() {
   const saveKey = async () => {
     const p = await save({ title: "Save the recovery key", defaultPath: cfg.name.replace(/\.dsb$/i, "") + " recovery key.txt", filters: [{ name: "Text", extensions: ["txt"] }] });
     if (!p) return;
-    const text = `Dewako Storage Tool recovery key\r\nArchive: ${cfg.name}\r\nCreated: ${new Date().toLocaleString()}\r\n\r\n${recoveryKey}\r\n\r\nKeep this file away from the archive. Anyone with it can unlock the archive.\r\n`;
+    const text = `Dewako Storage Suite recovery key\r\nArchive: ${cfg.name}\r\nCreated: ${new Date().toLocaleString()}\r\n\r\n${recoveryKey}\r\n\r\nKeep this file away from the archive. Anyone with it can unlock the archive.\r\n`;
     try { await invoke("backup_save_text", { path: p, text }); setKeySaved(true); setMsg(`Recovery key saved to ${p}.`); } catch (e) { setMsg(errText(e)); }
   };
   const copyKey = async () => {
@@ -402,6 +404,7 @@ export default function Backup() {
               </>
             ) : (
               <>
+                {ident?.winpe && <p className="sev-info">In the recovery environment nothing runs from these disks and VSS does not exist: every volume is locked (offline) whatever is chosen here.</p>}
                 <label className="choice"><input type="radio" checked={cfg.live === "auto"} onChange={() => set({ live: "auto" })} /> <b>Automatic</b> — VSS snapshot for NTFS volumes, lock the others.</label>
                 <label className="choice"><input type="radio" checked={cfg.live === "vss"} onChange={() => set({ live: "vss" })} /> <b>Live (VSS)</b> — every mounted volume through a snapshot (NTFS only).</label>
                 <label className="choice"><input type="radio" checked={cfg.live === "offline"} onChange={() => set({ live: "offline" })} /> <b>Offline</b> — lock each volume so nothing can write to it while it is read. Programs using it must close.</label>

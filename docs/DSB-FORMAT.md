@@ -1,6 +1,6 @@
 # DSB archive format, version 1.0
 
-DSB ("Dewako Secure Backup") is the archive format of the Dewako Storage Tool's backups.
+DSB ("Dewako Secure Backup") is the archive format of the Dewako Storage Suite's backups (formerly Dewako Storage Tool).
 This document is the specification; `app/src-tauri/src/backup/format.rs` and
 `archive.rs` are the implementation. All integers are little-endian. Hashes are BLAKE3.
 

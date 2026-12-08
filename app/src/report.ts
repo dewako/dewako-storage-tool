@@ -56,7 +56,7 @@ section{padding:18px 20px;margin-bottom:16px}h2{margin:0 0 10px;font-size:16px;c
 .track i{display:block;height:100%;background:linear-gradient(90deg,#1f4fd1,#7a3fd0)}
 table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;text-align:left;border-bottom:1px solid #e6e9f2}
 th{background:#eef0fb}tr:nth-child(even) td{background:#fafbfe}
-</style></head><body><header><div class="app">Dewako Storage Tool</div>
+</style></head><body><header><div class="app">Dewako Storage Suite</div>
 <p>${escape(title)} · ${escape(made)}</p></header>
 <main>${summary ? overview(summary) : ""}${body}</main></body></html>`;
 }

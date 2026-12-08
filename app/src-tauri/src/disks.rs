@@ -631,16 +631,23 @@ fn scan() -> Scan {
         .map(|((path, letters), extents)| Volume { path, letters, extents: extents.flatten().unwrap_or_default() })
         .collect();
     let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
-    let system = volumes
-        .iter()
-        .find(|v| v.letters.contains(&windows))
-        .filter(|v| !v.extents.is_empty())
-        .map(|v| {
+    let boot: Vec<(u32, u64)> = boot.into_iter().next().flatten().flatten().unwrap_or_default();
+    let system = if crate::environment::is_winpe() {
+        // WinPE runs from a RAM disk (X:) that is on no disk, and no installed Windows is
+        // running: only the disks the recovery media boots from are protected, so the
+        // offline Windows disk can be backed up, cloned or restored.
+        let mut disks: Vec<u32> = boot.iter().map(|e| e.0).collect();
+        for v in volumes.iter().filter(|v| crate::environment::is_recovery_media(&v.path)) {
+            disks.extend(v.extents.iter().map(|e| e.0));
+        }
+        Some(disks)
+    } else {
+        volumes.iter().find(|v| v.letters.contains(&windows)).filter(|v| !v.extents.is_empty()).map(|v| {
             let mut disks: Vec<u32> = v.extents.iter().map(|e| e.0).collect();
-            let boot: Vec<(u32, u64)> = boot.into_iter().next().flatten().flatten().unwrap_or_default();
             disks.extend(boot.iter().map(|e| e.0));
             disks
-        });
+        })
+    };
     Scan {
         disks: numbers
             .into_iter()

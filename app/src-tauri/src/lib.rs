@@ -25,6 +25,8 @@ mod undelete;
 mod storage;
 /// Public for the `dsb` recovery console tool.
 pub mod backup;
+/// Public for `dsb` and the WinPE launcher: edition, data folder and recovery log.
+pub mod environment;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -342,6 +344,59 @@ fn fit_to_screen(app: &tauri::App) {
     ));
 }
 
+/// The product, version and where it runs, for the title bar and About.
+#[tauri::command]
+fn app_identity() -> Value {
+    serde_json::json!({
+        "product": environment::PRODUCT,
+        "version": environment::VERSION,
+        "edition": environment::edition(),
+        "winpe": environment::is_winpe(),
+        "data_dir": environment::data_dir().map(|p| p.display().to_string()).map_err(|e| e),
+    })
+}
+
+/// Windows installations and EFI system partitions on this computer's other volumes.
+/// Reads only.
+#[tauri::command(async)]
+fn offline_windows() -> Value {
+    recovery_overview()["windows"].take()
+}
+
+/// For the WinPE launcher: every disk with its partitions, and the Windows installations
+/// and EFI system partitions found on them. Reads only.
+pub fn recovery_overview() -> Value {
+    let layout = disks::layout();
+    let windows = offline_windows_in(&layout);
+    serde_json::json!({ "disks": layout, "windows": windows })
+}
+
+fn offline_windows_in(layout: &Value) -> Value {
+    let mut roots = Vec::new();
+    let mut esps = Vec::new();
+    for d in layout.as_array().into_iter().flatten() {
+        for p in d["partitions"].as_array().into_iter().flatten() {
+            let volume = p["volume"].as_str().unwrap_or("");
+            if volume.is_empty() {
+                continue;
+            }
+            let root = match p["letter"].as_str() {
+                Some(l) if !l.is_empty() => format!(r"{l}:\"),
+                _ => volume.to_string(),
+            };
+            if p["type"] == "System" {
+                let mut e = environment::esp_contents(&root);
+                e["disk"] = d["number"].clone();
+                e["partition"] = p["number"].clone();
+                esps.push(e);
+            } else {
+                roots.push(root);
+            }
+        }
+    }
+    serde_json::json!({ "installations": environment::offline_windows(&roots), "efi_system_partitions": esps })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -350,6 +405,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             fit_to_screen(app);
+            environment::log("session-start", serde_json::json!({ "program": "app", "facts": environment::session_facts() }));
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -365,6 +421,8 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            app_identity,
+            offline_windows,
             backup::engine::backup_job,
             backup::engine::backup_job_cancel,
             backup::engine::backup_interrupted,

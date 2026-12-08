@@ -290,3 +290,6 @@ label.choice input { margin-right: 6px; }
 button.primary { background: var(--series); border-color: var(--series); color: #fff; font-weight: 600; }
 button.primary.danger { background: var(--crit); border-color: var(--crit); }
 button.link { border: 0; padding: 0; color: var(--series); }
+
+/* Version and edition under the brand. */
+aside small.edition { display: block; margin: -6px 0 10px; opacity: .75; font-size: .8em; }

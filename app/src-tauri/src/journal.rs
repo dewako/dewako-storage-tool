@@ -39,8 +39,8 @@ fn folder() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("DEWAKO_JOURNAL_DIR") {
         return Some(PathBuf::from(dir));
     }
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("Dewako Storage Tool"))
+    // Installed Windows: %LOCALAPPDATA%\Dewako Storage Tool; WinPE: the chosen disk.
+    crate::environment::data_dir().ok()
 }
 
 /// Writes `data` to `name` through a temporary file, so a crash never leaves half a file.
@@ -65,6 +65,14 @@ fn load<T: for<'a> Deserialize<'a>>(name: &str) -> Option<T> {
 /// Records the clone running now.
 pub fn write(entry: &Entry) {
     let _ = save("clone-journal.json", entry);
+    // The recovery log gets each clone's start and end, not every progress save.
+    static LAST: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if *last != (entry.started, entry.state.clone()) {
+        *last = (entry.started, entry.state.clone());
+        let event = if entry.state == "running" { "operation-start" } else { "operation-end" };
+        crate::environment::log(event, serde_json::json!({ "type": "clone", "status": entry.state, "clone": entry }));
+    }
 }
 
 pub fn read() -> Option<Entry> {

@@ -405,6 +405,9 @@ pub fn open_scan_folder() -> Result<(), String> {
         .as_ref()
         .map(|s| s.folder.clone())
         .ok_or("No scan yet.")?;
+    if crate::environment::is_winpe() {
+        return Err(format!("The recovery environment has no Explorer. The recovered files are in {}.", folder.display()));
+    }
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     Command::new(format!(r"{root}\explorer.exe"))
         .arg(folder)

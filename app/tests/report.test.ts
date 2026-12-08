@@ -7,7 +7,7 @@ test("report is headed by the application name and escapes the summary", () => {
     health: 140, verdict: "<b>x</b>", tiles: [["Temperature", "34 °C"]],
     volumes: [{ name: "D:", used: -5, text: "empty" }],
   });
-  assert.ok(html.indexOf("Dewako Storage Tool") < html.indexOf("<main>"));
+  assert.ok(html.indexOf("Dewako Storage Suite") < html.indexOf("<main>"));
   assert.ok(html.includes("&lt;b&gt;x&lt;/b&gt;"));
   assert.ok(html.includes('stroke-dasharray="100 100"'));
   assert.ok(html.includes("width:0%"));

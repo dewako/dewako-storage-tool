@@ -1,0 +1,175 @@
+# Dewako Storage Suite – recovery environment (WinPE x64)
+
+A bootable ISO (or USB stick) built from Microsoft Windows PE, carrying the storage app,
+the `dsb` console, a WinPE desktop launcher and the five Dewako hardware diagnostic tools.
+It is the "offline" side of the suite: it runs from RAM, so the computer's own Windows
+disk is not in use and can be backed up, restored, cloned or repartitioned.
+
+Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md).
+Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
+
+## Architecture
+
+```
+ISO / USB (label DEWAKO_SUITE_X64)
+├── bootmgr, boot\        BIOS boot (etfsboot.com on the ISO)
+├── efi\boot\bootx64.efi  UEFI boot (efisys.bin on the ISO; Microsoft-signed, Secure Boot)
+├── sources\boot.wim      WinPE x64, loaded into RAM as X:
+│   ├── Windows\System32\startnet.cmd      wpeinit, then the launcher
+│   └── DewakoSuite\
+│       ├── DewakoLauncher.exe       native Win32 desktop (no WebView2, no .NET)
+│       ├── DewakoStorageSuite.exe   the Tauri storage app (same build as on Windows)
+│       ├── dsb.exe                  DSB command line (backup, verify, restore, resume)
+│       ├── Tools\                   the five diagnostic tools, byte-identical originals
+│       ├── Unattend.xml             wpeinit settings (network off by default)
+│       └── README-RECOVERY.txt
+└── DewakoSuite\
+    ├── media.id     build information; also marks this disk as the boot medium
+    └── WebView2\    fixed-version WebView2 runtime (optional; kept on the medium, not in RAM)
+```
+
+One engine: WinPE is Windows, so the app's existing backend (disk and volume IOCTLs,
+VHDX, DSB, NTFS resize, partition tables) runs unchanged. What differs in WinPE is decided
+in [`environment.rs`](../app/src-tauri/src/environment.rs):
+
+| Concern | Installed Windows | WinPE |
+|---|---|---|
+| Detection | – | `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` exists (`DEWAKO_WINPE=1` forces it for tests) |
+| Data folder (journals, logs, operation records) | `%LOCALAPPDATA%\Dewako Storage Tool` (legacy name kept so existing journals are found) | `DEWAKO_DATA_DIR`, chosen in the launcher on a real disk. X: (RAM) is refused. Clones, partition changes, backups and restores refuse to start without it |
+| Which disks are "system" (locked against writes) | the disks holding Windows and its boot partitions | only the disk(s) the recovery environment booted from (EFI system partition of the boot disk, or the `DewakoSuite\media.id` marker). The PC's internal Windows disk is offline and may be worked on, still behind every confirmation |
+| Live backup mode `auto` | VSS snapshot for NTFS | offline lock (nothing is running from the disk). VSS is refused: WinPE has no VSS service |
+| File backup snapshot `auto` | VSS | none (volumes are not in use) |
+| Notifications, "Open folder" | Windows toasts, Explorer | not shown (WinPE has neither) |
+
+### Recovery log
+
+Every session writes JSON lines to `<data folder>\logs\dewako-YYYY-MM-DD.jsonl`, flushed per
+line so a power cut loses at most the line being written:
+
+`session-start` (product, version, edition, OS build, firmware UEFI/BIOS, Secure Boot,
+RAM, disk identities), `operation-start` / `operation-end` for backups, restores, verifies,
+clones, partition changes and storage engine operations (status, error, seconds), and
+`driver-load` from the launcher. Keys that look like secrets (password, recovery key,
+passphrase, key-encryption keys) are removed before anything is written; this is tested
+(`secrets_never_reach_the_log`).
+
+### The launcher
+
+`DewakoLauncher.exe` (`app/src-tauri/src/bin/dewako-launcher.rs`) is a plain Win32 window
+so that something always works even when WebView2 or .NET do not:
+
+* **Open Dewako Storage Suite** – starts the app with `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`
+  pointing at the runtime on the medium. Without a runtime it says so and offers the
+  console instead of failing silently.
+* **Storage console (dsb)**, **Command prompt**.
+* **Load storage driver** – pick an `.inf`, loaded with `drvload` (Intel RST/VMD, RAID,
+  NVMe controllers WinPE does not know). Logged.
+* **Unlock BitLocker volume** – opens a console with `manage-bde -unlock` instructions.
+  The password or recovery key is typed into manage-bde, never into Dewako code.
+* **Log folder** – lists real volumes, creates `<X>:\DewakoSuite\logs`, tests that it can
+  write there, then sets `DEWAKO_DATA_DIR` for everything it starts.
+* **This computer** – read-only facts: firmware, Secure Boot, RAM, disks and partitions,
+  installed Windows found on them, EFI system partitions.
+* **Hardware Diagnostics** – each tool is checked before it starts (below).
+* **Restart / Shut down** (`wpeutil`), each after a confirmation.
+
+Nothing starts a disk operation by itself, and nothing writes to a USB device because it
+was connected.
+
+## Hardware Diagnostics in WinPE
+
+The five tools are copied unchanged (hash-checked during the build) from `Desktop Tools\`.
+The launcher checks each tool's dependencies in the running image first and labels it:
+
+| Tool | Needs | Expected in this WinPE | Label when missing |
+|---|---|---|---|
+| Screen Test | user32/gdi32 only | works (native x64) | – |
+| Keyboard Test | .NET Framework 4 (WinPE-NetFx) | expected to work | NOT SUPPORTED |
+| Battery Test | .NET 4, WMI (`Win32_Battery`, `root\wmi`) | expected to work on laptops; desktops/VMs report no battery | NOT SUPPORTED |
+| Camera Test | .NET 4, WMI, DirectShow (quartz.dll, devenum.dll), usbvideo.sys | WinPE has no DirectShow or UVC camera driver | NOT SUPPORTED / DRIVER UNAVAILABLE |
+| Sound Test | .NET 4.8, WebView2, Windows audio service (AudioSrv, MMDevAPI) | WinPE has no audio stack | NOT SUPPORTED |
+
+NOT SUPPORTED means the recovery environment lacks the software; it says nothing about the
+hardware. The user may still start a tool after a warning. The camera and sound tests
+work on installed Windows; making them work in WinPE would need Microsoft multimedia
+components that WinPE does not offer as optional components.
+
+## Building
+
+Prerequisites (free, from Microsoft; the script installs nothing):
+
+1. Windows ADK with **Deployment Tools** – `winget install --id Microsoft.WindowsADK -e`
+2. **WinPE add-on** of the same version – `winget install --id Microsoft.WindowsADK.WinPEAddon -e`
+3. Node.js, Rust (MSVC) as for the normal app build.
+4. Optional: a **fixed-version WebView2 runtime** (x64) from
+   <https://developer.microsoft.com/microsoft-edge/webview2/> (“Fixed Version”), unpacked.
+   The Evergreen runtime folder of an installed PC also works for testing, but a release
+   should use the fixed-version package (it is the redistributable form).
+
+From an elevated PowerShell:
+
+```powershell
+cd recovery
+.\Build-DewakoSuiteMedia.ps1 -WebView2Runtime 'D:\WebView2\Microsoft.WebView2.FixedVersionRuntime.<ver>.x64'
+```
+
+Output in `recovery\out\`: `Dewako_Storage_Suite_WinPE_x64.iso`, `SHA256SUMS.txt`,
+`build-info.json` (versions, optional components, drivers, file hashes, git commit),
+`build-<time>.log`. An earlier ISO is kept under a new name, never overwritten.
+
+Options: `-DriverPath <folders>` (storage drivers, each .inf checked: x64 section, catalog
+present, duplicates), `-NoDiagnostics`, `-Network`, `-DebugLog`,
+`-Compression max|fast|none`, `-SecureBoot2023`, `-UsbDisk <number>` (writes a stick
+instead of an ISO: USB disks only, never the Windows disk, and only after you type
+`ERASE DISK <n>`), `-SkipBuild`.
+
+The old `recovery\make-recovery-media.ps1` still works and calls the new builder.
+
+### Optional components added to WinPE
+
+WinPE-WMI, WinPE-NetFx, WinPE-Scripting, WinPE-PowerShell, WinPE-StorageWMI,
+WinPE-SecureStartup, WinPE-EnhancedStorage, each with its en-US language pack. Networking
+stays off unless `-Network` is given.
+
+### Drivers
+
+WinPE includes Microsoft's inbox storage drivers (AHCI, NVMe, USB mass storage, UASP,
+SD host). Intel VMD/RST "RAID" setups, some RAID controllers and some newer platforms need
+the vendor's driver. Add it at build time with `-DriverPath`, or at run time with
+**Load storage driver**. No driver is downloaded or bundled by default.
+
+## Secure Boot
+
+The default media boots with Microsoft's 2011-signed boot manager, which Secure Boot PCs
+accept today. PCs that have revoked it (KB5025885 mitigations) need `-SecureBoot2023`,
+which uses the boot files signed by "Windows UEFI CA 2023" (`efisys_EX.bin`,
+`bootx64_EX.efi` from the ADK). Dewako's own programs are not drivers or boot code, so
+Secure Boot does not check them. They are not code-signed.
+
+## Memory
+
+boot.wim is loaded into RAM. Measured values are in the test report; plan for at least
+2 GB RAM (WinPE's documented minimum is 512 MB, but WebView2 and .NET need much more).
+The WebView2 runtime stays on the medium, so it does not take RAM until it runs.
+
+## Limitations
+
+* **Boot repair is not part of this version.** The launcher only reports what it finds
+  (installed Windows, EFI system partitions). Use `bcdboot` from the command prompt
+  manually if needed.
+* BitLocker: locked volumes must be unlocked with manage-bde first; this path is
+  documented, not yet tested on a real BitLocker volume.
+* Camera and Sound tests are not supported in WinPE (no DirectShow, no audio stack).
+* No network by default; no Explorer, no notifications.
+* VSS (live) backups do not exist in WinPE; all backups there are offline.
+* x64 UEFI and BIOS only; no ARM64 image.
+* Only English (en-US) components.
+
+## Licensing notes
+
+WinPE may be used for deployment, troubleshooting and recovery, which is what this media
+is for; it must not be used as a general-purpose operating system. The ADK and WinPE
+files are Microsoft's and are not stored in this repository; each builder downloads the
+ADK from Microsoft. The WebView2 fixed-version runtime is redistributable under
+Microsoft's WebView2 terms. Check Microsoft's current license terms before distributing
+built media to others.

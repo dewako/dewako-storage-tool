@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-pub const TOOL: &str = concat!("Dewako Storage Tool ", env!("CARGO_PKG_VERSION"));
+pub const TOOL: &str = concat!("Dewako Storage Suite ", env!("CARGO_PKG_VERSION"));
 
 pub struct Job<'a> {
     pub path: &'a Path,

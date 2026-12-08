@@ -91,8 +91,8 @@ fn folder() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("DEWAKO_OPERATIONS_DIR") {
         return Some(PathBuf::from(dir).join("operations"));
     }
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("Dewako Storage Tool").join("operations"))
+    // Installed Windows: %LOCALAPPDATA%\Dewako Storage Tool; WinPE: the chosen disk.
+    Some(crate::environment::data_dir().ok()?.join("operations"))
 }
 
 /// Writes the record durably: a temporary file, flushed, then renamed over the old one.

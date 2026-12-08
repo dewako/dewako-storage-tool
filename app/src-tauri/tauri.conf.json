@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Dewako Storage Tool",
+        "title": "Dewako Storage Suite",
         "width": 1200,
         "height": 720,
         "center": true,

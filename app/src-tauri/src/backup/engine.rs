@@ -118,6 +118,8 @@ fn spawn(kind: &str, title: String, f: impl FnOnce() -> Result<Value, String> + 
     let busy = Busy;
     CANCEL.store(false, Relaxed);
     let id = vhd::hex(&crypto::random::<6>());
+    crate::environment::log("operation-start", json!({ "operation": id, "type": kind, "title": title }));
+    let (log_id, log_kind) = (id.clone(), kind.to_string());
     *JOB.lock().unwrap_or_else(|p| p.into_inner()) =
         Some(JobStatus { id: id.clone(), kind: kind.into(), title, running: true, ..Default::default() });
     std::thread::spawn(move || {
@@ -126,6 +128,13 @@ fn spawn(kind: &str, title: String, f: impl FnOnce() -> Result<Value, String> + 
         // (The release build aborts on a panic, so job code returns errors instead.)
         let r = f();
         let cancelled = CANCEL.load(Relaxed);
+        crate::environment::log("operation-end", json!({
+            "operation": log_id, "type": log_kind,
+            "status": match &r { Ok(_) => "finished", Err(_) if cancelled => "cancelled", Err(_) => "failed" },
+            "error": r.as_ref().err(),
+            "result": r.as_ref().ok().map(crate::environment::without_secrets),
+            "seconds": started.elapsed().as_secs_f64(),
+        }));
         job(|j| {
             j.running = false;
             j.cancelled = cancelled && r.is_err();
@@ -166,7 +175,8 @@ pub fn backup_job_cancel() {
 fn journal_dir() -> Result<PathBuf, String> {
     let base = match std::env::var("DEWAKO_JOURNAL_DIR") {
         Ok(d) => PathBuf::from(d),
-        Err(_) => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("No app data folder.")?).join("Dewako Storage Tool"),
+        // Installed Windows: %LOCALAPPDATA%\Dewako Storage Tool; WinPE: the chosen disk.
+        Err(_) => crate::environment::data_dir()?,
     };
     let d = base.join("backup-jobs");
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -377,6 +387,17 @@ fn plan_volumes(disk: &Value, table: &table::Table, dev: &dyn Device, req: &Sour
     if !["auto", "vss", "offline"].contains(&req.live.as_str()) {
         return Err("Unknown live-backup mode.".into());
     }
+    // WinPE has no VSS, and no Windows runs from these disks: every volume is locked.
+    let winpe_req;
+    let req = if crate::environment::is_winpe() && req.live != "offline" {
+        if req.live == "vss" {
+            return Err("Live snapshots (VSS) do not exist in the recovery environment. Choose offline mode: nothing runs from these disks here, so every volume can be locked.".into());
+        }
+        winpe_req = SourceRequest { live: "offline".into(), ..req.clone() };
+        &winpe_req
+    } else {
+        req
+    };
     let mut out = Vec::new();
     for e in &table.entries {
         let picked = if req.whole_disk { !req.excluded.contains(&e.offset) } else { req.parts.contains(&e.offset) };
@@ -549,6 +570,16 @@ fn drive_root(p: &str) -> Option<String> {
 pub fn prepare_files(roots: &[String], live: &str) -> Result<PreparedFiles, String> {
     if roots.is_empty() {
         return Err("Pick at least one file or folder.".into());
+    }
+    // WinPE has no VSS. Nothing runs from the offline volumes, so reading them as they are is
+    // consistent unless something in the recovery environment itself writes to them.
+    if crate::environment::is_winpe() {
+        if live == "vss" {
+            return Err("Live snapshots (VSS) do not exist in the recovery environment. Choose \"read live\": nothing runs from these volumes here.".into());
+        }
+        if live == "auto" {
+            return prepare_files(roots, "none");
+        }
     }
     let mut shadows = Vec::new();
     let mut map: HashMap<String, String> = HashMap::new();

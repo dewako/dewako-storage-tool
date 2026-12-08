@@ -201,7 +201,7 @@ impl Header {
         let (major, minor) = (le16(b, 8), le16(b, 10));
         if major != MAJOR {
             return Err(format!(
-                "This archive is DSB version {major}.{minor}; this app reads version {MAJOR}.x. A newer version of Dewako Storage Tool is needed."
+                "This archive is DSB version {major}.{minor}; this app reads version {MAJOR}.x. A newer version of Dewako Storage Suite is needed."
             ));
         }
         let hash_at = len - 64;

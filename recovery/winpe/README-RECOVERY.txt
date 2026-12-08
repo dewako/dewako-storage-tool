@@ -1,0 +1,27 @@
+Dewako Storage Suite - recovery environment (WinPE x64)
+=======================================================
+
+The Dewako desktop starts by itself. Nothing is changed on any disk until you choose an
+operation, pick its target and type the confirmation it asks for.
+
+FIRST: choose a log folder
+  X: is a RAM disk and is emptied at every restart. Pick a real disk in "Log folder" and
+  press Use. Logs (logs\dewako-DATE.jsonl) and the journals of clones, partition changes,
+  backups and restores are kept there, so an interrupted operation can be checked and
+  continued after a restart. Clones, partition changes, backups and restores refuse to
+  start until a folder is chosen. Passwords and recovery keys are never logged.
+
+Storage
+  Open Dewako Storage Suite   the full app (needs the WebView2 runtime on the media)
+  Storage console (dsb)       DSB backup, verify and restore from the command line
+  Load storage driver         loads an .inf now (drvload), e.g. Intel RST/VMD, RAID
+  Unlock BitLocker volume     manage-bde with a recovery password or password
+  Command prompt              the WinPE console
+
+Hardware Diagnostics
+  Each tool shows SUPPORTED, NOT SUPPORTED or DRIVER UNAVAILABLE before it starts.
+  NOT SUPPORTED / DRIVER UNAVAILABLE means WinPE lacks what the tool needs (for example
+  the camera or audio stack); it says nothing about the hardware.
+
+Restart / Shut down
+  Use the buttons, or type "wpeutil reboot" / "wpeutil shutdown".

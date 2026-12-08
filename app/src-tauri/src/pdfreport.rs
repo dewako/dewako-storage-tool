@@ -257,7 +257,7 @@ fn header(page: &mut Page, report: &Report, title: &str) -> f64 {
     page.fill_color(READ);
     page.rect(0.0, 0.0, W, 6.0, true);
     page.text(MARGIN, 40.0, title, 18.0, true, 0, INK);
-    page.text(W - MARGIN, 40.0, "Dewako Storage Tool", 9.0, false, 2, MUTED);
+    page.text(W - MARGIN, 40.0, "Dewako Storage Suite", 9.0, false, 2, MUTED);
     page.text(MARGIN, 58.0, &report.drive, 11.0, true, 0, INK);
     let mut y = 74.0;
     for pair in report.details.chunks(2) {

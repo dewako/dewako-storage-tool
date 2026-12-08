@@ -4,6 +4,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { identity, useIdentity } from "./identity";
 import { Alert, DEFAULT_LIMITS, findAlerts, Limits, newAlerts } from "./alerts";
 import Recovery from "./Recovery";
 import { HexView, SurfaceMap } from "./Imaging";
@@ -78,6 +79,8 @@ function alertsFor(d: Drive, s: Smart | undefined, limits: Limits): Alert[] {
 }
 
 async function notify(title: string, body: string) {
+  // WinPE has no notification service: alerts stay on screen only.
+  if ((await identity().catch(() => null))?.winpe) return;
   const allowed = (await isPermissionGranted()) || (await requestPermission()) === "granted";
   if (allowed) sendNotification({ title, body });
 }
@@ -205,7 +208,7 @@ function Alerts({ active, settings, onChange }: {
             <input type="checkbox" checked={settings.popups}
               onChange={(e) => onChange({ ...settings, popups: e.currentTarget.checked })} />
           </label>
-          <button onClick={() => notify("Dewako Storage Tool", "Test notification")
+          <button onClick={() => notify("Dewako Storage Suite", "Test notification")
             .then(() => setMessage("Sent. If nothing appeared, check Windows notification settings."))
             .catch((e) => setMessage(String(e)))}>Send test notification</button>
         </div>
@@ -522,7 +525,7 @@ function Credit() {
   return (
     <>
       <button type="button" className="credit" title="Click twice to visit Shuaib Hunzai on Facebook" onClick={click}>
-        Dewako Storage Tool by Shuaib Hunzai
+        Dewako Storage Suite by Shuaib Hunzai
       </button>
       {pieces.map((style, i) => <i key={i} className="confetti" style={style} aria-hidden="true" />)}
     </>
@@ -534,6 +537,7 @@ export default function App() {
   const [readings, setReadings] = useState<Record<number, Reading>>({});
   const [selected, setSelected] = useState(0);
   const [tab, setTab] = useState(0);
+  const ident = useIdentity();
   const [restoreArchive, setRestoreArchive] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
@@ -671,7 +675,11 @@ export default function App() {
     <div className={tab >= 9 ? "shell still" : "shell"}>
       <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
-        <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Tool</h1>
+        <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Suite</h1>
+        {ident && <small className="edition" title={ident.data_dir.Ok ? `Logs and journals: ${ident.data_dir.Ok}` : ident.data_dir.Err}>
+          v{ident.version} · {ident.winpe ? "Recovery Environment (WinPE)" : "Windows"}
+          {ident.winpe && !ident.data_dir.Ok && <b className="sev-error"> · no log folder chosen</b>}
+        </small>}
         {drives.map((d) => {
           const s = readings[d.id]?.smart;
           return (

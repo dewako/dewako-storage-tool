@@ -10,3 +10,7 @@ dist/
 *.log
 .env*
 *.vhdx
+
+# Recovery media build output (ISOs, logs, hashes).
+recovery/out/
+*.iso

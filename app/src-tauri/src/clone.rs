@@ -471,6 +471,8 @@ pub fn start_clone(
     grow: Option<bool>,
     io: Option<String>,
 ) -> Result<(), String> {
+    // In WinPE the journal must be on a real disk before anything is written.
+    crate::environment::data_dir()?;
     let mode = mode.unwrap_or_else(|| "smart".into());
     let io = io.unwrap_or_else(|| "auto".into());
     if !["auto", "threads", "overlapped"].contains(&io.as_str()) {
@@ -986,6 +988,8 @@ impl<F: Seek> Seek for Window<'_, F> {
 
 #[tauri::command(async)]
 pub fn start_partition_clone(request: PartitionRequest) -> Result<(), String> {
+    // In WinPE the journal must be on a real disk before anything is written.
+    crate::environment::data_dir()?;
     let layout = crate::disks::layout();
     let pair = check_partitions(&layout, &request)?;
 

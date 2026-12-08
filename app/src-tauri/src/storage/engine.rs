@@ -318,6 +318,7 @@ fn execute(base: VDisk, ops: Vec<Op>, plan: Plan, id: String, runner: Runner) {
             native::step(None);
             if let Err(e) = result {
                 log(format!("Stopped: {e}"));
+                crate::environment::log("operation-end", serde_json::json!({ "operation": id, "type": "partition-plan", "status": "failed", "step": i + 1, "error": e }));
                 status(|s| {
                     s.error = Some(e);
                     s.running = false;
@@ -329,6 +330,7 @@ fn execute(base: VDisk, ops: Vec<Op>, plan: Plan, id: String, runner: Runner) {
             log(format!("Step {} verified.", i + 1));
         }
         opjournal::prune(50);
+        crate::environment::log("operation-end", serde_json::json!({ "operation": id, "type": "partition-plan", "status": "finished", "steps": ops.len() }));
         status(|s| {
             s.running = false;
             s.finished = true;
@@ -844,6 +846,8 @@ pub fn plan_validate(disk: u32, ops: Vec<Op>) -> Result<Plan, String> {
 
 #[tauri::command(async)]
 pub fn plan_execute(disk: u32, id: String, ops: Vec<Op>, confirm: String) -> Result<String, String> {
+    // In WinPE the operation journal must be on a real disk before anything is written.
+    crate::environment::data_dir()?;
     let runner = Runner::take()?;
     // Everything is checked again against the disk as it is now.
     let base = analyze_disk(disk)?.vdisk;
@@ -867,6 +871,7 @@ pub fn plan_execute(disk: u32, id: String, ops: Vec<Op>, confirm: String) -> Res
     STOP.store(false, Ordering::Relaxed);
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) =
         Some(Status { plan: plan_id.clone(), disk, running: true, steps: ops.len(), ..Status::default() });
+    crate::environment::log("operation-start", serde_json::json!({ "operation": plan_id, "type": "partition-plan", "disk": disk, "disk_id": base.windows_id, "steps": ops.len() }));
     execute(base, ops, plan, plan_id.clone(), runner);
     Ok(plan_id)
 }
