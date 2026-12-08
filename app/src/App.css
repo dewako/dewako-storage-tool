@@ -190,15 +190,15 @@ dialog.popup button.danger { background: #c62828; color: #fff; border-color: #c6
 button.primary { background: var(--series); color: #fff; border-color: var(--series); font-weight: 600; }
 .speed-error { color: var(--crit); display: block; }
 
-.speed-live { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.speed-live { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 .speed-status { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 6px; }
 
-.speedo { width: 300px; max-width: 100%; flex: none; }
+.speedo { width: 200px; max-width: 100%; flex: none; }
 .speedo .track { fill: none; stroke: var(--line); stroke-linecap: round; }
 .speedo .fill { fill: none; stroke-linecap: round; filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 30%, transparent)); }
 .speedo .tick { stroke: var(--muted); stroke-width: 1; }
 .speedo .tick.major { stroke: var(--ink); stroke-width: 2; }
-.speedo .label { fill: var(--muted); font-size: 12px; }
+.speedo .label { fill: var(--muted); font-size: 15px; }
 .speedo .needle { transition: transform .3s ease-out; }
 .speedo .needle line { stroke-width: 4; stroke-linecap: round; }
 @media (prefers-reduced-motion: reduce) { .speedo .needle, .speedo .fill { transition: none; } }
@@ -208,7 +208,7 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .trace { width: 100%; height: 70px; display: block; }
 .trace polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .speed-table { border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 4px; }
-.speed-table th, .speed-table td { padding: 5px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.speed-table th, .speed-table td { padding: 5px 7px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .speed-table tbody th { text-align: left; font-weight: 600; }
 .speed-table thead th { color: var(--muted); font-weight: normal; }
 .speed-table thead th.read { color: var(--speed-read); font-weight: 700; border-bottom: 2px solid var(--speed-read); text-align: center; }
@@ -219,7 +219,7 @@ button.primary { background: var(--series); color: #fff; border-color: var(--ser
 .profile text { fill: var(--muted); font-size: 12px; }
 .speed-table thead tr:last-child th:first-child { text-align: left; }
 .speed-dial { display: flex; flex-direction: column; align-items: center; }
-.speed-caption { font-weight: 600; margin-top: -6px; }
+.speed-caption { font-weight: 600; margin-top: -4px; max-width: 200px; text-align: center; }
 .speed-table td.r, .speed-table td.w { cursor: pointer; }
 .speed-table td.picked.r { background: color-mix(in srgb, var(--speed-read) 16%, transparent); }
 .speed-table td.picked.w { background: color-mix(in srgb, var(--speed-write) 16%, transparent); }

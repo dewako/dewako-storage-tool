@@ -56,7 +56,7 @@ export function Speedometer({ value, top, unit = "MB/s", sub, write }: {
       <text x={c} y={c + size * 0.2} className="reading" textAnchor="middle" style={{ fontSize: size * 0.12 }}>
         {speed(value)}
       </text>
-      <text x={c} y={c + size * 0.28} className="unit" textAnchor="middle" style={{ fontSize: size * 0.05 }}>
+      <text x={c} y={c + size * 0.28} className="unit" textAnchor="middle" style={{ fontSize: size * 0.06 }}>
         {sub ? `${unit} · ${sub}` : unit}
       </text>
     </svg>
@@ -282,7 +282,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
             <select value={target} disabled={running} onChange={(e) => setTarget(e.currentTarget.value)}>
               {lettered.map((v) => (
                 <option key={v.letter} value={v.letter}>
-                  Test file on {v.letter}: {v.label && `${v.label} `}({Math.round(v.free / 1e9)} GB free)
+                  Test file on {v.letter.replace(/:$/, "")}: {v.label && `${v.label} `}({Math.round(v.free / 1e9)} GB free)
                 </option>
               ))}
               <option value={RAW}>Raw disk, read-only (administrator)</option>
