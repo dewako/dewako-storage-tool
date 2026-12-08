@@ -22,6 +22,7 @@ const IOCTL_DISK_IS_WRITABLE: u32 = 0x0007_0024;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
 const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
+const IOCTL_DISK_GET_DISK_ATTRIBUTES: u32 = 0x0007_00F0;
 const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
 const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
 /// How long a slow disk's last answer is trusted.
@@ -459,6 +460,10 @@ struct Facts {
     /// Where partitions may go.
     usable: (u64, u64),
     parts: Vec<Part>,
+    /// MBR extended containers: no new primary partition may go inside one.
+    containers: Vec<(u64, u64)>,
+    /// Windows keeps the disk offline: its volumes are not mounted.
+    offline: bool,
 }
 
 /// Decodes the driver replies for one disk.
@@ -506,7 +511,20 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
         _ => return facts,
     }
     facts.parts = parts(l);
+    facts.containers = containers(l);
     facts
+}
+
+/// The MBR extended containers in a raw drive layout, as (start, end).
+fn containers(l: &[u8]) -> Vec<(u64, u64)> {
+    if le32(l, 0) != 0 {
+        return Vec::new();
+    }
+    (0..le32(l, 4) as usize)
+        .filter_map(|i| l.get(48 + 144 * i..48 + 144 * (i + 1)))
+        .filter(|e| [0x05, 0x0F, 0x85].contains(&e[32]) && le64(e, 16) > 0)
+        .map(|e| (le64(e, 8), le64(e, 8) + le64(e, 16)))
+        .collect()
 }
 
 /// The partitions in a raw drive layout, in disk order.
@@ -530,22 +548,30 @@ fn parts(l: &[u8]) -> Vec<Part> {
     found
 }
 
-/// The largest free gap, starting on a 1 MiB boundary, rounded down to whole MiB.
-fn largest_free(parts: &[Part], usable: (u64, u64)) -> u64 {
+/// The unallocated space where a partition can go, in disk order, as (offset, size):
+/// each gap starts on a 1 MiB boundary and is rounded down to whole MiB. Gaps under
+/// 1 MiB, which are only alignment, are left out.
+fn free_regions(parts: &[Part], containers: &[(u64, u64)], usable: (u64, u64)) -> Vec<(u64, u64)> {
+    let mut used: Vec<(u64, u64)> = parts.iter().map(|p| (p.offset, p.offset + p.size)).chain(containers.iter().copied()).collect();
+    used.sort();
+    used.push((usable.1, usable.1));
     let mut cursor = usable.0;
-    let mut best = 0;
-    let mut gap = |from: u64, to: u64| {
-        let start = from.div_ceil(MIB) * MIB;
-        if to > start {
-            best = best.max((to - start) / MIB * MIB);
+    let mut found = Vec::new();
+    for (from, to) in used {
+        let start = cursor.div_ceil(MIB) * MIB;
+        let end = from.min(usable.1);
+        if end > start && (end - start) / MIB > 0 {
+            found.push((start, (end - start) / MIB * MIB));
         }
-    };
-    for p in parts {
-        gap(cursor, p.offset);
-        cursor = cursor.max(p.offset + p.size);
+        cursor = cursor.max(to);
     }
-    gap(cursor, usable.1);
-    best
+    found
+}
+
+/// The largest free gap, starting on a 1 MiB boundary, rounded down to whole MiB.
+#[cfg(test)]
+fn largest_free(parts: &[Part], usable: (u64, u64)) -> u64 {
+    free_regions(parts, &[], usable).iter().map(|r| r.1).max().unwrap_or(0)
 }
 
 #[cfg(windows)]
@@ -557,6 +583,8 @@ fn read_disk(number: u32) -> Option<Facts> {
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).ok()?;
     let layout = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024).ok();
     let writable = sys::ioctl(&disk, IOCTL_DISK_IS_WRITABLE, &[], 0).is_ok();
+    // GET_DISK_ATTRIBUTES: Version, Reserved, Attributes; bit 0 is DISK_ATTRIBUTE_OFFLINE.
+    let offline = sys::ioctl(&disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, &[], 16).is_ok_and(|a| le64(&a, 8) & 1 != 0);
     // StorageDeviceSeekPenaltyProperty: whether the drive has moving heads.
     let mut query = [0u8; 12];
     query[0] = 7;
@@ -564,7 +592,7 @@ fn read_disk(number: u32) -> Option<Facts> {
         .ok()
         .filter(|r| r.len() > 8)
         .map(|r| r[8] != 0);
-    Some(decode(&descriptor, &geometry, layout.as_deref(), writable, seek))
+    Some(Facts { offline, ..decode(&descriptor, &geometry, layout.as_deref(), writable, seek) })
 }
 
 /// Where a volume lives: (disk, starting offset) for each piece of it.
@@ -793,7 +821,7 @@ pub fn layout() -> Value {
         let Some(f) = facts else {
             return json!({"number": number, "id": "", "model": "Not responding", "size": 0, "style": "",
                 "sector": 0, "system": false, "readonly": true, "responding": false,
-                "largest_free": 0, "partitions": []});
+                "largest_free": 0, "free": [], "partitions": []});
         };
         let system = scan.is_system(*number);
         let parts: Vec<Value> = f
@@ -817,15 +845,33 @@ pub fn layout() -> Value {
                 })
             })
             .collect();
+        // Regions under 8 MiB, the smallest partition offered, are only alignment slack.
+        let free: Vec<(u64, u64)> = if f.style == "RAW" { Vec::new() } else { free_regions(&f.parts, &f.containers, f.usable) }
+            .into_iter().filter(|r| r.1 >= 8 * MIB).collect();
         json!({
             "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
             "readonly": f.readonly, "responding": true, "slow": f.slow,
-            "largest_free": if f.style == "RAW" { 0 } else { largest_free(&f.parts, f.usable) },
+            "largest_free": free.iter().map(|r| r.1).max().unwrap_or(0),
+            "free": free.iter().map(|(offset, size)| json!({"offset": offset, "size": size})).collect::<Vec<_>>(),
+            // Windows keeps a disk offline when another disk has the same ID, as an exact
+            // copy does: nothing created on it gets a volume until it has an ID of its own.
+            "offline": f.offline,
+            "duplicate_of": duplicate_of(&scan, *number, f),
             "partitions": parts,
         })
     });
     Value::Array(list.collect())
+}
+
+/// Another connected disk with the same disk ID (GPT GUID or MBR signature), if any.
+fn duplicate_of(scan: &Scan, number: u32, f: &Facts) -> Option<u32> {
+    if f.windows_id.is_empty() || f.windows_id == "0" {
+        return None;
+    }
+    scan.disks.iter().find_map(|(n, other)| {
+        other.as_ref().filter(|o| *n != number && o.style == f.style && o.windows_id.eq_ignore_ascii_case(&f.windows_id)).map(|_| *n)
+    })
 }
 
 /// The sidebar's drive list, in the shape it had when it came from Get-PhysicalDisk.
@@ -1010,6 +1056,25 @@ mod tests {
     }
 
     #[test]
+    fn every_unallocated_gap_is_listed_in_disk_order_on_mib_boundaries() {
+        let part = |offset: u64, size: u64| Part { number: 1, offset, size, kind: "Basic", active: false };
+        // A 1 TB disk with one 500 GB partition at the start: the rest is one region.
+        let parts = [part(MIB, 500_000 * MIB)];
+        assert_eq!(free_regions(&parts, &[], (17408, 1_000_000 * MIB)), [(500_001 * MIB, 499_999 * MIB)]);
+        // Gaps before, between and after; a gap under 1 MiB is only alignment.
+        let parts = [part(10 * MIB, 10 * MIB), part(20 * MIB + 4096, 10 * MIB), part(40 * MIB, 10 * MIB)];
+        assert_eq!(
+            free_regions(&parts, &[], (17408, 100 * MIB)),
+            [(MIB, 9 * MIB), (31 * MIB, 9 * MIB), (50 * MIB, 50 * MIB)]
+        );
+        // Nothing free on a full disk.
+        assert!(free_regions(&[part(MIB, 99 * MIB)], &[], (17408, 100 * MIB)).is_empty());
+        // Free space inside an MBR extended container is not offered for a primary partition.
+        let parts = [part(MIB, 10 * MIB), part(22 * MIB, 5 * MIB)];
+        assert_eq!(free_regions(&parts, &[(21 * MIB, 40 * MIB)], (512, 100 * MIB)), [(11 * MIB, 10 * MIB), (40 * MIB, 60 * MIB)]);
+    }
+
+    #[test]
     fn mbr_partitions_skip_empty_slots_and_containers() {
         let mut layout = vec![0u8; 48];
         layout[4] = 4;
@@ -1076,6 +1141,16 @@ mod tests {
     }
 
     /// Times each driver request on one disk: DEWAKO_PROBE_DISK=n
+    /// Prints each disk's offline state, duplicate and free regions. Reads only:
+    /// `cargo test print_layout -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn print_layout() {
+        for d in layout().as_array().unwrap() {
+            println!("disk {} {} {} offline={} duplicate_of={} free={}", d["number"], d["model"], d["style"], d["offline"], d["duplicate_of"], d["free"]);
+        }
+    }
+
     /// `cargo test probe_disk -- --ignored --nocapture`.
     #[cfg(windows)]
     #[test]

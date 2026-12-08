@@ -90,6 +90,10 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     if !typed.eq_ignore_ascii_case("yes") && !typed.eq_ignore_ascii_case("protected") {
         return Err("Type YES to confirm.".into());
     }
+    let offline = disk["offline"] == true;
+    if offline && !["online", "delete"].contains(&request.action.as_str()) {
+        return Err(offline_reason(disk) + " A new or changed partition would not show up. Choose \"Bring the disk online\" first.");
+    }
 
     let mut env = vec![
         ("P_DISK", request.disk.to_string()),
@@ -124,6 +128,15 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
 
     // Actions on the disk as a whole.
     match request.action.as_str() {
+        "online" => {
+            if !offline {
+                return Err("This disk is already online.".into());
+            }
+            // A copy keeps its original's ID: it needs one of its own to come online.
+            let new_id = !disk["duplicate_of"].is_null();
+            env.push(("P_NEWID", if new_id { "1".into() } else { String::new() }));
+            return Ok(("$null = $d", env));
+        }
         "initialize" => {
             if disk["style"] != "RAW" {
                 return Err("Only a blank, uninitialised disk can be initialised.".into());
@@ -139,14 +152,28 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             ));
         }
         "create" => {
-            let free = disk["largest_free"].as_u64().unwrap_or(0);
+            // In the unallocated region chosen, or else in the largest one.
+            let free = match request.offset {
+                Some(at) => disk["free"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|r| r["offset"].as_u64() == Some(at))
+                    .and_then(|r| r["size"].as_u64())
+                    .ok_or("That unallocated space changed. Refresh and try again.")?,
+                None => disk["largest_free"].as_u64().unwrap_or(0),
+            };
+            if free < 8 << 20 {
+                return Err("There is no unallocated space on this disk. Shrink or delete a partition first, or use \"Create partition here\" on an NTFS partition.".into());
+            }
             let size = match request.size_mb {
                 Some(mb) => mb.checked_mul(1 << 20).ok_or("That size is too large.")?,
                 None => free,
             };
             if size < 8 << 20 || size > free {
-                return Err(format!("Free space available: {} MB.", free >> 20));
+                return Err(format!("Choose 8 to {} MB: that is the unallocated space there.", free >> 20));
             }
+            env.push(("P_LENGTH", size.to_string()));
             let (fs, label) = filesystem(request, size)?;
             env.push((
                 "P_SIZE",
@@ -257,6 +284,14 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     Ok((command, env))
 }
 
+/// Why Windows keeps the disk offline, in plain words.
+fn offline_reason(disk: &Value) -> String {
+    match disk["duplicate_of"].as_u64() {
+        Some(n) => format!("Windows keeps this disk offline because it has the same disk ID as disk {n}: it is an exact copy of it."),
+        None => "Windows keeps this disk offline.".into(),
+    }
+}
+
 /// Partition types Windows treats as ordinary data. Anything else is protected.
 pub(crate) fn ordinary(kind: &str) -> bool {
     ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"].contains(&kind)
@@ -323,6 +358,19 @@ fn apply(request: Request) -> Result<(), String> {
         .into_iter()
         .flatten()
         .find(|p| p["number"].as_u64() == request.partition && p["offset"].as_u64() == request.offset);
+    if let (Some(d), "online") = (disk, request.action.as_str()) {
+        return crate::native::bring_online(request.disk as u32, d["windows_id"].as_str().unwrap_or(""), !value("P_NEWID").is_empty());
+    }
+    if let (Some(d), "create", Some(at)) = (disk, request.action.as_str(), request.offset) {
+        return crate::native::create_at(
+            request.disk as u32,
+            d["windows_id"].as_str().unwrap_or(""),
+            at,
+            value("P_LENGTH").parse().unwrap_or(0),
+            &value("P_FS"),
+            &value("P_LABEL"),
+        );
+    }
     if let (Some(d), "create") = (disk, request.action.as_str()) {
         let size = request.size_mb.map(|mb| mb << 20);
         return crate::native::create(
@@ -500,6 +548,118 @@ mod tests {
         let formatted = run("format", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Fresh".into()))).unwrap();
         assert_eq!((formatted["fs"].as_str(), formatted["label"].as_str()), (Some("exFAT"), Some("Fresh")));
         assert!(run("delete", &|_| {}).is_none());
+    }
+
+    /// An exact copy of a virtual disk, attached next to its original, so Windows keeps
+    /// it offline: Create is refused until "online" gives it a new ID; then its NTFS
+    /// partition mounts with a letter and new partitions go in the unallocated regions
+    /// chosen. Run elevated, DEWAKO_PART_DISK = the copy, DEWAKO_TWIN = the original:
+    /// `cargo test real_offline_copy -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_offline_copy() {
+        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let twin: u64 = std::env::var("DEWAKO_TWIN").expect("DEWAKO_TWIN").parse().unwrap();
+        let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
+        let run = |action: &str, edit: &dyn Fn(&mut Request)| {
+            let mut r = Request { action: action.into(), disk: number, id: disk()["id"].as_str().unwrap().into(), confirm: "yes".into(), ..Request::default() };
+            edit(&mut r);
+            let started = std::time::Instant::now();
+            let result = apply_partition(r);
+            println!("{action:<7} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
+            result
+        };
+        let lettered = |offset: u64| {
+            for _ in 0..120 {
+                if let Some(p) = disk()["partitions"].as_array().unwrap().iter()
+                    .find(|p| p["offset"].as_u64() == Some(offset) && p["letter"] != "" && p["fs"] != "") {
+                    return p.clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            panic!("partition at {offset} never mounted with a letter: {}", disk()["partitions"]);
+        };
+        let d = disk();
+        println!("before: offline={} duplicate_of={} free={}", d["offline"], d["duplicate_of"], d["free"]);
+        assert_eq!((d["offline"].as_bool(), d["duplicate_of"].as_u64()), (Some(true), Some(twin)));
+        let err = run("create", &|r| r.fs = Some("NTFS".into())).unwrap_err();
+        assert!(err.contains(&format!("same disk ID as disk {twin}")), "{err}");
+        let old = d["windows_id"].clone();
+        run("online", &|_| {}).unwrap();
+        let d = disk();
+        println!("after:  offline={} duplicate_of={} id {} -> {}", d["offline"], d["duplicate_of"], old, d["windows_id"]);
+        assert_eq!((d["offline"].as_bool(), d["duplicate_of"].as_u64()), (Some(false), None));
+        assert_ne!(d["windows_id"], old);
+        let kept = d["partitions"].as_array().unwrap().iter().find(|p| ordinary(p["type"].as_str().unwrap())).unwrap().clone();
+        let p = lettered(kept["offset"].as_u64().unwrap());
+        println!("        kept partition mounted: {}: {} {:?}", p["letter"], p["fs"], p["label"]);
+        assert_eq!((p["fs"].as_str(), p["label"].as_str()), (Some("NTFS"), Some("Original")));
+        assert!(std::path::Path::new(&format!(r"{}:\kept.txt", p["letter"].as_str().unwrap())).exists(), "its files stay");
+        // Two regions: create in the second, then in what is left of the first.
+        let regions = disk()["free"].as_array().unwrap().clone();
+        println!("        free: {}", Value::Array(regions.clone()));
+        let last = regions.last().unwrap()["offset"].as_u64().unwrap();
+        run("create", &|r| (r.offset, r.size_mb, r.fs, r.label) = (Some(last), Some(64), Some("exFAT".into()), Some("Second".into()))).unwrap();
+        let p = lettered(last);
+        assert_eq!((p["fs"].as_str(), p["label"].as_str(), p["size"].as_u64()), (Some("exFAT"), Some("Second"), Some(64 << 20)));
+        let first = regions[0]["offset"].as_u64().unwrap();
+        run("create", &|r| (r.offset, r.size_mb, r.fs, r.label) = (Some(first), None, Some("NTFS".into()), Some("Third".into()))).unwrap();
+        let p = lettered(first);
+        assert_eq!((p["fs"].as_str(), p["label"].as_str(), p["size"].as_u64()), (Some("NTFS"), Some("Third"), regions[0]["size"].as_u64()));
+        println!("        end: free={} parts={}", disk()["free"], disk()["partitions"].as_array().unwrap().len());
+    }
+
+    #[test]
+    fn create_goes_in_the_unallocated_region_chosen_and_no_bigger() {
+        let mut l = layout();
+        l[1]["free"] = json!([{"offset": 1u64 << 30, "size": 100u64 << 20}, {"offset": 2u64 << 30, "size": 300u64 << 20}]);
+        l[1]["largest_free"] = json!(300u64 << 20);
+        let mut r = request("create");
+        (r.partition, r.offset, r.size_mb) = (None, Some(1 << 30), None);
+        let (_, env) = plan(&r, &l).unwrap();
+        assert!(env.contains(&("P_LENGTH", (100u64 << 20).to_string())), "the whole region by default");
+        r.size_mb = Some(101);
+        assert!(plan(&r, &l).unwrap_err().contains("8 to 100 MB"));
+        r.size_mb = Some(50);
+        assert!(env_of(&r, &l).contains(&("P_LENGTH", (50u64 << 20).to_string())));
+        r.offset = Some(5 << 30);
+        assert!(plan(&r, &l).unwrap_err().contains("changed"), "a region that is not there");
+        // No offset: the largest region, as before.
+        r.offset = None;
+        r.size_mb = Some(200);
+        assert!(plan(&r, &l).is_ok());
+        // A full disk says how to make room.
+        l[1]["free"] = json!([]);
+        l[1]["largest_free"] = json!(0);
+        assert!(plan(&r, &l).unwrap_err().contains("no unallocated space"));
+    }
+
+    fn env_of(r: &Request, l: &Value) -> Vec<(&'static str, String)> {
+        plan(r, l).unwrap().1
+    }
+
+    #[test]
+    fn an_offline_copy_is_brought_online_with_a_new_id_before_anything_else() {
+        let mut l = layout();
+        l[1]["offline"] = json!(true);
+        l[1]["duplicate_of"] = json!(0);
+        let mut r = request("create");
+        (r.partition, r.offset) = (None, None);
+        let err = plan(&r, &l).unwrap_err();
+        assert!(err.contains("same disk ID as disk 0") && err.contains("Bring the disk online"), "{err}");
+        assert!(plan(&request("format"), &l).is_err());
+        assert!(plan(&request("delete"), &l).is_ok(), "deleting needs no volume");
+        let online = request("online");
+        assert!(env_of(&online, &l).contains(&("P_NEWID", "1".into())));
+        // Offline for another reason: online without touching the ID.
+        l[1]["duplicate_of"] = Value::Null;
+        assert!(env_of(&online, &l).contains(&("P_NEWID", String::new())));
+        l[1]["offline"] = json!(false);
+        assert!(plan(&online, &l).unwrap_err().contains("already online"));
+        // The Windows disk stays locked.
+        let mut r = request("online");
+        (r.disk, r.id) = (0, "win".into());
+        assert!(plan(&r, &l).unwrap_err().contains("locked"));
     }
 
     #[test]

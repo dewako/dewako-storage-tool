@@ -241,6 +241,74 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
     format_volume(&target, fs, label)
 }
 
+/// The table with a new disk ID: a new GPT disk GUID, with a new unique GUID for each
+/// partition too (Windows names a GPT volume by it, and gives a letter to only one of
+/// two that match), or a new MBR signature. `fresh` gives each new GUID.
+pub(crate) fn with_new_ids(layout: &[u8], fresh: &mut dyn FnMut() -> [u8; 16]) -> Vec<u8> {
+    let mut out = layout.to_vec();
+    if gpt(layout) {
+        out[8..24].copy_from_slice(&fresh());
+        let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+        for i in 0..count {
+            let at = HEAD + ENTRY * i;
+            if le64(&out, at + 16) > 0 {
+                out[at + 48..at + 64].copy_from_slice(&fresh());
+            }
+            out[at + 28] = 1; // RewritePartition
+        }
+    } else {
+        // Never 0, which Windows treats as no signature.
+        put32(&mut out, 8, le32(&fresh(), 0).max(1));
+        let count = (le32(layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+        for i in 0..count {
+            out[HEAD + ENTRY * i + 28] = 1;
+        }
+    }
+    out
+}
+
+/// Brings an offline disk online. With `new_id` the disk first gets an ID of its own
+/// (see `with_new_ids`): Windows keeps an exact copy offline while its original is
+/// connected. Partitions and files are untouched. Data volumes that come up without a
+/// drive letter get one.
+#[cfg(windows)]
+pub fn bring_online(disk_number: u32, windows_id: &str, new_id: bool) -> Result<(), String> {
+    let disk = open_disk(disk_number)?;
+    let layout = read_layout(&disk)?;
+    if layout.len() < HEAD || le32(&layout, 0) > 1 {
+        return Err("This disk has no partition table.".into());
+    }
+    if !layout_id(&layout).eq_ignore_ascii_case(windows_id) {
+        return Err("The disk changed. Refresh and try again.".into());
+    }
+    let layout = if new_id {
+        step(Some("Giving the disk an ID of its own"));
+        let changed = with_new_ids(&layout, &mut crate::clone::random_guid);
+        write_layout(&disk, disk_number, &changed)?;
+        let now = read_layout(&disk)?;
+        if layout_id(&now) != layout_id(&changed) {
+            return Err("Windows did not take the new disk ID.".into());
+        }
+        now
+    } else {
+        layout
+    };
+    step(Some("Bringing the disk online"));
+    let _ = disks::reread(&disk);
+    disks::set_offline(&disk, false).map_err(|e| format!("Windows kept the disk offline: {e}."))?;
+    let _ = disks::reread(&disk);
+    let id = layout_id(&layout);
+    let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
+    for i in 0..count {
+        let e = &layout[HEAD + ENTRY * i..HEAD + ENTRY * (i + 1)];
+        let data = if gpt(&layout) { e[32..48] == BASIC_DATA } else { [0x07, 0x0B, 0x0C, 0x0E].contains(&e[32]) };
+        if le64(e, 16) > 0 && le32(e, 24) > 0 && data {
+            letters_later(Target { disk: disk_number, number: le32(e, 24), offset: le64(e, 8), windows_id: id.clone() }, Vec::new());
+        }
+    }
+    Ok(())
+}
+
 /// The raw entry `index` of a layout, to keep in the operation journal.
 pub(crate) fn entry_bytes(layout: &[u8], index: usize) -> Vec<u8> {
     layout[HEAD + ENTRY * index..HEAD + ENTRY * (index + 1)].to_vec()
@@ -842,6 +910,10 @@ pub fn create(_: u32, _: &str, _: Option<u64>, _: &str, _: &str) -> Result<(), S
     Err("Only Windows is supported.".into())
 }
 #[cfg(not(windows))]
+pub fn bring_online(_: u32, _: &str, _: bool) -> Result<(), String> {
+    Err("Only Windows is supported.".into())
+}
+#[cfg(not(windows))]
 pub fn show_volumes(_: u32) -> Result<(), String> {
     Err("Partitions can only be changed on Windows.".into())
 }
@@ -963,6 +1035,27 @@ mod tests {
         let mbr = table(false, &[blank.clone(), blank.clone(), blank.clone(), blank, entry(false, 5, 9 << 20, 1 << 20)]);
         let i = find(&mbr, &target(5, 9 << 20, "305419896")).unwrap();
         assert!(without(&mbr, i).is_err(), "logical partitions are refused");
+    }
+
+    #[test]
+    fn a_new_disk_id_changes_only_the_ids() {
+        let mut t = table(true, &[entry(true, 1, 1 << 20, 100 << 20), entry(true, 2, 300 << 20, 100 << 20)]);
+        t[8..24].copy_from_slice(&[1; 16]);
+        let mut n = 0u8;
+        let out = with_new_ids(&t, &mut || { n += 1; [n + 0x40; 16] });
+        assert_eq!(out[8..24], [0x41; 16], "new disk GUID");
+        for (i, id) in [(0, 0x42u8), (1, 0x43)] {
+            let (a, b) = (&t[HEAD + ENTRY * i..HEAD + ENTRY * (i + 1)], &out[HEAD + ENTRY * i..HEAD + ENTRY * (i + 1)]);
+            assert_eq!(b[48..64], [id; 16], "new partition GUID");
+            assert_eq!(b[28], 1);
+            // Offset, length, number, type and name stay.
+            assert_eq!((&a[..28], &a[32..48], &a[64..]), (&b[..28], &b[32..48], &b[64..]));
+        }
+        let mut m = table(false, &[entry(false, 1, 1 << 20, 100 << 20)]);
+        put32(&mut m, 8, 0x1234_5678);
+        let out = with_new_ids(&m, &mut || [0; 16]);
+        assert_eq!(le32(&out, 8), 1, "an MBR signature is never 0");
+        assert_eq!(out[HEAD..HEAD + 28], m[HEAD..HEAD + 28]);
     }
 
     #[test]

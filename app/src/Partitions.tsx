@@ -7,9 +7,16 @@ type Part = {
   number: number; offset: number; size: number; type: string; letter: string;
   label: string; fs: string; free: number | null; locked: boolean;
 };
+type Region = { offset: number; size: number };
 type Disk = {
   number: number; id: string; model: string; size: number; style: string; system: boolean;
   readonly: boolean; largest_free: number; partitions: Part[];
+  /** Unallocated space where a partition can go, in disk order. */
+  free?: Region[];
+  /** Windows keeps the disk offline, so its volumes are not mounted. */
+  offline?: boolean;
+  /** Another disk with the same disk ID: this one is an exact copy of it. */
+  duplicate_of?: number | null;
   /** False when the disk did not answer within a few seconds. */
   responding?: boolean;
   /** Listed from its last answer, because it is answering slowly. */
@@ -23,9 +30,17 @@ const NAMES: Record<string, string> = {
   letter: "Change drive letter", label: "Change label", create: "Create partition",
   initialize: "Initialise disk", unletter: "Remove drive letter",
   split: "Create partition here (takes space from this one)",
+  online: "Bring the disk online",
 };
 
-type Menu = { x: number; y: number; disk: Disk; part?: Part };
+/** Why Windows keeps this disk offline, or "" when it is online. */
+const offlineWhy = (disk: Disk) =>
+  !disk.offline ? ""
+    : disk.duplicate_of != null
+      ? `Windows keeps this disk offline because it has the same disk ID as disk ${disk.duplicate_of}: it is an exact copy of it. Partitions on it get no drive letter, and new ones do not show up, until it has an ID of its own.`
+      : "Windows keeps this disk offline, so its partitions get no drive letter.";
+
+type Menu = { x: number; y: number; disk: Disk; part?: Part; region?: Region };
 
 /** Partition types Windows treats as ordinary data. Anything else is protected. */
 const ORDINARY = ["Basic", "IFS", "FAT32", "FAT32 XINT13", "XINT13"];
@@ -38,7 +53,8 @@ const blocked = (disk: Disk, part?: Part) =>
     : part?.locked ? "Windows is using this partition, so it is locked." : "";
 
 const actionsFor = (disk: Disk, part?: Part) =>
-  disk.style === "RAW" ? ["initialize"]
+  disk.offline ? ["online", ...(part ? ["delete"] : [])]
+  : disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
       : isProtected(part) ? ["format", "delete"]
       : [...(part.fs === "NTFS" ? ["resize", "split"] : []), "format", "letter",
@@ -177,8 +193,8 @@ function toPlan(action: string, part: Part | undefined, o: { size: string; fs: s
   }
 }
 
-function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
-  disk: Disk; part?: Part; start?: string; size: string; setSize: (v: string) => void; onDone: () => void;
+function Operation({ disk, part, region, start, size, setSize, onDone, onPlan }: {
+  disk: Disk; part?: Part; region?: Region; start?: string; size: string; setSize: (v: string) => void; onDone: () => void;
   onPlan: (op: Incoming["op"]) => void;
 }) {
   const actions = actionsFor(disk, part);
@@ -198,7 +214,9 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
     try {
       await invoke("apply_partition", {
         request: {
-          action, disk: disk.number, id: disk.id, partition: part?.number, offset: part?.offset,
+          action, disk: disk.number, id: disk.id, partition: part?.number,
+          // Create goes in the unallocated region picked.
+          offset: part ? part.offset : action === "create" ? region?.offset : undefined,
           size_mb: size ? Math.floor(Number(size)) : null, fs, label, letter, style,
           // The warning popup is the confirmation; the backend still checks for the word.
           confirm: guarded ? "protected" : "yes",
@@ -224,9 +242,10 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
       </select>
     </label>
   );
-  const target = part ? `${name(part)} (${gb(part.size)})` : `disk ${disk.number}`;
+  const target = part ? `${name(part)} (${gb(part.size)})`
+    : region && action === "create" ? `unallocated space at ${gb(region.offset)} (${gb(region.size)})` : `disk ${disk.number}`;
   const guarded = isProtected(part);
-  const risky = guarded || ["format", "delete", "resize", "split", "initialize"].includes(action);
+  const risky = guarded || ["format", "delete", "resize", "split", "initialize", "online"].includes(action);
 
   return (
     <div className="card">
@@ -236,7 +255,8 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
         {["format", "create", "split"].includes(action) && select("File system", fs, setFs, ["NTFS", "exFAT", "FAT32"])}
         {["format", "create", "split", "label"].includes(action) && input("Label", label, setLabel)}
         {action === "letter" && input("New letter", letter, setLetter, "F")}
-        {action === "create" && input("Size in MB", size, setSize, "all free space")}
+        {action === "create" && input("Size in MB", size, setSize,
+          region ? `up to ${Math.floor(region.size / 1048576)} (all of it)` : "all free space")}
         {action === "split" && part && input("New partition size in MB", size, setSize,
           part.free != null ? `up to about ${Math.floor(Math.max(0, part.free - 32 * 1048576) / 1048576)} (its free space)` : "")}
         {action === "initialize" && select("Partition style", style, setStyle, ["GPT", "MBR"])}
@@ -246,6 +266,9 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
         <b>Preview:</b> {NAMES[action]} on {target}, {disk.model}, {gb(disk.size)}.
         {["format", "delete"].includes(action) && " All files on it will be lost."}
         {action === "resize" && " Back up first. Power loss during a resize can destroy data."}
+        {action === "online" && (disk.duplicate_of != null
+          ? ` It gets a new disk ID (and its partitions new IDs), so Windows can keep it and disk ${disk.duplicate_of} online together. Partitions and files stay as they are. Something that finds this disk by its old ID, such as a boot entry, no longer will.`
+          : " Its partitions and files stay as they are.")}
         {action === "split" && part && size && Number(size) > 0 &&
           ` ${name(part)} shrinks to ${gb(part.size - Number(size) * 1048576)} and a new ${fs} partition of ${gb(Number(size) * 1048576)} is made after it. Its files stay. Back up first.`}
       </div>
@@ -279,6 +302,7 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
           <p>
             {NAMES[action]} on <b>{target}</b>, {disk.model} ({gb(disk.size)}).{" "}
             {action === "resize" || action === "split" ? "Back up first: power loss during a resize can destroy data."
+              : action === "online" ? (disk.duplicate_of != null ? `It gets a new disk ID, so it is no longer an exact copy of disk ${disk.duplicate_of}. Its files stay.` : "")
               : action === "initialize" ? "Everything on this disk will be lost."
               : action === "format" || action === "delete" ? "All files on it will be lost." : ""}
             {guarded && ` This is a protected ${part?.type} partition: a computer or recovery tool that relies on it may stop working.`}
@@ -294,7 +318,8 @@ function Operation({ disk, part, start, size, setSize, onDone, onPlan }: {
 
 export default function Partitions() {
   const [disks, setDisks] = useState<Disk[]>([]);
-  const [picked, setPicked] = useState<{ disk: number; offset: number | null } | null>(null);
+  // `region`: the offset is that of an unallocated region, not a partition.
+  const [picked, setPicked] = useState<{ disk: number; offset: number | null; region?: boolean } | null>(null);
   const [message, setMessage] = useState("Reading disks…");
   const [menu, setMenu] = useState<Menu | null>(null);
   const [start, setStart] = useState<{ action: string; n: number }>({ action: "", n: 0 });
@@ -325,20 +350,20 @@ export default function Partitions() {
     };
   }, [menu]);
 
-  const select = (diskNumber: number, offset: number | null) => {
+  const select = (diskNumber: number, offset: number | null, region = false) => {
     setPopup(false);
-    if (picked?.disk !== diskNumber || picked.offset !== offset) setSize("");
-    setPicked({ disk: diskNumber, offset });
+    if (picked?.disk !== diskNumber || picked.offset !== offset || !!picked.region !== region) setSize("");
+    setPicked({ disk: diskNumber, offset, region });
   };
 
-  function openMenu(e: React.MouseEvent, d: Disk, p?: Part) {
+  function openMenu(e: React.MouseEvent, d: Disk, p?: Part, r?: Region) {
     e.preventDefault();
     // A menu opened from the keyboard has no pointer position.
     const box = e.currentTarget.getBoundingClientRect();
     const x = Math.min(e.clientX || box.left, window.innerWidth - 260);
     const y = Math.min(e.clientY || box.bottom, window.innerHeight - 560);
-    select(d.number, p?.offset ?? null);
-    setMenu({ x, y: Math.max(8, y), disk: d, part: p });
+    select(d.number, p?.offset ?? r?.offset ?? null, !!r);
+    setMenu({ x, y: Math.max(8, y), disk: d, part: p, region: r });
   }
 
   const properties = (d: Disk, p: Part) => setInfo({
@@ -393,7 +418,8 @@ export default function Partitions() {
   }, [load]);
 
   const disk = disks.find((d) => d.number === picked?.disk);
-  const part = disk?.partitions.find((p) => p.offset === picked?.offset);
+  const part = picked?.region ? undefined : disk?.partitions.find((p) => p.offset === picked?.offset);
+  const region = picked?.region ? disk?.free?.find((r) => r.offset === picked.offset) : undefined;
 
   return (
     <>
@@ -418,6 +444,19 @@ export default function Partitions() {
           {d.responding === false && (
             <small>This drive is not answering, so its partitions cannot be shown. Asking again every few seconds…</small>
           )}
+          {offlineWhy(d) && (
+            <div className="row">
+              <small>⚠ {offlineWhy(d)}</small>
+              {!d.system && !d.readonly && (
+                <button type="button" onClick={() => {
+                  select(d.number, null);
+                  setSize("");
+                  setPopup(true);
+                  setStart((s) => ({ action: "online", n: s.n + 1 }));
+                }}>Bring the disk online…</button>
+              )}
+            </div>
+          )}
           {d.slow && (
             <small>
               ⏳ This drive is answering slowly, so this is its last known layout, including changes made here.
@@ -425,7 +464,25 @@ export default function Partitions() {
             </small>
           )}
           <div className="parts">
-            {d.partitions.map((p) => {
+            {[
+              ...d.partitions.map((p) => ({ at: p.offset, p, r: undefined as Region | undefined })),
+              ...(d.free ?? []).map((r) => ({ at: r.offset, p: undefined as Part | undefined, r })),
+            ].sort((a, b) => a.at - b.at).map(({ p, r }) => {
+              if (r) {
+                const on = picked?.disk === d.number && picked.offset === r.offset && !!picked.region;
+                return (
+                  <button key={`free-${r.offset}`} className={on ? "on free" : "free"}
+                    style={{ flexGrow: Math.max(r.size / d.size, 0.08) }}
+                    title="Unallocated: click to create a partition here"
+                    onClick={() => select(d.number, r.offset, true)}
+                    onContextMenu={(e) => openMenu(e, d, undefined, r)}>
+                    <b>Unallocated</b>
+                    <small>{gb(r.size)}</small>
+                    <small>{((r.size / d.size) * 100).toFixed(1)}% of disk</small>
+                  </button>
+                );
+              }
+              if (!p) return null;
               const selected = picked?.disk === d.number && picked.offset === p.offset;
               const resizable = selected && p.fs === "NTFS" && !blocked(d, p);
               const range = resizeRange(p, d.partitions, d.size);
@@ -462,15 +519,21 @@ export default function Partitions() {
                 </Fragment>
               );
             })}
-            {(d.largest_free > 8 * 1048576 || d.style === "RAW") && (
-              <button style={{ flexGrow: Math.max(d.largest_free / d.size, 0.08) }}
+            {d.style === "RAW" && (
+              <button style={{ flexGrow: 1 }}
                 className={picked?.disk === d.number && picked.offset === null ? "on" : ""}
                 onClick={() => select(d.number, null)}
                 onContextMenu={(e) => openMenu(e, d)}>
-                <b>{d.style === "RAW" ? "Not initialised" : "Free space"}</b>
-                <small>{gb(d.style === "RAW" ? d.size : d.largest_free)}</small>
-                <small>{(((d.style === "RAW" ? d.size : d.largest_free) / d.size) * 100).toFixed(1)}% of disk</small>
+                <b>Not initialised</b>
+                <small>{gb(d.size)}</small>
+                <small>100% of disk</small>
               </button>
+            )}
+            {d.style !== "RAW" && d.responding !== false && !(d.free ?? []).length && (
+              <small className="no-free">
+                No unallocated space. To make room for another partition, right-click an NTFS partition and
+                choose “Create partition here”, or resize or delete one.
+              </small>
             )}
           </div>
           {planning === d.number && (
@@ -491,7 +554,7 @@ export default function Partitions() {
       {disk && (() => {
         const form = blocked(disk, part)
           ? <div className="card">{blocked(disk, part)} It cannot be changed here.</div>
-          : <Operation key={`${disk.id}:${picked?.offset}:${start.n}`} disk={disk} part={part} start={start.action} size={size} setSize={setSize}
+          : <Operation key={`${disk.id}:${picked?.offset}:${picked?.region}:${start.n}`} disk={disk} part={part} region={region} start={start.action} size={size} setSize={setSize}
           onDone={() => { setSize(""); load(); }} onPlan={(op) => plan(disk, op)} />;
         return popup ? <Popup onClose={() => setPopup(false)}>{form}</Popup> : form;
       })()}

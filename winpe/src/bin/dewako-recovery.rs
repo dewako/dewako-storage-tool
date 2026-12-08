@@ -171,9 +171,9 @@ mod ui {
     const ID_J_CONTINUE: i32 = 603;
     const ID_J_TEXT: i32 = 604;
 
-    const ACTIONS: [(&str, &str); 9] = [
+    const ACTIONS: [(&str, &str); 10] = [
         ("initialize", "Initialize a blank disk (GPT or MBR)"),
-        ("create", "Create a partition in the largest free space"),
+        ("create", "Create a partition in the selected unallocated space"),
         ("format", "Format the selected partition"),
         ("delete", "Delete the selected partition"),
         ("letter", "Assign a drive letter"),
@@ -181,6 +181,7 @@ mod ui {
         ("label", "Change the volume label"),
         ("resize", "Resize the selected NTFS partition"),
         ("split", "Split a new partition off the selected NTFS partition"),
+        ("online", "Bring the disk online (an offline copy gets a disk ID of its own)"),
     ];
 
     #[derive(Clone, Copy, PartialEq)]
@@ -351,7 +352,7 @@ mod ui {
             env::style_text(d["style"].as_str().unwrap_or(""), d["id"].as_str().unwrap_or(""), d["partitions"].as_array().map_or(0, |p| p.len())),
             if d["system"] == true { if env::is_winpe() { "  [recovery media: protected]" } else { "  [Windows disk: protected]" } } else { "" },
             if d["readonly"] == true { "  [read-only]" } else { "" },
-        )
+        ) + if d["offline"] == true { "  [OFFLINE]" } else { "" }
     }
 
     fn part_line(p: &Value) -> String {
@@ -370,6 +371,41 @@ mod ui {
         )
     }
 
+    /// A row for unallocated space in the partition list.
+    fn free_line(r: &Value) -> String {
+        format!(
+            "--  Unallocated  {}  at {} MB  (select it, then Create)",
+            gb(r["size"].as_u64().unwrap_or(0)),
+            r["offset"].as_u64().unwrap_or(0) >> 20
+        )
+    }
+
+    /// Why Windows keeps the disk offline, or None when it is online.
+    fn offline_text(d: &Value) -> Option<String> {
+        if d["offline"] != true {
+            return None;
+        }
+        Some(match d["duplicate_of"].as_u64() {
+            Some(n) => format!("OFFLINE: same disk ID as disk {n} (an exact copy), so its partitions get no drive letter and new ones do not show up. Choose \"Bring the disk online\"."),
+            None => "OFFLINE: its partitions get no drive letter. Choose \"Bring the disk online\".".into(),
+        })
+    }
+
+    /// A disk's partitions and unallocated regions, in disk order. Unallocated rows
+    /// carry "free": true.
+    fn rows(d: &Value) -> Vec<Value> {
+        let mut rows: Vec<Value> = d["partitions"].as_array().cloned().unwrap_or_default();
+        for r in d["free"].as_array().into_iter().flatten() {
+            rows.push(json!({"free": true, "offset": r["offset"], "size": r["size"]}));
+        }
+        rows.sort_by_key(|r| r["offset"].as_u64().unwrap_or(0));
+        rows
+    }
+
+    fn row_line(r: &Value) -> String {
+        if r["free"] == true { free_line(r) } else { part_line(r) }
+    }
+
     fn refresh_disks() {
         status("Reading the disks...", None);
         let disks: Vec<Value> = ops::layout().as_array().cloned().unwrap_or_default();
@@ -377,11 +413,11 @@ mod ui {
         for d in &disks {
             t += &disk_line(d);
             t += "\r\n";
-            for p in d["partitions"].as_array().into_iter().flatten() {
-                t += &format!("      {}\r\n", part_line(p));
+            if let Some(why) = offline_text(d) {
+                t += &format!("      {why}\r\n");
             }
-            if d["largest_free"].as_u64().unwrap_or(0) >= 1 << 20 {
-                t += &format!("      largest free space: {} MB\r\n", d["largest_free"].as_u64().unwrap_or(0) >> 20);
+            for r in rows(d) {
+                t += &format!("      {}\r\n", row_line(&r));
             }
             t += "\r\n";
         }
@@ -869,13 +905,18 @@ mod ui {
 
     fn fill_partitions() {
         let d = disk_at(ID_P_DISK);
-        let parts: Vec<Value> = d.as_ref().and_then(|d| d["partitions"].as_array().cloned()).unwrap_or_default();
-        list_fill(ID_P_LIST, &parts.iter().map(part_line).collect::<Vec<_>>());
+        let parts: Vec<Value> = d.as_ref().map(rows).unwrap_or_default();
+        list_fill(ID_P_LIST, &parts.iter().map(row_line).collect::<Vec<_>>());
         let free = d.as_ref().map(|d| {
-            if d["style"] == "RAW" {
+            let regions = d["free"].as_array().map_or(0, |f| f.len());
+            if let Some(why) = offline_text(d) {
+                why
+            } else if d["style"] == "RAW" {
                 "This disk is not initialized: choose Initialize.".to_string()
+            } else if regions == 0 {
+                "No unallocated space. To make room: Split or Resize an NTFS partition, or Delete one.".to_string()
             } else {
-                format!("Largest free space: {} MB", d["largest_free"].as_u64().unwrap_or(0) >> 20)
+                format!("{regions} unallocated region(s), the largest {} MB. Select one, then Create.", d["largest_free"].as_u64().unwrap_or(0) >> 20)
             }
         });
         set_text(ID_P_FREE, &free.unwrap_or_default());
@@ -888,11 +929,18 @@ mod ui {
         }
         let Some(d) = disk_at(ID_P_DISK) else { return error("Choose a disk.") };
         let (action, label) = ACTIONS[combo_sel(ID_P_ACT).unwrap_or(0).min(ACTIONS.len() - 1)];
-        let whole_disk = matches!(action, "initialize" | "create");
-        let part = if whole_disk {
+        let selected = list_sel(ID_P_LIST).and_then(|i| with(|s| s.parts.get(i).cloned()).flatten());
+        // Create goes in the unallocated row selected; with none selected, in the largest.
+        let region = match (action, &selected) {
+            ("create", Some(r)) if r["free"] == true => Some(r.clone()),
+            ("create", Some(_)) => return error("Select an \"Unallocated\" row for Create, not a partition."),
+            _ => None,
+        };
+        let part = if matches!(action, "initialize" | "create" | "online") {
             None
         } else {
-            match list_sel(ID_P_LIST).and_then(|i| with(|s| s.parts.get(i).cloned()).flatten()) {
+            match selected {
+                Some(p) if p["free"] == true => return error("That row is unallocated space. Select a partition, or choose Create."),
                 Some(p) => Some(p),
                 None => return error("Select a partition in the list first."),
             }
@@ -913,7 +961,7 @@ mod ui {
             "disk": d["number"],
             "id": d["id"],
             "partition": part.as_ref().map(|p| p["number"].clone()),
-            "offset": part.as_ref().map(|p| p["offset"].clone()),
+            "offset": part.as_ref().or(region.as_ref()).map(|p| p["offset"].clone()),
             "size_mb": size_mb,
             "fs": fs,
             "label": text(ID_P_LABEL).trim(),
@@ -921,11 +969,19 @@ mod ui {
             "style": style,
             "confirm": text(ID_P_CONFIRM).trim(),
         });
-        let what = match &part {
-            Some(p) => format!("{label}\n\nDisk {}, partition {}", d["number"], part_line(p)),
-            None => format!("{label}\n\n{}", disk_line(&d)),
+        let what = match (&part, &region) {
+            (Some(p), _) => format!("{label}\n\nDisk {}, partition {}", d["number"], part_line(p)),
+            (None, Some(r)) => format!("{label}\n\nDisk {}, {}", d["number"], free_line(r)),
+            (None, None) => format!("{label}\n\n{}", disk_line(&d)),
         };
-        let warn = if matches!(action, "format" | "delete" | "initialize") { "\n\nThe data on it is lost." } else { "" };
+        let warn = match action {
+            "format" | "delete" | "initialize" => "\n\nThe data on it is lost.".to_string(),
+            "online" => match d["duplicate_of"].as_u64() {
+                Some(n) => format!("\n\nIt gets a new disk ID, so it is no longer an exact copy of disk {n}. Partitions and files stay."),
+                None => "\n\nPartitions and files stay.".into(),
+            },
+            _ => String::new(),
+        };
         if !ask(&format!("{what}{warn}\n\nApply this change now?")) {
             return;
         }
@@ -1164,8 +1220,8 @@ mod ui {
         b.page = Some(4);
         b.label("Disk:", L, 80, 150);
         b.combo(F, 80, 630, ID_P_DISK);
-        b.list(F, 116, 630, 130, ID_P_LIST);
-        b.note(ID_P_FREE, "", F, 250, 630, 22);
+        b.list(F, 116, 630, 112, ID_P_LIST);
+        b.note(ID_P_FREE, "", F, 230, 630, 44);
         b.label("Change:", L, 278, 150);
         b.combo(F, 278, 630, ID_P_ACT);
         b.label("Size (MB):", L, 316, 150);
@@ -1178,7 +1234,7 @@ mod ui {
         b.edit(F, 352, 200, ID_P_LABEL, false);
         b.label("Drive letter:", 584, 352, 90);
         b.edit(676, 352, 50, ID_P_LETTER, false);
-        b.note(ID_P_HELP, "Size: empty = all free space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize.", F, 388, 630, 42);
+        b.note(ID_P_HELP, "Size: empty = all of the selected unallocated space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize.", F, 388, 630, 42);
         b.label("Type YES (PROTECTED for system partitions):", L, 440, 330);
         b.edit(540, 440, 150, ID_P_CONFIRM, false);
         b.main_button("Apply", 710, 436, 180, ID_P_APPLY);

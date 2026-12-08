@@ -26,6 +26,31 @@ until **Apply**. Apply then does the following:
 3. Shows every exact target and consequence and asks for confirmation. A protected partition needs a
    second, explicit acknowledgement.
 
+## Unallocated space and offline disks
+
+- **Unallocated regions.** The layout lists every gap of 8 MiB or more, in disk order, starting on a 1 MiB
+  boundary and rounded down to whole MiB (`disks.rs`, `free`). Space inside an MBR extended container is
+  not offered. The Partitions tab draws each gap as a hatched **Unallocated** block between the partitions,
+  and the WinPE window lists it as an `Unallocated` row. **Create** goes in the gap selected, at its start,
+  with all of it or the size typed; the engine checks the gap again against a fresh layout before writing.
+  With no gap selected, Create uses the largest one. A disk with no gap says how to make room
+  (Create partition here / Split, Resize or Delete).
+- **Offline disks.** The layout reports `offline` (from `IOCTL_DISK_GET_DISK_ATTRIBUTES`) and
+  `duplicate_of`, another connected disk with the same GPT disk GUID or MBR signature. Windows keeps an exact
+  copy of a disk offline while its original is connected: a partition created on it is written, but it gets
+  no volume and no drive letter. So on an offline disk only **Bring the disk online** and **Delete** are
+  offered. Bring online, for a copy, first gives the disk a new disk GUID and each partition a new unique
+  GUID (MBR: a new signature), keeping offsets, lengths, types, names and files; then it clears the offline
+  state and gives data volumes without a letter one. Anything that found the disk by its old ID, such as a
+  boot entry, no longer does. The Windows disk stays locked.
+- Tested: `every_unallocated_gap_is_listed_in_disk_order_on_mib_boundaries`,
+  `create_goes_in_the_unallocated_region_chosen_and_no_bigger`,
+  `an_offline_copy_is_brought_online_with_a_new_id_before_anything_else`, `a_new_disk_id_changes_only_the_ids`;
+  on virtual disks, `real_offline_copy`: a copy of a 1 GB VHDX attached next to its original was refused for
+  Create, brought online with a new ID, its NTFS partition mounted with its file, and two partitions were
+  created in the two unallocated regions chosen. In that test Windows left both copies online, so the copy was
+  taken offline with `Set-Disk -IsOffline` first; the collision itself was seen on a real USB disk.
+
 ## How each operation is done
 
 - **Create, format, delete, label, drive letter:** through the existing Windows-native code (`native.rs`).
