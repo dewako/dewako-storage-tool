@@ -1,0 +1,25 @@
+   Compiling app v0.1.0 (D:\AI Projects\dewako-storage-tool\app\src-tauri)
+    Finished `release` profile [optimized] target(s) in 1m 52s
+     Running unittests src\lib.rs (target\release\build\app/1b4033ead3a6f228\out\app_lib-1b4033ead3a6f228.exe)
+
+running 1 test
+BENCH Read from disk 4 (sequential, 4 MiB, one stream)                 4862 MB/s          256 MiB from the middle of the first 4 GiB; read only; a virtual disk, so reads may come from the host's file cache
+BENCH LZ4, one thread                                                   967 MB/s    1.44x 256 MiB of a mixed sample, half text-like and half random (the area read from disk 4 was 100% empty, which measures nothing)
+BENCH LZ4, 12 threads                                                  4213 MB/s          
+BENCH Zstandard 1, one thread                                           483 MB/s    1.77x 256 MiB of a mixed sample, half text-like and half random (the area read from disk 4 was 100% empty, which measures nothing)
+BENCH Zstandard 1, 12 threads                                          1964 MB/s          
+BENCH Zstandard 3, one thread                                           644 MB/s    1.80x 256 MiB of a mixed sample, half text-like and half random (the area read from disk 4 was 100% empty, which measures nothing)
+BENCH Zstandard 3, 12 threads                                          2509 MB/s          
+BENCH Zstandard 9, one thread                                            98 MB/s    1.81x 256 MiB of a mixed sample, half text-like and half random (the area read from disk 4 was 100% empty, which measures nothing)
+BENCH Zstandard 9, 12 threads                                           377 MB/s          
+BENCH Zstandard 19 (high), one thread                                     3 MB/s    1.85x 16 MiB of a mixed sample, half text-like and half random (the area read from disk 4 was 100% empty, which measures nothing)
+BENCH Zstandard 19 (high), 12 threads                                     6 MB/s          
+BENCH XChaCha20-Poly1305 encryption, one thread                         699 MB/s          
+BENCH BLAKE3 hashing, one thread                                       2879 MB/s          
+BENCH Argon2id key derivation (256 MiB, 3 passes, 4 lanes)                0 MB/s          520 ms per unlock
+BENCH Write to W:\ (then flushed)                                       948 MB/s          256 MiB temporary file, deleted
+BENCH total 14.0 s
+test backup::engine::tests::real_benchmark ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 189 filtered out; finished in 14.00s
+

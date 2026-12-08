@@ -35,13 +35,13 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect()
 }
 
-fn geometry(file: &File) -> Result<(u64, u64), String> {
+pub(crate) fn geometry(file: &File) -> Result<(u64, u64), String> {
     let g = sys::ioctl(file, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).map_err(|e| format!("Could not read the disk size: {e}."))?;
     Ok((u64::from(super::le32(&g, 20)), super::le64(&g, 24)))
 }
 
 /// Opens a disk for reading only.
-fn open_read(number: u32) -> Result<Disk, String> {
+pub(crate) fn open_read(number: u32) -> Result<Disk, String> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -53,7 +53,7 @@ fn open_read(number: u32) -> Result<Disk, String> {
 }
 
 /// Opens a disk to write data, with every write going through the drive's cache.
-fn open_write(number: u32) -> Result<Disk, String> {
+pub(crate) fn open_write(number: u32) -> Result<Disk, String> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -554,7 +554,7 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
     }
     if rec.stage == "copied" {
         native::step(Some("Updating the boot sector"));
-        patch_start(&dev, x.offset, b.offset, b.length, fs_kind)?;
+        fs::patch_start(&dev, x.offset, b.offset, b.length, fs_kind)?;
         stage(rec, "boot-updated")?;
     }
     if rec.stage == "boot-updated" {
@@ -581,50 +581,6 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Updates the volume's own record of where its partition starts, wherever it held
-/// the old start; a value of 0 or anything else is left as it is.
-fn patch_start(dev: &dyn Device, new: u64, old: u64, length: u64, kind: FsKind) -> Result<(), String> {
-    let s = dev.sector();
-    let boot = dev.read_span(new, 512).map_err(|e| format!("Could not read the moved boot sector: {e}."))?;
-    if fs::detect(&boot) != kind {
-        return Err(format!("The new place does not hold the {} file system.", kind.name()));
-    }
-    let info = fs::analyze(&Part { dev, offset: new, length }, false, false);
-    let (old_s, new_s) = (old / s, new / s);
-    if kind == FsKind::ExFat {
-        let bps = 1u64 << boot[108];
-        for region in [0u64, 12] {
-            let at = new + region * bps;
-            let mut r = dev.read_span(at, 12 * bps as usize).map_err(|e| e.to_string())?;
-            if super::le64(&r, 64) == old_s {
-                r[64..72].copy_from_slice(&new_s.to_le_bytes());
-                fs::exfat_reseal(&mut r, bps as usize);
-                write_span(dev, at, &r)?;
-            }
-        }
-    } else {
-        for (at, width) in fs::start_field_places(kind, &boot, info.size) {
-            let mut b = dev.read_span(new + at, width).map_err(|e| e.to_string())?;
-            let value = if width == 4 { u64::from(super::le32(&b, 0)) } else { super::le64(&b, 0) };
-            if value == old_s && (width == 8 || new_s <= u64::from(u32::MAX)) {
-                b.copy_from_slice(&new_s.to_le_bytes()[..width]);
-                write_span(dev, new + at, &b)?;
-            }
-        }
-    }
-    dev.flush().map_err(|e| format!("The drive could not flush its cache: {e}."))
-}
-
-/// Writes any byte range by reading, changing and writing the sectors around it.
-fn write_span(dev: &dyn Device, at: u64, data: &[u8]) -> Result<(), String> {
-    let s = dev.sector();
-    let start = at / s * s;
-    let end = (at + data.len() as u64).div_ceil(s) * s;
-    let mut whole = dev.read_vec(start, (end - start) as usize).map_err(|e| e.to_string())?;
-    whole[(at - start) as usize..(at - start) as usize + data.len()].copy_from_slice(data);
-    dev.write_at(start, &whole).map_err(|e| format!("Could not write the boot sector: {e}."))
 }
 
 /// Checks the result of an operation against the disk as it is now.

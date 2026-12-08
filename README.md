@@ -20,6 +20,7 @@ A Windows desktop app for checking drive health, recovering data and managing pa
 - Partition management: create, format, delete, resize, split, drive letters and labels
 - Operation planner: queue changes, preview the resulting layout, check the whole plan, then apply it with a journal. Includes crash-safe partition moves for NTFS, FAT and exFAT that resume after power loss, plus GPT/MBR and file-system validation and a capability table that states what is not supported ([details, tests and measurements](docs/PARTITION-ENGINE.md))
 - Disk and partition cloning: used space only for NTFS, exFAT and FAT, every sector, or update of an earlier clone; GPT and MBR conversion; BLAKE3 verify; asynchronous overlapped disk I/O (IOCP) where it measures faster ([details and measurements](docs/CLONING.md))
+- Backup, archives and restore: DSB archives of disks, partitions or files, with live VSS snapshots (crash-consistent), LZ4/Zstandard compression, Argon2id + XChaCha20-Poly1305 encryption with a recovery key, split parts, verification up to read-back and a restore test in a disposable virtual disk, file browsing and extraction, and journalled, resumable backups and restores; a `dsb.exe` command line and a WinPE recovery-media script (untested) ([guide, tests and measurements](docs/BACKUP.md), [format](docs/DSB-FORMAT.md)). No scheduled backups.
 - Printable drive report, light and dark themes
 
 ## Warning
@@ -58,11 +59,11 @@ The program is written to `app\src-tauri\target\release\app.exe`.
 From the `app` folder:
 
 ```powershell
-node --test tests/*.test.ts
+node --test --experimental-strip-types tests/
 ```
 
 ```powershell
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --release --lib --manifest-path src-tauri/Cargo.toml
 ```
 
 ## License

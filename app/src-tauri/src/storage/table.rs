@@ -414,9 +414,9 @@ pub fn gaps(usable: (u64, u64), taken: &[(u64, u64)], min: u64) -> Vec<(u64, u64
     out
 }
 
-// ---- Building tables, for tests and for test images. ----
+// ---- Building tables, for tests and for test images (and the temporary virtual disk
+// a partition from an archive is mounted from). ----
 
-#[cfg(test)]
 pub mod build {
     use super::*;
 
@@ -432,7 +432,13 @@ pub mod build {
     }
 
     /// Writes a protective MBR and both GPTs with `parts` as (offset, length, type).
+    #[cfg(test)]
     pub fn gpt(dev: &dyn Device, parts: &[(u64, u64, &str)]) {
+        try_gpt(dev, parts).unwrap()
+    }
+
+    /// The same, with write errors returned.
+    pub fn try_gpt(dev: &dyn Device, parts: &[(u64, u64, &str)]) -> std::io::Result<()> {
         let s = dev.sector();
         let last = dev.len() / s - 1;
         let entries_sectors = (128 * 128u64).div_ceil(s);
@@ -442,7 +448,7 @@ pub mod build {
         mbr[446 + 12..446 + 16].copy_from_slice(&(last.min(u32::MAX as u64) as u32).to_le_bytes());
         mbr[510] = 0x55;
         mbr[511] = 0xAA;
-        dev.write_at(0, &mbr).unwrap();
+        dev.write_at(0, &mbr)?;
         let mut entries = vec![0u8; 128 * 128];
         for (i, (offset, length, kind)) in parts.iter().enumerate() {
             let e = &mut entries[128 * i..128 * (i + 1)];
@@ -471,14 +477,16 @@ pub mod build {
             h[16..20].copy_from_slice(&crc.to_le_bytes());
             h
         };
-        dev.write_at(s, &header(1, last, 2)).unwrap();
-        dev.write_at(2 * s, &entries).unwrap();
+        dev.write_at(s, &header(1, last, 2))?;
+        dev.write_at(2 * s, &entries)?;
         let backup_table = last - entries_sectors;
-        dev.write_at(backup_table * s, &entries).unwrap();
-        dev.write_at(last * s, &header(last, 1, backup_table)).unwrap();
+        dev.write_at(backup_table * s, &entries)?;
+        dev.write_at(last * s, &header(last, 1, backup_table))?;
+        Ok(())
     }
 
     /// Writes an MBR with primary `parts` as (offset, length, type byte).
+    #[cfg(test)]
     pub fn mbr(dev: &dyn Device, parts: &[(u64, u64, u8)]) {
         let s = dev.sector();
         let mut m = vec![0u8; s as usize];

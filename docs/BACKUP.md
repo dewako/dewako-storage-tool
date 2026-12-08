@@ -1,0 +1,346 @@
+# Backup, archives and restore
+
+The Backup, Archives and Restore tabs make and use **DSB archives**: versioned,
+checksummed, optionally encrypted images of a disk, chosen partitions, or files and
+folders. The format is specified in [DSB-FORMAT.md](DSB-FORMAT.md). The same engine is
+available from the command line as `dsb.exe`, which is also what the recovery
+environment runs.
+
+Backups run when you start them. **There are no scheduled backups**; a configuration
+can be saved under a name and loaded again.
+
+## Using it
+
+### Backup (10 steps)
+
+Basic mode shows Source, Encryption, Destination, Verification and Review, and uses
+automatic choices for the rest. Advanced mode shows all ten steps.
+
+1. **Source** — a disk (whole, with partitions left out by clicking them on the map) or
+   chosen partitions, or files and folders. The disk list shows model, size, GPT/MBR,
+   bus, logical and physical sector size and serial.
+2. **Capture method** — automatic, intelligent (used space only), or sector by sector;
+   whether partitions with an unreadable file system may be captured sector by sector.
+3. **File systems** — what will be captured from each partition and how, with the
+   capability table below.
+4. **Live or offline** — VSS snapshot for NTFS (crash-consistent, see below), volume
+   locks for the others, or offline (lock everything). Volumes held open by other
+   programs make the lock fail with their names; an explicit, unsaved option unmounts
+   them anyway, with the warning that their open files stop working.
+5. **Compression** — none, LZ4, Zstandard (level 1–22 in Advanced) or Zstandard high
+   (level 19). Chunks that look random are stored as they are; zero chunks are not
+   stored at all.
+6. **Encryption** — password (at least 8 characters, strength meter, typed twice) and
+   an optional recovery key that must be saved or copied before going on. Turning
+   encryption off shows a warning, and the review repeats it.
+7. **Destination** — folder and name (default `Dewako_Backup_YYYY-MM-DD.dsb`), split
+   size, description and tags. The engine checks: the folder exists, no archive of that
+   name exists (archives never replace files), free space against the bytes to read, the
+   file system (FAT32 needs parts under 4 GB), and whether the destination is on the
+   disk being backed up (warning) or on a volume that would be locked (refused).
+8. **Performance** — automatic, maximum, balanced, low impact (background priority) or
+   custom (chunk size, workers, readers, window), what to do with unreadable sectors, and
+   a benchmark that measures this computer (see Benchmarks).
+9. **Verification** — none, structure, every chunk, or read-back; optionally a
+   restore test into a disposable virtual disk. None of these is described as
+   "bootable".
+10. **Review** — every choice, every warning, and the remaining problems; Start is
+    enabled only with no problems and the confirmation box ticked.
+
+Progress (stage, bytes, rate, elapsed time, log) comes from the engine's real counts.
+Cancel stops at the next chunk; the partial archive and its journal stay, and the
+backup appears under **Interrupted backups**, where it can be continued (the source's
+plan hash must still match), forgotten, or forgotten with its partial files deleted.
+
+### Archives
+
+Open an archive (or a `.partial`, or any part file) to see whether it is complete,
+incomplete or missing parts (by number), its format version, id, size, parts,
+encryption and key slots. Unlock with the password or the recovery key to read the
+manifest: source disk, partitions, capture method, compression, consistency of each
+volume, timings and unreadable ranges. From there:
+
+- **Check structure** / **Check every chunk** (see Verification levels);
+- **Restore test** into a temporary virtual disk (files: a temporary folder);
+- **Export metadata** as JSON;
+- file archives: list, filter, select and **extract** (never outside the chosen folder;
+  existing files are kept unless "Replace" is ticked);
+- image archives: **Browse files** of an NTFS/FAT/exFAT partition — it is restored into
+  a temporary VHDX, attached read-only with a free drive letter, browsed in the app, and
+  files are copied out; Close detaches and deletes it;
+- **Restore…** opens the Restore tab with this archive.
+
+### Restore
+
+1. **Archive** — must be complete and unlocked; file archives are extracted from the
+   Archives tab instead.
+2. **What to restore** — the whole disk (table, partitions, boot areas, same offsets),
+   partitions into existing partitions of the destination, or the partition layout
+   only. A new disk identity (signature/GUIDs) is the default so the copy can sit next to
+   the original.
+3. **Destination** — disks that hold Windows, hold the archive, are read-only or not
+   responding are listed but cannot be picked. For partitions, each archived partition
+   is mapped to a destination partition at least as large as its file system.
+   Options: verify after restoring, assign drive letters.
+4. **Plan and confirm** — the engine's plan: the exact disk (model, size, sector size,
+   serial), everything that will be overwritten, bytes, table handling, boot-sector
+   updates, warnings. Restore is enabled only after ticking the box and typing
+   `ERASE DISK n` (whole disk, layout) or `OVERWRITE DISK n` (partitions). The engine
+   re-checks the disk's identity and every rule again just before writing.
+
+The result names the verification level reached: chunks read back and compared, the
+partition table compared, each file system validated.
+
+### Command line (`dsb.exe`)
+
+```text
+dsb disks
+dsb info    <archive>
+dsb verify  <archive> [--chunks]
+dsb restore <archive> --disk N [--keep-id] [--no-verify] [--letters]
+dsb test    <archive> --folder <folder>
+dsb backup  --disk N --to <file.dsb> [--parts OFFSET,...] [--every-sector]
+            [--encrypt] [--split MB] [--zstd|--lz4|--store] [--force-dismount]
+dsb resume  [ID]
+```
+
+Passwords are read without echo. `restore` shows the plan and asks for the same typed
+confirmation as the app. `backup` from the command line is offline (volumes locked).
+
+## What was reused from the existing app
+
+| Existing code | Used for |
+|---|---|
+| `disks.rs` (`layout`, `list`, `lock_volume`, `set_offline`, `reread`, `sys::ioctl`, mount points) | disk lists, volume locks, taking a whole-disk destination offline, assigning letters |
+| `storage::engine` (`geometry`, `open_read`, `open_write`) and `storage::device` | raw disk I/O for capture and restore |
+| `storage::table` | reading GPT/MBR (and logical partitions); the test disk builders |
+| `storage::fs` (detection, NTFS/FAT/exFAT validation, `patch_start`) | capture of used clusters, restored-file-system validation, boot-sector start updates |
+| `volresize` (NTFS record fix-ups) | NTFS validation on 4K-sector disks |
+| `clone.rs` (`Table`, `finish`, `random_guid`) | rebuilding the partition table on a destination of another size, new identities |
+| `journal.rs` | time stamps; the same write-ahead discipline as the partition engine |
+
+## Architecture
+
+New module `app/src-tauri/src/backup/`:
+
+| File | Role |
+|---|---|
+| `format.rs` | DSB binary layout: header, key slots, records, prelude, index, trailer, part names |
+| `crypto.rs` | Argon2id, XChaCha20-Poly1305, key derivation, recovery-key text, password strength |
+| `codec.rs` | LZ4/Zstandard per chunk, random-data detection, zero chunks |
+| `archive.rs` | writing (buffered, split, `.partial` then rename) and reading (part discovery, completeness, validation) |
+| `capability.rs` | the capability registry shown in the wizard |
+| `source.rs` | what to capture from a disk: table areas, used clusters or every sector |
+| `capture.rs` | the parallel pipeline: readers → compress/seal workers → ordered writer; stats |
+| `files.rs` | file archives: collecting, extents, safe extraction |
+| `manifest.rs` | manifest and results JSON |
+| `restore.rs` | restore planning (clear regions, late writes), execution, resume check, verification |
+| `vss.rs` | VSS snapshots via WMI, the snapshot device with extended DASD access |
+| `vhd.rs` | disposable VHDX files (virtdisk.dll) for restore tests and browsing |
+| `engine.rs` | jobs, journals, the Tauri commands, the benchmark |
+| `tests.rs` | in-memory end-to-end tests |
+
+Frontend: `Backup.tsx`, `Archives.tsx`, `Restore.tsx`, shared `backupShared.tsx` and
+the pure wizard logic `backupPlan.ts` (tested in `tests/backupPlan.test.ts`).
+Command line: `src/bin/dsb.rs`.
+
+## Capabilities
+
+| File system | Detect | Validate | Used-space capture | VSS | Backup | Restore | Resize on restore | Verify | Summary |
+|---|---|---|---|---|---|---|---|---|---|
+| NTFS | yes | yes | yes ($Bitmap) | crash-consistent | yes | yes | no (extend afterwards) | yes | fully supported |
+| FAT12/16/32 | yes | yes | yes (FAT) | no → locked | yes | yes | no | yes | fully supported |
+| exFAT | yes | yes | yes (bitmap) | no → locked | yes | yes | no | yes | fully supported |
+| BitLocker | yes | no | no | no | every sector | sector by sector, same size | no | chunk hashes only | raw backup only |
+| Other (ReFS, ext4, LDM, Storage Spaces…) | named | no | no | no | every sector or excluded | sector by sector | no | chunk hashes only | raw backup only |
+
+The app shows the same table with a reason in every cell (`capability.rs`).
+
+### Disk and partition configurations
+
+- Partition tables: GPT and MBR, including MBR logical partitions; disks without a
+  table are captured sector by sector.
+- Logical sectors of 512 and 4096 bytes. A whole-disk restore needs the same logical
+  sector size as the source; partitions can be restored onto either if the offsets
+  align.
+- Whole-disk restore onto a larger disk (extra space stays free, the backup GPT is
+  moved to the end) or a smaller one if every partition fits; partitions are never
+  shrunk.
+- Partitions into existing, equal-or-larger partitions at other offsets; NTFS, FAT and
+  exFAT boot sectors get their new start written (exFAT checksums resealed).
+- Not supported: restoring the running Windows disk from Windows (use the recovery
+  environment), dynamic disks and Storage Spaces beyond raw sectors, shrinking.
+
+### Consistency
+
+- NTFS volumes in live mode: **crash-consistent** VSS snapshots (WMI
+  `Win32_ShadowCopy`, context ClientAccessible). No VSS writers are involved, so open
+  databases are as after a power cut. Application-consistent snapshots would need the
+  VSS requester COM interface, which is not implemented.
+- Other mounted volumes are locked for the whole capture ("consistent: nothing could
+  write to it"); a BitLocker system volume cannot be captured live.
+- Each volume's consistency is stored in the archive and shown.
+
+## Compression and encryption
+
+- Compression per chunk (default 4 MiB): none, LZ4, Zstandard 1–22; chunks with
+  entropy above 7.95 bits/byte in four samples are stored raw; all-zero chunks are
+  stored as nothing.
+- Encryption: a random 256-bit data key; records sealed with XChaCha20-Poly1305 with
+  the archive id, record kind and sequence number as associated data; header and
+  trailer MAC'd with keyed BLAKE3. Password slot: Argon2id, 256 MiB, 3 passes, 4 lanes
+  (520 ms per unlock measured). Recovery-key slot: 256 random bits shown as 56
+  characters with a checksum that catches typos.
+- Secrets: requests strip the password before they are journalled; keys live in
+  zeroizing buffers; nothing secret is logged. Saved wizard configurations never hold
+  passwords or keys.
+
+## Journals and resume
+
+Journals are JSON files in `%LOCALAPPDATA%\Dewako Storage Tool\backup-jobs`
+(`DEWAKO_JOURNAL_DIR` overrides it; use a real disk in WinPE).
+
+- **Backup**: the request (no secrets), the partial archive, the plan hash and the
+  pieces written. Continuing re-reads the source plan and refuses if its hash differs;
+  it then reopens the partial archive, checks its records, and appends after them.
+- **Restore**: the request, a digest of the plan, the new disk identity, and chunks
+  written. Before writing, a restore zeroes the old partition table areas (whole disk)
+  or the first sectors of each target partition, and writes the chunks that make the
+  disk or partition recognisable last — so an interrupted restore leaves nothing that
+  Windows would mount half-written. Continuing recomputes the plan, refuses if the digest
+  changed, reads back every chunk already written and compares it, and only then writes
+  the rest. It never replays layout changes blindly.
+
+## Verification levels
+
+| Level | Checks |
+|---|---|
+| Structure | header hash, part headers, record header CRCs and payload hashes, sequence, records root, trailer; MACs when unlocked |
+| Every chunk | plus every chunk authenticated, decompressed and BLAKE3-matched |
+| Read-back | plus every chunk compared with the source read again while the snapshot or lock still holds |
+| Restore test | restored into a disposable VHDX; partition table and file systems validated; the VHDX deleted |
+| After a restore | every written chunk read back and compared; table compared; file systems validated |
+
+Booting is never tested, and no result says "bootable".
+
+## Tests
+
+### Unit and in-memory tests (`cargo test --release --lib`)
+
+`backup/tests.rs`, all on in-memory disks with real NTFS/FAT32/exFAT made by the app's
+formatter:
+
+| Test | What it proves |
+|---|---|
+| `full_gpt_disk_backup_and_restore_to_a_larger_disk` | GPT disk → archive → larger disk; backup GPT moved; every file system valid |
+| `mbr_disk_sector_by_sector_with_encryption_and_split_parts` | MBR, every sector, encrypted, 16 MiB parts, random data |
+| `selected_partitions_into_other_partitions` | partitions to other offsets; boot sectors updated; valid |
+| `smaller_destination_and_different_sector_sizes` | smaller disk when partitions fit; refusal when not; refusal of a sector-size change; 4K-sector disks |
+| `interrupted_restore_resumes_only_onto_an_unchanged_destination` | resume after a stop; refusal if the destination changed |
+| `interrupted_backup_resumes_after_checking_the_source` | reader failure mid-backup; resume; refusal when the source changed |
+| `damage_and_tampering_are_detected` | flipped bits in header, records, chunks, trailer; swapped/reordered records; wrong password |
+| `missing_and_misplaced_parts` | missing part named by number; parts from another archive refused |
+| `malformed_archives_never_crash` | truncation, bit flips, random bytes, oversized lengths |
+| `large_index_and_random_access` | 200,000-chunk index |
+| `file_archives_back_up_and_extract_safely` | file archive; extraction cannot escape the folder (`..`, absolute, device names) |
+| `layout_only_restore_rebuilds_the_table` | layout-only restore |
+| `sealed_records_are_bound_to_their_place` | a sealed record will not open under another sequence number, kind, archive or key |
+
+Plus format, crypto (recovery-key typos, strength), codec, capture and capability unit
+tests, and `tests/backupPlan.test.ts` (12 tests of the wizard's request building and step
+checks, including that saved configurations hold no secrets).
+
+### Security tests
+
+Tampering and damage (above); wrong password; records swapped, relabelled or moved
+between archives (`sealed_records_are_bound_to_their_place`); oversized lengths in every structure (fuzz test); path
+traversal in file names on extraction and copy-out; restore target checks (identity
+changed, system disk, archive's own disk, read-only); secrets absent from journals
+(`BackupRequest` skips them when serialized).
+
+### Real backups and restores on a disposable virtual disk
+
+Run as administrator, only against a VHD (the tests refuse any disk whose model is not
+"Virtual Disk"). The test disk was a 4 GB VHDX with NTFS (Z:), exFAT (Y:), FAT32 (X:)
+and exFAT (W:) volumes. Logs: `testing/backup-real-run4.log`,
+`testing/backup-real-4kn.log`, `testing/backup-benchmark.log`.
+
+| Test | Result |
+|---|---|
+| Live backup of the whole disk: VSS for NTFS, locks for the rest, encrypted with a recovery key, read-back verification, restore test | passed: 877,568,000 bytes read, 469 MB stored, 293 chunks; 12.3 s in total (capture 1.5 s; the rest is the snapshot, read-back and restore test) |
+| Validate every chunk with the recovery key | passed in 1.34 s: 296 records, 293 chunks authenticated and hash-matched |
+| Restore through the restore path into a new VHDX, letters assigned | passed in 2.6 s; table and all four file systems valid; volumes mounted with their labels and files |
+| Browse-mount of the NTFS partition | passed in 1.7 s; root listed |
+| Files backup through VSS, restore test | passed: 15 files |
+| 4K-sector VHDX: every sector, LZ4, split in two parts | passed: 1.2 s, 257 chunks verified |
+| 4K: partitions restored to new offsets, cancelled mid-way, resumed | passed: 39 chunks read back and matched, then completed and verified |
+
+### Recovery environment
+
+`recovery/make-recovery-media.ps1` builds WinPE media with `dsb.exe` (static C runtime;
+it imports only Windows DLLs present in WinPE, including the Universal CRT and
+virtdisk.dll). **Untested:** the Windows ADK is not installed on the development PC,
+so the script was checked only for its refusal path (it stops and changes nothing
+without the ADK), and no WinPE image has been booted. Booting the restored test VHDs in
+a VM was not possible either (Hyper-V is not enabled). Test the media in a virtual
+machine before relying on it.
+
+## Benchmarks
+
+Measured on the development PC (Intel Core i7-10750H, 6 cores / 12 threads, 32 GB),
+from `testing/backup-benchmark.log`. Reads came from the 4 GB test VHD (which the host
+caches, so its read figure is not a disk speed); the area read was empty, so compression
+was measured on the benchmark's mixed sample (half text-like, half random).
+
+| Measurement | MB/s | Size reduction |
+|---|---|---|
+| Read from the test VHD (cached) | 4,862 | |
+| LZ4, one thread / 12 threads | 967 / 4,213 | 1.44× |
+| Zstandard 1, one / 12 | 483 / 1,964 | 1.77× |
+| Zstandard 3, one / 12 | 644 / 2,509 | 1.80× |
+| Zstandard 9, one / 12 | 98 / 377 | 1.81× |
+| Zstandard 19, one / 12 (16 MiB) | 3 / 6 | 1.85× |
+| XChaCha20-Poly1305, one thread | 699 | |
+| BLAKE3, one thread | 2,879 | |
+| Write to W: on the test VHD, flushed | 948 | |
+| Argon2id unlock | 520 ms | |
+
+Real backup throughput (above): 877 MB captured in 1.5 s from the VHD. Speeds on
+physical disks depend on the disk; run the benchmark in the wizard on your own disk.
+
+## Known limitations
+
+- VSS snapshots are crash-consistent only; no application writers.
+- No scheduled backups (by design), no incremental or differential backups.
+- No shrinking on restore; resizing only by extending NTFS afterwards.
+- BitLocker, ReFS, ext4, LDM and Storage Spaces: raw sectors only, not validated.
+- The running Windows disk cannot be restored from Windows; that needs the recovery
+  environment, which is untested (above).
+- A whole-disk restore needs the source's logical sector size.
+- Restored systems are not boot-tested.
+
+## Build and test
+
+```powershell
+cd app
+npm install
+npx tsc --noEmit
+node --test --experimental-strip-types tests/
+cd src-tauri
+cargo test --release --lib
+cd ..
+npm run tauri build -- --no-bundle
+```
+
+Real tests (administrator, a disposable VHD attached as disk N):
+
+```powershell
+$env:DEWAKO_BACKUP_DISK = "N"; cargo test --release --lib real_ -- --ignored --nocapture --test-threads=1
+```
+
+The benchmark test also needs `DEWAKO_BENCH_FOLDER` set to a folder on that VHD.
+Recovery `dsb.exe`:
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"; cargo build --release --bin dsb --target-dir target-recovery
+```

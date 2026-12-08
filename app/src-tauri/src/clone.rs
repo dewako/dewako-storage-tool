@@ -207,7 +207,7 @@ pub(crate) fn random_guid() -> [u8; 16] {
 
 /// A disk's identifiers as they are before an update overwrites its partition table.
 #[derive(Debug, Default, PartialEq)]
-struct Saved {
+pub(crate) struct Saved {
     signature: u32,
     disk: [u8; 16],
     /// (first LBA, partition GUID) of each GPT partition.
@@ -245,7 +245,7 @@ fn saved_ids<T: Read + Seek>(disk: &mut T, sector: u64) -> Saved {
 
 /// What `finish` did, for the closing message.
 #[derive(Debug, PartialEq)]
-enum Table {
+pub(crate) enum Table {
     Gpt,
     Mbr,
     /// No partition table that could be checked, so nothing was changed.
@@ -255,7 +255,7 @@ enum Table {
 /// Puts the GPT backup header and partition entries at the real end of the target
 /// (they were copied to where the source disk ended), refreshes the protective MBR,
 /// and optionally gives the disk a new ID so Windows can keep both disks online.
-fn finish<T: Read + Write + Seek>(
+pub(crate) fn finish<T: Read + Write + Seek>(
     disk: &mut T,
     sector: u64,
     target_size: u64,

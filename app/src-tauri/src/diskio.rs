@@ -329,8 +329,9 @@ mod tests {
         let (finished, report) = drive(&units, choice, aligned, &mut |s| seen.push(s), |io, part| {
             let bytes = fastcopy::total(&units[part]);
             log.push((io, bytes));
-            // Simulated: a trial of 128 MB takes bytes / speed.
-            std::thread::sleep(std::time::Duration::from_secs_f64((bytes as f64 / 1e6 / speeds(io)).min(0.05)));
+            // Simulated: a trial of 128 MB takes 4 × bytes / speed. Long enough that the
+            // scheduler's jitter (other tests running in parallel) cannot flip the choice.
+            std::thread::sleep(std::time::Duration::from_secs_f64((4.0 * bytes as f64 / 1e6 / speeds(io)).min(0.2)));
             Ok(true)
         })
         .unwrap();
@@ -343,7 +344,7 @@ mod tests {
 
     #[test]
     fn auto_keeps_threads_unless_overlapped_is_clearly_faster() {
-        let flat = |_: Io| 4000.0; // every trial of 128 MB takes about 32 ms
+        let flat = |_: Io| 4000.0; // every trial of 128 MB takes about 130 ms (simulated)
         let (report, log) = decide(&flat, "auto", true, 4);
         assert_eq!(log.last().unwrap().0, Io::Threads, "{report:?}");
         assert_eq!(report.trials.len(), candidates().len());

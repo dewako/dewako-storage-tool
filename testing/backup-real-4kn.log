@@ -1,0 +1,45 @@
+warning: unnecessary parentheses around closure body
+   --> src\backup\codec.rs:143:57
+    |
+143 |         let random: Vec<u8> = (0..1 << 20).map(|i: u32| (blake3::hash(&i.to_le_bytes()).as_bytes()[0])).collect();
+    |                                                         ^                                            ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+143 -         let random: Vec<u8> = (0..1 << 20).map(|i: u32| (blake3::hash(&i.to_le_bytes()).as_bytes()[0])).collect();
+143 +         let random: Vec<u8> = (0..1 << 20).map(|i: u32| blake3::hash(&i.to_le_bytes()).as_bytes()[0]).collect();
+    |
+
+warning: `CloseHandle` redeclared with a different signature
+   --> src\backup\vhd.rs:86:5
+    |
+ 86 |     fn CloseHandle(h: isize) -> i32;
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this signature doesn't match the previous declaration
+    |
+   ::: src\speedtest.rs:224:9
+    |
+224 |         fn CloseHandle(handle: Handle) -> i32;
+    |         -------------------------------------- `CloseHandle` previously declared here
+    |
+    = note: expected `unsafe extern "system" fn(*mut c_void) -> i32`
+               found `unsafe extern "system" fn(isize) -> i32`
+    = note: `#[warn(clashing_extern_declarations)]` on by default
+
+warning: `app` (lib test) generated 2 warnings (run `cargo fix --lib -p app --tests` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.55s
+     Running unittests src\lib.rs (target\release\build\app/1b4033ead3a6f228\out\app_lib-1b4033ead3a6f228.exe)
+
+running 1 test
+4KN BACKUP 1.2 s: 2 parts, {"chunks":"257 chunks authenticated and their content hashes matched","level":"chunks","structure":"260 records, root hash and trailer match"}
+  partitions: [(1, "NTFS", EverySector, 4096), (2, "exFAT", EverySector, 4096)]
+4KN PLAN 600 MB; ["NTFS: start moves from 1 MB to 3 MB; its boot sector is updated", "exFAT: start moves from 400 MB to 500 MB; its boot sector is updated"]
+CANCELLED: finished=false cancelled=true error=Some("Cancelled. The destination is incomplete.")
+  journal: 39 chunks done
+RESUMED: finished=true error=None
+  log: ["2 restored volume(s) have no drive letter (Windows' automatic mounting may be off on this PC). Assign letters in the Partitions tab or Disk Management.", "Restored data read back and matched; partition table and file systems valid. Booting was not tested.", "Verifying the restored data", "exFAT at 500 MB: boot sector updated for its new place", "NTFS at 3 MB: boot sector updated for its new place", "600 MB written."]
+  verification: "Restored data read back and matched; partition table and file systems valid. Booting was not tested."
+test backup::engine::tests::real_4kn_partitions_and_resume ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 188 filtered out; finished in 9.53s
+

@@ -10,6 +10,9 @@ import { HexView, SurfaceMap } from "./Imaging";
 import { CloneDrive } from "./Clone";
 import Partitions from "./Partitions";
 import SpeedTest from "./SpeedTest";
+import Backup from "./Backup";
+import Archives from "./Archives";
+import Restore from "./Restore";
 import "./App.css";
 
 type Volume = { letter: string; label: string; fs: string; size: number; free: number };
@@ -485,8 +488,8 @@ function Information({ drive }: { drive: Drive }) {
   );
 }
 
-const ICONS = ["🏠", "🩺", "ℹ️", "🧪", "🔔", "♻️", "🧬", "🔢", "🗺️", "🧩"];
-const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions"];
+const ICONS = ["🏠", "🩺", "ℹ️", "🧪", "🔔", "♻️", "🧬", "🔢", "🗺️", "🧩", "💾", "🗄️", "⏪"];
+const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions", "Backup", "Archives", "Restore"];
 
 const AUTHOR_PAGE = "https://www.facebook.com/shuaibquli";
 const CONFETTI = ["#ff3b6b", "#ffb300", "#2ecc71", "#2f7fe0", "#9a5ce0", "#00c2d1"];
@@ -531,6 +534,7 @@ export default function App() {
   const [readings, setReadings] = useState<Record<number, Reading>>({});
   const [selected, setSelected] = useState(0);
   const [tab, setTab] = useState(0);
+  const [restoreArchive, setRestoreArchive] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [settings, setSettings] = useState<Settings>(() =>
@@ -664,7 +668,7 @@ export default function App() {
     alertsFor(d, readings[d.id]?.smart, settings).map((alert) => ({ drive: d.name, alert })));
 
   return (
-    <div className={tab === 9 ? "shell still" : "shell"}>
+    <div className={tab >= 9 ? "shell still" : "shell"}>
       <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
         <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Tool</h1>
@@ -718,6 +722,9 @@ export default function App() {
             {tab === 7 && <HexView key={drive.id} drive={drive} />}
             {tab === 8 && <SurfaceMap key={drive.id} drive={drive} />}
             {tab === 9 && <Partitions />}
+            {tab === 10 && <Backup />}
+            {tab === 11 && <Archives onRestore={(p) => { setRestoreArchive(p); setTab(12); }} />}
+            {tab === 12 && <Restore initialArchive={restoreArchive} />}
           </>
         ) : (
           !error && <div className="card">{busy ? "Looking for drives…" : "No drives found."}</div>

@@ -23,6 +23,8 @@ mod partition;
 mod recovery;
 mod undelete;
 mod storage;
+/// Public for the `dsb` recovery console tool.
+pub mod backup;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -363,6 +365,37 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            backup::engine::backup_job,
+            backup::engine::backup_job_cancel,
+            backup::engine::backup_interrupted,
+            backup::engine::backup_forget,
+            backup::engine::backup_disks,
+            backup::engine::backup_capabilities,
+            backup::engine::backup_estimate,
+            backup::engine::backup_destination,
+            backup::engine::backup_password_strength,
+            backup::engine::backup_new_recovery_key,
+            backup::engine::backup_save_text,
+            backup::engine::backup_start,
+            backup::engine::backup_resume,
+            backup::engine::backup_benchmark,
+            backup::engine::archive_open,
+            backup::engine::archive_unlock,
+            backup::engine::archive_lock,
+            backup::engine::archive_validate,
+            backup::engine::archive_export_metadata,
+            backup::engine::archive_files,
+            backup::engine::archive_extract,
+            backup::engine::archive_mount,
+            backup::engine::archive_browse,
+            backup::engine::archive_copy_out,
+            backup::engine::archive_unmount,
+            backup::engine::archive_mounted,
+            backup::engine::restore_plan,
+            backup::engine::restore_start,
+            backup::engine::restore_resume,
+            backup::engine::restore_test,
+            backup::engine::restore_targets,
             storage::engine::storage_analyze,
             storage::engine::storage_capabilities,
             storage::engine::plan_simulate,

@@ -5,6 +5,7 @@ tools/
 # Build output and dependencies (app/ has its own ignore files too).
 node_modules/
 target/
+target-recovery/
 dist/
 *.log
 .env*

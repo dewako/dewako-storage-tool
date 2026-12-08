@@ -261,3 +261,32 @@ label.check { flex-direction: row; align-items: flex-start; gap: 8px; color: var
 .recovery-item { border-top: 1px solid var(--line); padding: 8px 0; }
 .planner button.danger, .recovery-card button.danger { border-color: var(--crit); color: var(--crit); }
 .plan-seg small { white-space: normal; }
+
+/* Backup, Archives and Restore */
+.backup, .archives, .restore { display: flex; flex-direction: column; gap: 10px; }
+.backup h2, .archives h2, .restore h2 { margin: 4px 0; }
+.steps { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 4px 0; }
+.steps button { padding: 6px 10px; font-size: 13px; }
+.steps button.on { background: color-mix(in srgb, var(--series) 18%, transparent); }
+fieldset.wizard { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+fieldset.wizard legend { font-weight: 700; padding: 0 6px; }
+fieldset.wizard label { display: flex; flex-direction: column; gap: 3px; }
+fieldset.wizard label.choice { display: block; line-height: 1.45; }
+label.choice input { margin-right: 6px; }
+.danger-choice { border-left: 3px solid var(--crit); padding-left: 8px; }
+.backup-disks { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.card.pick { cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.card.pick.on { border-color: var(--series); box-shadow: inset 3px 0 var(--series); }
+.card.pick.blocked { opacity: .6; cursor: default; }
+.card.job.failed { border-color: var(--crit); }
+.card.job.ok { border-color: var(--good); }
+.job-log { max-height: 220px; overflow: auto; font: 12px/1.5 Consolas, monospace; margin: 4px 0; }
+.file-list { max-height: 420px; overflow: auto; }
+.scroll-x { overflow-x: auto; }
+.plan-table.caps td { font-size: 12px; white-space: nowrap; }
+.recovery-key code { display: block; font-size: 15px; letter-spacing: .5px; word-break: break-all; user-select: all; }
+.strength { max-width: 360px; }
+.danger-zone { border-color: var(--crit); }
+button.primary { background: var(--series); border-color: var(--series); color: #fff; font-weight: 600; }
+button.primary.danger { background: var(--crit); border-color: var(--crit); }
+button.link { border: 0; padding: 0; color: var(--series); }

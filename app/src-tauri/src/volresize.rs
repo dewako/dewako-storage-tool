@@ -65,12 +65,19 @@ pub(crate) fn runs(pairs: &[u8], first_vcn: u64) -> Vec<(u64, Option<u64>, u64)>
 }
 
 /// Undoes a record's update sequence protection; false if the record is torn or not one.
-pub(crate) fn unfix(record: &mut [u8], sector: usize) -> bool {
+/// The protected stride is the record size divided by the array's entries (512 bytes
+/// in practice, also on 4K-sector volumes), not the volume's sector size: `_sector`
+/// is kept for the callers but no longer decides it.
+pub(crate) fn unfix(record: &mut [u8], _sector: usize) -> bool {
     if record.len() < 48 || &record[..4] != b"FILE" {
         return false;
     }
     let (usa, count) = (le16(record, 4) as usize, le16(record, 6) as usize);
-    if count == 0 || usa + 2 * count > record.len() || (count - 1) * sector > record.len() {
+    if count < 2 || usa + 2 * count > record.len() || record.len() % (count - 1) != 0 {
+        return false;
+    }
+    let sector = record.len() / (count - 1);
+    if sector < 256 || !sector.is_power_of_two() {
         return false;
     }
     let usn = [record[usa], record[usa + 1]];
