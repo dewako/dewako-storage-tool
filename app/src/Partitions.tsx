@@ -40,6 +40,12 @@ const offlineWhy = (disk: Disk) =>
       ? `Windows keeps this disk offline because it has the same disk ID as disk ${disk.duplicate_of}: it is an exact copy of it. Partitions on it get no drive letter, and new ones do not show up, until it has an ID of its own.`
       : "Windows keeps this disk offline, so its partitions get no drive letter.";
 
+/**
+ * A block's share of the disk row, at least 8%. Scaled by 100 because flex-grow
+ * values that add up to less than 1 would leave part of the row empty.
+ */
+const share100 = (size: number, of: number) => 100 * Math.max(size / of, 0.08);
+
 type Menu = { x: number; y: number; disk: Disk; part?: Part; region?: Region };
 
 /** Partition types Windows treats as ordinary data. Anything else is protected. */
@@ -472,7 +478,7 @@ export default function Partitions() {
                 const on = picked?.disk === d.number && picked.offset === r.offset && !!picked.region;
                 return (
                   <button key={`free-${r.offset}`} className={on ? "on free" : "free"}
-                    style={{ flexGrow: Math.max(r.size / d.size, 0.08) }}
+                    style={{ flexGrow: share100(r.size, d.size) }}
                     title="Unallocated: click to create a partition here"
                     onClick={() => select(d.number, r.offset, true)}
                     onContextMenu={(e) => openMenu(e, d, undefined, r)}>
@@ -494,7 +500,7 @@ export default function Partitions() {
               const share = (n: number, of: number) => `${((n / of) * 100).toFixed(1)}%`;
               return (
                 <Fragment key={p.offset}>
-                  <button style={{ flexGrow: Math.max(p.size / d.size, 0.08), flexBasis: Math.max(0, shift) }}
+                  <button style={{ flexGrow: share100(p.size, d.size), flexBasis: Math.max(0, shift) }}
                     className={selected ? "on" : ""}
                     onClick={() => select(d.number, p.offset)}
                     onContextMenu={(e) => openMenu(e, d, p)}>
@@ -528,12 +534,6 @@ export default function Partitions() {
                 <small>{gb(d.size)}</small>
                 <small>100% of disk</small>
               </button>
-            )}
-            {d.style !== "RAW" && d.responding !== false && !(d.free ?? []).length && (
-              <small className="no-free">
-                No unallocated space. To make room for another partition, right-click an NTFS partition and
-                choose “Create partition here”, or resize or delete one.
-              </small>
             )}
           </div>
           {planning === d.number && (
