@@ -34,6 +34,15 @@ use zeroize::Zeroizing;
 
 const MIB: u64 = 1 << 20;
 
+/// A size for a message: MB below 10 GB (so small volumes do not read "0 GB"), else GB.
+fn size_text(bytes: u64) -> String {
+    if bytes < 10_000_000_000 {
+        format!("{} MB", bytes.div_ceil(1_000_000).max(u64::from(bytes > 0)))
+    } else {
+        format!("{} GB", bytes / 1_000_000_000)
+    }
+}
+
 // ================================================================ jobs
 
 #[derive(Serialize, Clone, Default)]
@@ -797,9 +806,9 @@ pub fn backup_destination(path: String, source_disk: Option<u32>, locked_parts: 
     if let Some(free) = d.free {
         if bytes > free {
             d.warnings.push(format!(
-                "{} GB is free and up to {} GB will be read. Compression usually makes the archive smaller, but data that does not compress may not fit.",
-                free / 1_000_000_000,
-                bytes.div_ceil(1_000_000_000)
+                "{} is free and up to {} will be read. Compression usually makes the archive smaller, but data that does not compress may not fit.",
+                size_text(free),
+                size_text(bytes)
             ));
         }
     }
@@ -1879,7 +1888,7 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
         // A dynamic VHDX grows to what is written; allow for the data plus some room.
         let need: u64 = idx.iter().map(|e| u64::from(e.prelude.length)).sum::<u64>() + 256 * MIB;
         if free < need {
-            return Err(format!("The restore test needs about {} GB free in {}; {} GB is free.", need.div_ceil(1 << 30), folder.display(), free >> 30));
+            return Err(format!("The restore test needs about {} free in {}; {} is free.", size_text(need), folder.display(), size_text(free)));
         }
     }
     stage("Restore test: making a disposable virtual disk");
@@ -1920,18 +1929,21 @@ pub fn restore_targets(archive: String) -> Value {
     let archive_disks: Vec<u32> = Archive::open(Path::new(&archive)).map(|a| a.paths().iter().filter_map(|p| disk_of(&p.to_string_lossy()).map(|d| d.0)).collect()).unwrap_or_default();
     for d in disks.as_array_mut().into_iter().flatten() {
         let n = d["number"].as_u64().unwrap_or(0) as u32;
-        let reason = if d["responding"] == false {
-            Some("not responding")
-        } else if d["readonly"].as_bool() != Some(false) {
-            Some("read-only")
-        } else if archive_disks.contains(&n) {
-            Some("holds the archive")
-        } else if d["system"].as_bool() != Some(false) {
-            Some("holds Windows (only partitions without Windows or boot files can be restored into)")
-        } else {
-            None
-        };
-        d["blocked"] = json!(reason);
+        // Every reason, so a disk that both holds Windows and the archive says both.
+        let mut reasons = Vec::new();
+        if d["responding"] == false {
+            reasons.push("not responding");
+        }
+        if d["readonly"].as_bool() != Some(false) {
+            reasons.push("read-only");
+        }
+        if d["system"].as_bool() != Some(false) {
+            reasons.push("holds Windows or its boot files");
+        }
+        if archive_disks.contains(&n) {
+            reasons.push("holds the archive");
+        }
+        d["blocked"] = json!((!reasons.is_empty()).then(|| reasons.join("; ")));
     }
     disks
 }
@@ -2087,6 +2099,15 @@ pub fn backup_benchmark(disk: Option<u32>, write_folder: Option<String>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_in_messages_never_round_to_zero() {
+        assert_eq!(size_text(0), "0 MB");
+        assert_eq!(size_text(1), "1 MB");
+        assert_eq!(size_text(715_000_000), "715 MB");
+        assert_eq!(size_text(9_999_000_000), "9999 MB");
+        assert_eq!(size_text(12_500_000_000), "12 GB");
+    }
 
     /// Only ever a virtual disk.
     fn virtual_disk(n: u32) -> Value {

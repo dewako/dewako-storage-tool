@@ -51,7 +51,7 @@ function DiskMap({ disk, picked, onToggle }: { disk: Disk; picked: (offset: numb
 export default function Backup() {
   const today = useMemo(() => new Date(), []);
   const [cfg, setCfg] = useState<Config>(() => defaults(today));
-  const set = (p: Partial<Config>) => setCfg((c) => ({ ...c, ...p }));
+  const set = (p: Partial<Config>) => { setCfg((c) => ({ ...c, ...p })); setStarted(false); };
   const [advanced, setAdvanced] = useState(false);
   const [step, setStep] = useState(0);
   const [disks, setDisks] = useState<Disk[]>([]);
@@ -73,6 +73,8 @@ export default function Backup() {
   const [configName, setConfigName] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [startErr, setStartErr] = useState("");
+  // Set once a backup starts; the password is cleared then, so Review shows this instead of a password error.
+  const [started, setStarted] = useState(false);
   const [interrupted, setInterrupted] = useState<any[]>([]);
   const [resumeOf, setResumeOf] = useState<any | null>(null);
   const [resumePw, setResumePw] = useState("");
@@ -187,7 +189,7 @@ export default function Backup() {
       setMsg(`"${name}" was made for a disk that is not connected now (or changed). Choose the source again.`);
       c.disk = null; c.diskId = ""; c.parts = []; c.excluded = [];
     }
-    setCfg(c); setConfigName(name); setStep(0); setConfirmed(false);
+    setCfg(c); setConfigName(name); setStep(0); setConfirmed(false); setStarted(false);
   };
   const deleteConfig = (name: string) => {
     const next = { ...configs };
@@ -200,7 +202,7 @@ export default function Backup() {
     setStartErr("");
     try {
       await invoke("backup_start", { request: requestOf(cfg, { password, recoveryKey }) });
-      setPassword(""); setConfirmPw(""); setConfirmed(false);
+      setPassword(""); setConfirmPw(""); setConfirmed(false); setStarted(true);
     } catch (e) { setStartErr(errText(e)); }
   };
 
@@ -434,7 +436,7 @@ export default function Backup() {
               <>
                 <p className="sev-info">The password is stretched with Argon2id (256 MiB of memory, 3 passes) into a key that wraps the archive key; data is sealed with XChaCha20-Poly1305. The password is never stored or logged. If you lose it and the recovery key, the data cannot be recovered by anyone.</p>
                 <div className="row">
-                  <label>Password <input type={showPw ? "text" : "password"} value={password} autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} /></label>
+                  <label>Password <input type={showPw ? "text" : "password"} value={password} autoComplete="new-password" onChange={(e) => { setPassword(e.target.value); setStarted(false); }} /></label>
                   <label>Again <input type={showPw ? "text" : "password"} value={confirmPw} autoComplete="new-password" onChange={(e) => setConfirmPw(e.target.value)} /></label>
                   <label><input type="checkbox" checked={showPw} onChange={(e) => setShowPw(e.target.checked)} /> Show</label>
                 </div>
@@ -490,7 +492,7 @@ export default function Backup() {
                 {est && ` · up to ${mb(est.bytes)} to read before compression`}
               </p>
             )}
-            <Issues errors={dest?.errors ?? []} warnings={dest?.warnings ?? []} />
+            <Issues errors={[]} warnings={dest?.warnings ?? []} />
           </>
         )}
 
@@ -567,11 +569,17 @@ export default function Backup() {
                 <tr><th>Verification</th><td>{cfg.verify}{cfg.restoreTest ? " + restore test" : ""}</td></tr>
               </tbody>
             </table>
-            <Issues errors={blockers} warnings={[...(dest?.warnings ?? []), ...(est?.limitations ?? [])]} />
-            <label className="choice"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I have checked the source, destination and settings above.</label>
-            <div className="row">
-              <button className="primary" disabled={!confirmed || blockers.length > 0 || running} onClick={start}>Start backup</button>
-            </div>
+            {started ? (
+              <p>The backup has started; its progress is shown below.{cfg.encrypt && " The password was cleared from this screen; to run this backup again, enter it again under Encryption."}</p>
+            ) : (
+              <>
+                <Issues errors={blockers} warnings={[...(dest?.warnings ?? []), ...(est?.limitations ?? [])]} />
+                <label className="choice"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I have checked the source, destination and settings above.</label>
+                <div className="row">
+                  <button className="primary" disabled={!confirmed || blockers.length > 0 || running} onClick={start}>Start backup</button>
+                </div>
+              </>
+            )}
             {startErr && <p className="sev-error">{startErr}</p>}
           </>
         )}
