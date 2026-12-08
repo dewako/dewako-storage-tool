@@ -140,7 +140,11 @@ fn disks() {
             x["number"],
             x["model"].as_str().unwrap_or(""),
             mb(x["size"].as_u64().unwrap_or(0)),
-            x["style"].as_str().unwrap_or(""),
+            app_lib::environment::style_text(
+                x["style"].as_str().unwrap_or(""),
+                x["id"].as_str().unwrap_or(""),
+                x["partitions"].as_array().map_or(0, |p| p.len())
+            ),
             x["sector"],
             if x["system"] == true { "  [Windows/boot]" } else { "" },
             if x["readonly"] == true { "  [read-only]" } else { "" }

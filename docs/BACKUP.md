@@ -288,9 +288,9 @@ and exFAT (W:) volumes. Logs: `testing/backup-real-run4.log`,
 
 `recovery/Build-DewakoSuiteMedia.ps1` builds the WinPE ISO or USB stick with the storage
 app, `dsb.exe` (static C runtime), a launcher and the diagnostic tools ([WINPE.md](WINPE.md)).
-The ISO has been built and its structure and DLL dependencies checked. It has **not been
-booted yet**: see [the test report](winpe/TEST-REPORT.md). Test the media in a virtual
-machine before relying on it.
+It boots in Hyper-V VMs (UEFI with Secure Boot, and BIOS); there `dsb` backed up,
+verified and restored virtual disks, and 201 of 201 restored files matched their original
+hashes. Not tested on physical hardware: see [the test report](winpe/TEST-REPORT.md).
 
 ## Benchmarks
 

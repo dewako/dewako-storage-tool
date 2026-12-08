@@ -289,9 +289,23 @@ pub fn is_recovery_media(root: &str) -> bool {
     Path::new(root).join(MEDIA_MARKER).is_file()
 }
 
+/// The partition style to show for a disk. Windows reports a disk with no partition
+/// table at all as MBR with signature 0, which reads as if it held an MBR table.
+pub fn style_text<'a>(style: &'a str, app_id: &str, partitions: usize) -> &'a str {
+    if style == "MBR" && partitions == 0 && app_id.ends_with("|00000000") { "not initialized" } else { style }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_disk_is_not_called_mbr() {
+        assert_eq!(style_text("MBR", "|10737418240|00000000", 0), "not initialized");
+        assert_eq!(style_text("MBR", "|10737418240|1234ABCD", 0), "MBR");
+        assert_eq!(style_text("MBR", "|10737418240|00000000", 1), "MBR");
+        assert_eq!(style_text("GPT", "|1|00000000", 0), "GPT");
+    }
 
     #[test]
     fn dates_are_civil() {

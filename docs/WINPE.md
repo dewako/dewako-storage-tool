@@ -5,7 +5,12 @@ the `dsb` console, a WinPE desktop launcher and the five Dewako hardware diagnos
 It is the "offline" side of the suite: it runs from RAM, so the computer's own Windows
 disk is not in use and can be backed up, restored, cloned or repartitioned.
 
-Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md).
+Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md). Status: **bootable prototype**, tested in Hyper-V VMs only.
+
+> **The graphical storage app does not run in WinPE.** Its WebView2 window needs Windows
+> graphics components (DirectX, DirectComposition) that WinPE does not include; tested: it
+> exits without a window. In the recovery environment, backups, verification, restores and
+> resume work through the `dsb` console; clone and partition operations are not available.
 Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
 
 ## Architecture
@@ -25,7 +30,7 @@ ISO / USB (label DEWAKO_SUITE_X64)
 │       └── README-RECOVERY.txt
 └── DewakoSuite\
     ├── media.id     build information; also marks this disk as the boot medium
-    └── WebView2\    fixed-version WebView2 runtime (optional; kept on the medium, not in RAM)
+    └── WebView2\    WebView2 runtime, only with -WebView2Runtime (it does not run in plain WinPE)
 ```
 
 One engine: WinPE is Windows, so the app's existing backend (disk and volume IOCTLs,
@@ -58,9 +63,10 @@ passphrase, key-encryption keys) are removed before anything is written; this is
 `DewakoLauncher.exe` (`app/src-tauri/src/bin/dewako-launcher.rs`) is a plain Win32 window
 so that something always works even when WebView2 or .NET do not:
 
-* **Open Dewako Storage Suite** – starts the app with `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`
-  pointing at the runtime on the medium. Without a runtime it says so and offers the
-  console instead of failing silently.
+* **Open Dewako Storage Suite** – in WinPE it checks for the graphics components WebView2
+  needs (dxgi, d3d11, dcomp); without them (plain WinPE) it explains that the app cannot
+  run here and points to the console. Where they exist it starts the app with
+  `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` pointing at a runtime on the medium.
 * **Storage console (dsb)**, **Command prompt**.
 * **Load storage driver** – pick an `.inf`, loaded with `drvload` (Intel RST/VMD, RAID,
   NVMe controllers WinPE does not know). Logged.
@@ -101,7 +107,7 @@ Prerequisites (free, from Microsoft; the script installs nothing):
 1. Windows ADK with **Deployment Tools** – `winget install --id Microsoft.WindowsADK -e`
 2. **WinPE add-on** of the same version – `winget install --id Microsoft.WindowsADK.WinPEAddon -e`
 3. Node.js, Rust (MSVC) as for the normal app build.
-4. Optional: a **fixed-version WebView2 runtime** (x64) from
+4. Not useful in plain WinPE (see the note at the top): a **fixed-version WebView2 runtime** (x64) from
    <https://developer.microsoft.com/microsoft-edge/webview2/> (“Fixed Version”), unpacked.
    The Evergreen runtime folder of an installed PC also works for testing, but a release
    should use the fixed-version package (it is the redistributable form).
@@ -110,7 +116,7 @@ From an elevated PowerShell:
 
 ```powershell
 cd recovery
-.\Build-DewakoSuiteMedia.ps1 -WebView2Runtime 'D:\WebView2\Microsoft.WebView2.FixedVersionRuntime.<ver>.x64'
+.\Build-DewakoSuiteMedia.ps1
 ```
 
 Output in `recovery\out\`: `Dewako_Storage_Suite_WinPE_x64.iso`, `SHA256SUMS.txt`,
@@ -119,7 +125,7 @@ Output in `recovery\out\`: `Dewako_Storage_Suite_WinPE_x64.iso`, `SHA256SUMS.txt
 
 Options: `-DriverPath <folders>` (storage drivers, each .inf checked: x64 section, catalog
 present, duplicates), `-NoDiagnostics`, `-Network`, `-DebugLog`,
-`-Compression max|fast|none`, `-SecureBoot2023`, `-UsbDisk <number>` (writes a stick
+`-Compression max|fast|none`, `-SecureBoot2023`, `-BootPrompt` (keep the UEFI "press any key" prompt; by default the ISO boots without it), `-UsbDisk <number>` (writes a stick
 instead of an ISO: USB disks only, never the Windows disk, and only after you type
 `ERASE DISK <n>`), `-SkipBuild`.
 
@@ -149,11 +155,17 @@ Secure Boot does not check them. They are not code-signed.
 ## Memory
 
 boot.wim is loaded into RAM. Measured values are in the test report; plan for at least
-2 GB RAM (WinPE's documented minimum is 512 MB, but WebView2 and .NET need much more).
-The WebView2 runtime stays on the medium, so it does not take RAM until it runs.
+2 GB RAM (WinPE's documented minimum is 512 MB; .NET tools need more). Tested with 4 GB.
 
 ## Limitations
 
+* **No graphical storage app in WinPE** (WebView2 cannot run there): no clone or
+  partition operations in the recovery environment; backup, verify, restore and resume
+  through `dsb`.
+* WinPE mounts the computer's disks. A restore interrupted late can leave a mountable
+  volume that a reboot into WinPE then changes; resuming is refused (safely) and the
+  restore must be started again.
+* Tested in Hyper-V virtual machines only, not on physical hardware.
 * **Boot repair is not part of this version.** The launcher only reports what it finds
   (installed Windows, EFI system partitions). Use `bcdboot` from the command prompt
   manually if needed.

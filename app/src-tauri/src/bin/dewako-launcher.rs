@@ -162,7 +162,13 @@ mod ui {
         camera_driver: bool,
         audio: bool,
         webview2: Option<PathBuf>,
+        /// What a WebView2 window needs besides the runtime: DXGI, Direct3D 11 and
+        /// DirectComposition. Plain WinPE has none of them, and WebView2's browser process
+        /// then exits at once without a window (seen on a WinPE 10.1.28000 VM).
+        graphics: bool,
     }
+
+    const WEBVIEW_IN_WINPE: &str = "WinPE does not include the Windows graphics components (DirectX, DirectComposition) that a WebView2 window needs, so it closes at once without a window.";
 
     fn have() -> Have {
         let s32 = system_root().join("System32");
@@ -173,6 +179,7 @@ mod ui {
             camera_driver: s32.join(r"drivers\usbvideo.sys").is_file(),
             audio: s32.join("AudioSrv.dll").is_file() && s32.join("MMDevAPI.dll").is_file() && s32.join("AudioEng.dll").is_file(),
             webview2: webview2_folder(),
+            graphics: ["dxgi.dll", "d3d11.dll", "dcomp.dll"].iter().all(|f| s32.join(f).is_file()),
         }
     }
 
@@ -218,6 +225,7 @@ mod ui {
         out.push(Tool { name: "Camera Test", file: "DewakoCameraTest.exe", verdict: v, why });
         let (v, why) = net(&[
             (h.webview2.is_some(), "The WebView2 runtime", "the Sound test shows its screen through WebView2, which is not in this image.", "NOT SUPPORTED"),
+            (h.graphics, "A WebView2 window", WEBVIEW_IN_WINPE, "NOT SUPPORTED"),
             (h.audio, "Windows Audio", "WinPE has no Windows Audio service or audio drivers, so speakers and microphones cannot be opened here even if they work.", "DRIVER UNAVAILABLE"),
         ]);
         out.push(Tool { name: "Sound Test", file: "DewakoAudioTest.exe", verdict: v, why });
@@ -228,6 +236,27 @@ mod ui {
             }
         }
         out
+    }
+
+    /// One short line under a tool's verdict; the full reason is shown before it starts.
+    fn hint(t: &Tool) -> String {
+        match (t.name, t.verdict) {
+            (_, "MISSING") => "Not on this media".into(),
+            ("Screen Test", _) => "Colour and gradient patterns".into(),
+            ("Battery Test", "SUPPORTED") => {
+                let mut s = PowerStatus { ac_line: 0, battery_flag: 0, battery_percent: 0, saver: 0, life_time: 0, full_life_time: 0 };
+                // SAFETY: a local struct of the documented layout.
+                match (unsafe { GetSystemPowerStatus(&mut s) }, s.battery_flag) {
+                    (0, _) | (_, 255) => "Battery state unknown".into(),
+                    (_, 128) => "No battery reported".into(),
+                    _ => format!("Battery {}%{}", s.battery_percent, if s.ac_line == 1 { ", on mains" } else { "" }),
+                }
+            }
+            (_, "SUPPORTED") => String::new(),
+            ("Camera Test", _) => "No camera stack in WinPE".into(),
+            ("Sound Test", _) => "No audio stack in WinPE".into(),
+            _ => "Click for the reason".into(),
+        }
     }
 
     fn battery_note() -> String {
@@ -352,7 +381,7 @@ mod ui {
                 d["number"],
                 d["model"].as_str().unwrap_or("?"),
                 gb(d["size"].as_u64().unwrap_or(0)),
-                d["style"].as_str().unwrap_or(""),
+                env::style_text(d["style"].as_str().unwrap_or(""), d["id"].as_str().unwrap_or(""), d["partitions"].as_array().map_or(0, |p| p.len())),
                 d["sector"],
                 if d["system"] == true { "  [recovery media: protected]" } else { "" },
                 if d["readonly"] == true { "  [read-only]" } else { "" }
@@ -432,6 +461,10 @@ mod ui {
             if message(owner, "No log folder is chosen yet. Journals of clones, partition changes, backups and restores must be kept on a real disk, so those operations will refuse to start until you choose one (Log folder, top right).\n\nOpen the app anyway, for looking only?", 0x34) != 6 {
                 return;
             }
+        }
+        if env::is_winpe() && !have().graphics {
+            message(owner, &format!("The graphical storage app cannot run in this recovery environment: {WEBVIEW_IN_WINPE}\n\nUse \"Storage console\" instead: it lists disks and backs up, verifies, restores and resumes DSB archives with the same engine."), 0x30);
+            return;
         }
         let mut c = Command::new(&exe);
         match webview2_folder() {
@@ -753,8 +786,7 @@ mod ui {
                 child(main, "BUTTON", t.name, 0x0001_0000, 36, y, 150, 34, ID_TOOL + i as i32, font);
                 let state = child(main, "STATIC", t.verdict, 0, 196, y + 2, 176, 20, ID_TOOLSTATE + i as i32, bold);
                 let _ = state;
-                let short: String = t.why.chars().take(60).collect();
-                child(main, "STATIC", &short, 0, 196, y + 22, 176, 18, 0, font);
+                child(main, "STATIC", &hint(t), 0, 196, y + 22, 176, 18, 0, font);
             }
 
             // Log folder

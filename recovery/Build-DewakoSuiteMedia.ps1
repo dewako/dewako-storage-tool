@@ -49,6 +49,9 @@
   Use the boot manager signed by "Windows UEFI CA 2023" (needed on PCs that revoked the
   2011 certificate, KB5025885). Default: the 2011-signed boot manager, which more PCs
   accept today.
+.PARAMETER BootPrompt
+  Keep the ISO's "Press any key to boot from CD or DVD" prompt on UEFI. Default: the ISO
+  boots without it. (BIOS boot of the ISO always asks, as etfsboot.com does.)
 .PARAMETER UsbDisk
   Disk NUMBER of a USB stick to write instead of an ISO. Erases it after confirmation.
 .EXAMPLE
@@ -71,6 +74,7 @@ param(
     [switch]$DebugLog,
     [ValidateSet('max', 'fast', 'none')][string]$Compression = 'max',
     [switch]$SecureBoot2023,
+    [switch]$BootPrompt,
     [int]$UsbDisk = -1,
     [string]$WorkDir = (Join-Path $env:TEMP 'DewakoSuiteWinPE'),
     [switch]$SkipBuild
@@ -325,7 +329,7 @@ $info = [ordered]@{
     drivers = $drivers; diagnostics = -not $NoDiagnostics; network = [bool]$Network; compression = $Compression
     secure_boot_ca = $(if ($SecureBoot2023) { 'Windows UEFI CA 2023' } else { 'Microsoft Windows Production PCA 2011' })
     webview2_runtime = $(if ($WebView2Runtime) { (Get-Item (Join-Path $WebView2Runtime 'msedgewebview2.exe')).VersionInfo.ProductVersion } else { $null })
-    volume_label = $label; files_sha256 = $hashes
+    uefi_boot_prompt = [bool]$BootPrompt; volume_label = $label; files_sha256 = $hashes
 }
 $info | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $mediaSuite 'media.id') -Encoding UTF8
 
@@ -354,7 +358,11 @@ if (Test-Path $iso) {
     Move-Item $iso $kept
     Write-Host "The previous ISO was kept as $kept"
 }
-$efiBin = Join-Path $fw $(if ($SecureBoot2023) { 'efisys_EX.bin' } else { 'efisys.bin' })
+# UEFI boot image: without "Press any key to boot from CD or DVD" by default, so the ISO
+# starts by itself (in a VM the prompt is easily missed and firmware then gives up).
+# -BootPrompt keeps the prompt, so a disc left in the drive does not start the suite.
+$efiName = 'efisys' + $(if ($BootPrompt) { '' } else { '_noprompt' }) + $(if ($SecureBoot2023) { '_EX' } else { '' }) + '.bin'
+$efiBin = Join-Path $fw $efiName
 if ($SecureBoot2023) {
     # The 2023-signed boot managers replace the 2011-signed ones on the media.
     $exBoot = Join-Path $peRoot "$Architecture\Media\EFI\Boot\bootx64_EX.efi"

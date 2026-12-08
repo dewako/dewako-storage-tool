@@ -1,67 +1,82 @@
 # WinPE recovery environment – test report
 
-## Release status
+## Release status: BOOTABLE PROTOTYPE
 
-**Built, not yet boot-tested.** The ISO was built and its structure checked. It has not
-been started on any machine or VM yet, so it does not qualify as a BOOTABLE PROTOTYPE.
-Nothing here is production-ready.
+The ISO boots on UEFI with Secure Boot on and on BIOS, in Hyper-V virtual machines. The
+launcher, logging, the `dsb` console (backup, verify, restore) and three of the five
+diagnostic tools work there. **The graphical storage app does not run in WinPE** (below),
+so clone and partition operations are not available in the recovery environment. It
+has not been tested on physical hardware. It is not production-ready.
 
-The VM tests are waiting for a Windows restart on the build PC, which activates Hyper-V
-(enabled 2026-12-08).
-
-## Build (2026-12-08, build PC: Windows 11 Pro 26300, x64)
+## Build tested (2026-12-08)
 
 | Item | Value |
 |---|---|
-| ISO | `recovery\out\Dewako_Storage_Suite_WinPE_x64.iso`, 1,578,172,416 bytes |
-| ISO SHA-256 | `8a3d35d9f9d5f45ca0ee4d45cbed568113d5d0d39393055e176e4992205747c3` |
-| boot.wim | 513,691,352 bytes, `36c497bbff1d9ab1204e870112eeb81ff5d90972d7fa107ca1221a29c906a84a` |
-| ADK / WinPE add-on | 10.1.28000.3481 / 10.1.28000.3481 |
-| Optional components | WMI, NetFx, Scripting, PowerShell, StorageWMI, SecureStartup, EnhancedStorage (+ en-US) |
-| Drivers added | none |
-| WebView2 runtime on the media | 158.0.4370.61 (the build PC's Evergreen runtime; for testing only. A release should use the fixed-version package) |
-| Boot manager | 2011-signed (default). This ADK has `efisys_EX.bin` but no `bootx64_EX.efi`, so `-SecureBoot2023` stops with an explanation |
-| Source | commit `97dc063` plus the uncommitted changes of this work (the commit after it contains them) |
+| ISO | `Dewako_Storage_Suite_WinPE_x64.iso`, 570,765,312 bytes |
+| ISO SHA-256 | `e987c49474df995f65d41639666a027672be41877385abad243b292e87cfaf70` |
+| boot.wim | 513,397,374 bytes, `94a34f91dde3fa9be622ad418ad559fb2e6cfa85175d0674cc58e27b7fb7d09a` |
+| DewakoStorageSuite.exe | `7edbb2aa78fc75113ac1c069be087eab6a6047673ea6c875b6462e3217d8ee72` |
+| dsb.exe | `44a1fbabdd8f5c6c92792aade0c94b481b2344363bdc5ad2bff286f7d1134cdc` |
+| DewakoLauncher.exe | `cb2f0ad726f9edfcc6e10549b60b87552cb75d055ca5933633f8d35e23859322` |
+| Diagnostic tools | byte-identical to `Desktop Tools\` (hashes in `build-info.json`) |
+| ADK / WinPE add-on | 10.1.28000.3481; WinPE build 28000.1 |
+| Optional components | WMI, NetFx, Scripting, PowerShell, StorageWMI, SecureStartup, EnhancedStorage |
+| WebView2 on the media | none (it cannot run in WinPE) |
+| UEFI boot | 2011-signed boot manager, no "press any key" prompt |
+| Source | commit after `570db4a` (this report's commit) |
 
-Program hashes (SHA-256, as copied into `X:\DewakoSuite`):
+The first ISO of the day (1.5 GB, with WebView2, with the boot prompt) was also booted:
+results below marked *first ISO*.
 
-| File | SHA-256 |
-|---|---|
-| DewakoStorageSuite.exe | `7743df7877756a71569d8420981a004cc185935f2ca4113436650d3e559673fc` |
-| dsb.exe | `d733f7aabfdcafaa3e68ce8d153086071795dada6d57d561d95668f89e2bb92a` |
-| DewakoLauncher.exe | `a773e7b038ab9e67f626c4f63f54204db69c96c931909feb1319f85bea9d9222` |
-| Tools\DewakoScreenTester.exe | `055c0a224fad68d702dc375bc4310d12b5927ef41b32fcd71ee00e4a25368b70` |
-| Tools\Dewako Keyboard Test1.exe | `83ffeb6d7813b2a18daf413f038321ee5696644ea1f395ee3ce2b4f6bd9e5e93` |
-| Tools\DewakoBatteryInfo-1.2.0.exe | `9ae564b5f2b099f477093b49a55419343203552d74d2a57359fb0cd8697c85e9` |
-| Tools\DewakoCameraTest.exe | `78be2e58e004a8ef4fb8e9f73a6c1b26790e519b08ca3ba008efaa96953c08f6` |
-| Tools\DewakoAudioTest.exe | `afe9e7b21a858c8a384be46c8ae0f902fd1c1e87f57444f06906819f0d53b9fc` |
+## Test machines
 
-The tools' hashes equal the originals in `Desktop Tools\`. The originals were not changed.
+Hyper-V on the build PC. Only virtual disks, created for the test and deleted afterwards:
 
-## What was tested
+* `DewakoSuite-Test-UEFI`: Generation 2, Secure Boot on (Microsoft Windows template),
+  4 GB RAM, 2 CPUs, no network. Disks: TestSource (8 GB GPT: NTFS with 200 random files
+  and a 2.5 GB random file, exFAT), TestTarget (10 GB, blank), TestData (16 GB NTFS, logs
+  and archives).
+* `DewakoSuite-Test-BIOS`: Generation 1 (BIOS), 4 GB RAM, no disks.
 
-| Test | Result |
-|---|---|
-| `cargo test --release --lib` | 172 passed, 0 failed, 24 ignored (169 at baseline; 3 new: data folder choice, secret filtering, dates) |
-| `node --test --experimental-strip-types tests/` | 32 passed |
-| `npx tsc --noEmit` | clean |
-| Builder: prerequisites, copype, 7 optional components, image commit, export | passed |
-| Builder: DLL imports of all 8 programs against the image | passed after a fix. The first build stopped because `comctl32.dll` exists only in WinPE's WinSxS. The app's manifest names Common-Controls 6.0, which the image has (6.0.28000.1), so the check now accepts manifest-named WinSxS assemblies |
-| ISO check: label `DEWAKO_SUITE_X64`, `bootmgr`, `boot\bcd`, `efi\boot\bootx64.efi`, `efi\microsoft\boot\bcd`, x64 boot.wim, `DewakoSuite\media.id` | passed |
-| Launcher on the build PC (installed Windows) | window opens, buttons and diagnostics verdicts shown; no disk operation started |
-| Wallpaper generator, PE import reader | passed |
+## Results
 
-## Not yet tested (needs the VM)
+| # | Test | Result |
+|---|---|---|
+| 1 | UEFI + Secure Boot boot | **passed**. First ISO: only with a key pressed at "Press any key to boot from CD or DVD"; without it the firmware reported "The boot loader failed". Current ISO boots by itself |
+| 2 | BIOS boot (Gen 1) | **passed** (key pressed at the BIOS CD prompt, which etfsboot always shows) |
+| 3 | Launcher starts by itself, facts | passed: UEFI/BIOS, Secure Boot on/unknown, 4094 MB, the three virtual disks, no Windows found |
+| 4 | Log folder: choose E:, write test, `session-start` and `launch` lines in `E:\DewakoSuite\logs\dewako-2026-12-08.jsonl` | passed; after reboots the folder was found again by itself (its letter had changed to G:) |
+| 5 | Storage app (WebView2 GUI) | **failed** (first ISO, with the WebView2 runtime on the media): exits with code 255 and no window. WebView2's browser process starts, creates its Crashpad folder and exits. WinPE lacks `dxgi.dll`, `d3d11.dll`, `dcomp.dll`, `d2d1.dll` and other DLLs it loads. Current ISO: the launcher explains this and points to the console |
+| 6 | `dsb disks` | passed; blank disk now shown as "not initialized" (was "MBR") |
+| 7 | `dsb backup --disk 0` offline: both volumes locked, every chunk verified | passed: 71 MB read, 37 MB stored, 23 chunks |
+| 8 | `dsb verify --chunks` | passed |
+| 9 | `dsb restore` to the blank disk after typing `ERASE DISK 1` | passed: read back and matched, table and file systems valid |
+| 10 | Every-sector backup (8 GB) and restore | passed |
+| 11 | Restore of the 2.5 GB archive; files compared on the host | passed: **201 of 201 files match their original SHA-256** |
+| 12 | Power cut during a backup (verification), during a restore at ~98% | journals survived on the data disk; `dsb resume` listed all three |
+| 13 | Resume of the interrupted restore | first try: **failed** with "The destination disk changed" because the interrupted restore had already rewritten the partition table ID. **Fixed** (`resumable_destination`, unit-tested). Second try: correctly **refused**: data at byte 16,777,216 (the NTFS boot sector) differed, because WinPE had mounted the half-restored volume during two reboots and NTFS wrote to it. A fresh restore then passed (11) |
+| 14 | Screen Test | passed (info screen 1024×768 64 Hz, patterns, Esc quits) |
+| 15 | Keyboard Test | passed (keys registered) |
+| 16 | Battery Test | passed (reads Hyper-V's virtual battery through WMI) |
+| 17 | Camera Test | NOT SUPPORTED warning shown; started anyway it runs and reports no camera (the VM has none, and WinPE has no camera stack) |
+| 18 | Sound Test | NOT SUPPORTED warning shown; started anyway it closes without a window (needs WebView2 and Windows Audio) |
+| 19 | Unit tests | 174 passed (`cargo test --release --lib`), 32 frontend, tsc clean |
 
-Each of these is a planned step on a Hyper-V VM with disposable VHDX disks only:
+## Not tested
 
-1. UEFI boot (Gen 2) with Secure Boot on (Microsoft Windows template), and BIOS boot (Gen 1).
-2. The launcher starts by itself; log folder on a VHDX; `session-start` log written.
-3. The storage app opens with the WebView2 runtime from the media.
-4. Disk list in WinPE: the VM's virtual disks are not marked as system disks, and the
-   boot medium is.
-5. `dsb` backup → verify → restore on VHDX; a GUI backup, clone and partition change on VHDX.
-6. Interruption (VM turned off mid-operation), then resume after rebooting the ISO.
-7. Each diagnostic tool's verdict and behaviour; RAM used after start.
+* Physical hardware (USB stick, real NVMe/RAID controllers, laptops' batteries).
+* Driver loading, BitLocker unlock.
+* Clone and partition operations in WinPE: only in the graphical app, which does not run there.
+* RAM use after start was not measured.
+* `-SecureBoot2023`: this ADK has no `bootx64_EX.efi`.
 
-Boot repair is not implemented. BitLocker unlock is documented, not tested.
+## Findings to act on
+
+1. **No graphical storage app in WinPE.** Either a native (non-WebView2) GUI for the
+   recovery environment, or adding Windows graphics components to the image (licensing
+   and compatibility questions). Until then WinPE offers backup/verify/restore/resume
+   through `dsb` only.
+2. **WinPE mounts internal disks**, so an interrupted restore's half-written volume can be
+   changed by a reboot, and then cannot be resumed (it is refused safely). Setting the
+   SAN policy to keep disks offline in WinPE would prevent this; not done yet.
+3. The Screen Test note in the launcher is slightly cut ("Colour and gradient").

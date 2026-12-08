@@ -1742,9 +1742,37 @@ pub fn restore_resume(id: String) -> Result<String, String> {
     spawn("restore", format!("Continue restore to disk {}", jr.request.target), move || run_restore(&id, jr.request.clone(), Some(jr)))
 }
 
-fn run_restore(id: &str, req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
+/// Whether a disk whose app id is now `current` can be the destination of an interrupted
+/// restore that started on `original`: the same hardware (serial and size), and a
+/// partition table the restore itself may have left behind (the original one, none or a
+/// zeroed one, or one of `written`: the table IDs the restore writes).
+pub(crate) fn resumable_destination(original: &str, current: &str, written: &[&str]) -> bool {
+    let split = |s: &str| s.rsplit_once('|').map(|(hw, t)| (hw.to_string(), t.to_string()));
+    let (Some((hw0, t0)), Some((hw1, t1))) = (split(original), split(current)) else { return false };
+    if hw0 != hw1 {
+        return false;
+    }
+    t1.eq_ignore_ascii_case(&t0)
+        || t1.chars().all(|c| c == '0')
+        || written.iter().any(|w| !w.is_empty() && t1.eq_ignore_ascii_case(w))
+}
+
+fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
     stage("Checking the archive and the destination");
     let (mut a, m, idx) = load_for_restore(&req)?;
+    if let Some(j) = &resume {
+        // The interrupted restore has already changed the destination's partition table,
+        // so its id differs from the one chosen; accept only the changes it can have made.
+        // The digest check and the read-back of written chunks below guard the rest.
+        let current = layout_disk(req.target)?["id"].as_str().unwrap_or("").to_string();
+        let written = [j.new_id.as_deref().unwrap_or(""), m.source.table_id.as_str()];
+        if current != req.target_id {
+            if !resumable_destination(&req.target_id, &current, &written) {
+                return Err("The destination is not the disk the interrupted restore was writing to (another disk, or it was changed since). Start the restore again.".into());
+            }
+            req.target_id = current;
+        }
+    }
     let (d, warnings, _) = check_target(&req, &a, &m)?;
     for w in &warnings {
         note(w.clone());
@@ -2138,6 +2166,25 @@ pub fn backup_benchmark(disk: Option<u32>, write_folder: Option<String>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_restore_resumes_only_on_its_own_destination() {
+        let original = "|10737418240|AAAA0000BBBB1111CCCC2222DDDD3333";
+        let new_id = "0123456789abcdef0123456789abcdef";
+        let source = "FA02C2DD32D77E43A10DF57CEC903A1B";
+        // The table the restore wrote (new or the source's), a cleared one, or the old one.
+        assert!(resumable_destination(original, "|10737418240|0123456789ABCDEF0123456789ABCDEF", &[new_id, source]));
+        assert!(resumable_destination(original, &format!("|10737418240|{source}"), &[new_id, source]));
+        assert!(resumable_destination(original, "|10737418240|00000000", &[new_id, source]));
+        assert!(resumable_destination(original, "|10737418240|", &[new_id, source]));
+        assert!(resumable_destination(original, original, &[]));
+        // Another disk, another size, or a table the restore did not write.
+        assert!(!resumable_destination(original, "SER1|10737418240|00000000", &[new_id, source]));
+        assert!(!resumable_destination(original, "|21474836480|00000000", &[new_id, source]));
+        assert!(!resumable_destination(original, "|10737418240|99999999999999999999999999999999", &[new_id, source]));
+        assert!(!resumable_destination(original, "|10737418240|1234ABCD", &["", ""]));
+        assert!(!resumable_destination("garbage", "|10737418240|00000000", &[new_id]));
+    }
 
     #[test]
     fn sizes_in_messages_never_round_to_zero() {
