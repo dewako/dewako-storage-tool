@@ -544,8 +544,14 @@ pub fn partition_tool(letter: String, tool: String) -> Result<String, String> {
     let layout = disk_layout()?;
     let command = tool_script(&letter, &tool, &layout)?;
     if tool == "check" && !["NTFS", "ReFS"].contains(&fs_of(&letter, &layout).as_str()) {
-        let out = std::process::Command::new("chkdsk.exe")
-            .arg(format!("{letter}:"))
+        let mut command = std::process::Command::new("chkdsk.exe");
+        command.arg(format!("{letter}:"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = command
             .output()
             .map_err(|e| format!("Could not run chkdsk: {e}"))?;
         return Ok(chkdsk_summary(&letter, out.status.code(), &String::from_utf8_lossy(&out.stdout)));
