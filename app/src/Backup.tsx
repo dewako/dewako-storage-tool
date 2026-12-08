@@ -113,6 +113,10 @@ export default function Backup() {
 
   // Destination check: free space, same disk, existing archive, file system.
   const lockedParts = (est?.volumes ?? []).filter((v) => v.mode === "lock").map((v) => v.offset);
+  // Windows boot partitions read without a lock: only read-back would notice a change during the backup.
+  const openWarning = (est?.volumes ?? []).some((v) => v.mode === "open") && cfg.verify !== "readback"
+    ? ["The Windows boot partition is read without a lock. Choose read-back verification so that any change Windows makes to it during the backup is found."]
+    : [];
   useEffect(() => {
     if (!cfg.folder || !cfg.name) { setDest(null); return; }
     const t = setTimeout(() => {
@@ -405,7 +409,7 @@ export default function Backup() {
                 {est && est.volumes.length > 0 && (
                   <table className="plan-table">
                     <thead><tr><th>Volume</th><th>File system</th><th>How it is kept still</th><th>Consistency</th></tr></thead>
-                    <tbody>{est.volumes.map((v) => <tr key={v.offset}><td>{v.letter ? `${v.letter}:` : mb(v.offset)}</td><td>{v.fs}</td><td>{v.mode === "vss" ? "VSS snapshot" : v.mode === "lock" ? "volume locked" : "not mounted"}</td><td>{v.consistency}</td></tr>)}</tbody>
+                    <tbody>{est.volumes.map((v) => <tr key={v.offset}><td>{v.letter ? `${v.letter}:` : mb(v.offset)}</td><td>{v.fs}</td><td>{v.mode === "vss" ? "VSS snapshot" : v.mode === "lock" ? "volume locked" : v.mode === "open" ? "read without a lock (Windows boot partition)" : "not mounted"}</td><td>{v.consistency}</td></tr>)}</tbody>
                   </table>
                 )}
                 <p className="sev-info">A VSS snapshot here is crash-consistent: the volume as it was at one instant, like after a power cut. Applications are not asked to flush their data first.</p>
@@ -573,7 +577,7 @@ export default function Backup() {
               <p>The backup has started; its progress is shown below.{cfg.encrypt && " The password was cleared from this screen; to run this backup again, enter it again under Encryption."}</p>
             ) : (
               <>
-                <Issues errors={blockers} warnings={[...(dest?.warnings ?? []), ...(est?.limitations ?? [])]} />
+                <Issues errors={blockers} warnings={[...openWarning, ...(dest?.warnings ?? []), ...(est?.limitations ?? [])]} />
                 <label className="choice"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I have checked the source, destination and settings above.</label>
                 <div className="row">
                   <button className="primary" disabled={!confirmed || blockers.length > 0 || running} onClick={start}>Start backup</button>

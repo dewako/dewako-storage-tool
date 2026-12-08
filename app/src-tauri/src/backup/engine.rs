@@ -351,13 +351,17 @@ pub struct VolPlan {
     pub letter: String,
     pub volume: String,
     pub fs: String,
-    /// "vss", "lock" or "unmounted".
+    /// "vss", "lock", "open" (a Windows boot partition read without a lock) or "unmounted".
     pub mode: String,
     pub consistency: String,
 }
 
 const LOCKED_CONSISTENCY: &str = "consistent (volume locked: nothing could write to it during the backup)";
 const UNMOUNTED_CONSISTENCY: &str = "consistent (not mounted: nothing could write to it)";
+/// A Windows boot partition (the EFI system partition, FAT) is not NTFS, so it has no
+/// VSS snapshot, and Windows keeps it from being locked. It is read as it is: Windows
+/// writes it only when boot settings or boot files change, and read-back compares it.
+pub const OPEN_CONSISTENCY: &str = "not locked (Windows boot partition, in use by Windows; it changes only when boot settings or files are updated, so avoid that during the backup; read-back verification compares it again)";
 
 fn choice_of(method: &str) -> Result<Choice, String> {
     Ok(match method {
@@ -396,6 +400,10 @@ fn plan_volumes(disk: &Value, table: &table::Table, dev: &dyn Device, req: &Sour
             ("lock", LOCKED_CONSISTENCY.to_string())
         } else if raw == FsKind::Ntfs && req.live != "offline" {
             ("vss", vss::CONSISTENCY.to_string())
+        } else if locked && raw != FsKind::Ntfs {
+            // The EFI system partition and other non-NTFS boot partitions: no snapshot is
+            // possible and no lock is allowed, so they are read as they are.
+            ("open", OPEN_CONSISTENCY.to_string())
         } else if req.live == "vss" {
             return Err(format!("{name} holds {fs}. Live snapshots (VSS) here work for NTFS only; choose offline mode for it."));
         } else if locked {
@@ -2107,6 +2115,31 @@ mod tests {
         assert_eq!(size_text(715_000_000), "715 MB");
         assert_eq!(size_text(9_999_000_000), "9999 MB");
         assert_eq!(size_text(12_500_000_000), "12 GB");
+    }
+
+    /// Plans a whole-disk backup of DEWAKO_PLAN_DISK in auto mode and prints how each
+    /// partition would be captured. Reads only: an estimate makes no snapshot, takes no
+    /// lock and writes nothing, so it may be pointed at a real disk.
+    #[test]
+    #[ignore]
+    fn real_disk_plan() {
+        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").expect("set DEWAKO_PLAN_DISK").parse().unwrap();
+        let src = SourceRequest {
+            disk: n,
+            disk_id: layout_disk(n).unwrap()["id"].as_str().unwrap_or("").to_string(),
+            whole_disk: true,
+            parts: vec![],
+            excluded: vec![],
+            method: "auto".into(),
+            raw_allowed: true,
+            live: "auto".into(),
+            force_dismount: false,
+        };
+        let e = backup_estimate(Some(src), vec![], "auto".into(), None, "zeros".into()).expect("plan");
+        for v in &e.volumes {
+            println!("{:>14} {:2} {:6} {:9} {}", v.offset, v.letter, v.fs, v.mode, v.consistency);
+        }
+        println!("{} MB to read", e.bytes >> 20);
     }
 
     /// Only ever a virtual disk.

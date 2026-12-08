@@ -179,6 +179,12 @@ The app shows the same table with a reason in every cell (`capability.rs`).
   VSS requester COM interface, which is not implemented.
 - Other mounted volumes are locked for the whole capture ("consistent: nothing could
   write to it"); a BitLocker system volume cannot be captured live.
+- The Windows boot partition (the EFI system partition, FAT32) can be neither
+  snapshotted nor locked while Windows runs, so it is read without a lock and marked
+  "not locked". Windows writes it only when boot settings or boot files change; Review
+  asks for read-back verification, which reads it again and fails the backup if it
+  changed. With this, the whole Windows disk can be backed up live: EFI read as is, C:
+  through VSS, and the reserved and recovery partitions unmounted.
 - Each volume's consistency is stored in the archive and shown.
 
 ## Compression and encryption
