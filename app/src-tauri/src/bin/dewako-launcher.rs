@@ -452,18 +452,24 @@ mod ui {
     }
 
     fn start_app(owner: Hwnd) {
-        let exe = home().join("DewakoStorageSuite.exe");
+        // WebView2 does not run in WinPE (even with Windows' graphics DLLs added, its
+        // browser process quits at once), so the recovery environment uses the native
+        // storage window over the same engine.
+        let exe = home().join(if env::is_winpe() { "DewakoRecovery.exe" } else { "DewakoStorageSuite.exe" });
         if !exe.is_file() {
             message(owner, &format!("{} is missing from this image.", exe.display()), 0x10);
             return;
         }
         if env::data_dir().is_err() {
-            if message(owner, "No log folder is chosen yet. Journals of clones, partition changes, backups and restores must be kept on a real disk, so those operations will refuse to start until you choose one (Log folder, top right).\n\nOpen the app anyway, for looking only?", 0x34) != 6 {
+            if message(owner, "No log folder is chosen yet. Journals of clones, partition changes, backups and restores must be kept on a real disk, so those operations will refuse to start until you choose one (Log folder, top right).\n\nOpen the storage window anyway, for looking only?", 0x34) != 6 {
                 return;
             }
         }
-        if env::is_winpe() && !have().graphics {
-            message(owner, &format!("The graphical storage app cannot run in this recovery environment: {WEBVIEW_IN_WINPE}\n\nUse \"Storage console\" instead: it lists disks and backs up, verifies, restores and resumes DSB archives with the same engine."), 0x30);
+        if env::is_winpe() {
+            env::log("launch", json!({ "program": "recovery-gui" }));
+            if let Err(e) = Command::new(&exe).current_dir(home()).spawn() {
+                message(owner, &format!("The storage window did not start: {e}"), 0x10);
+            }
             return;
         }
         let mut c = Command::new(&exe);

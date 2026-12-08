@@ -11,7 +11,7 @@
 
   Steps (each is logged to OUTPUT\build-<time>.log):
     1. check prerequisites (administrator, ADK, WinPE add-on, oscdimg, DISM);
-    2. build DewakoStorageSuite.exe (the Tauri app), dsb.exe and DewakoLauncher.exe;
+    2. build DewakoRecovery.exe (the native storage window), dsb.exe and DewakoLauncher.exe;
     3. copype amd64 into a work folder;
     4. mount boot.wim; add the optional components the suite needs; add the selected
        drivers after checking each .inf; copy the suite and the diagnostic tools; write
@@ -144,21 +144,19 @@ if ($UsbDisk -ge 0) {
 }
 
 # ============================================================ 2. programs
-$release = Join-Path $tauri 'target\release'
 $static = Join-Path $tauri 'target-recovery\release'
 if (-not $SkipBuild) {
-    Step 'Building the storage app (Tauri)'
-    Push-Location $app
-    try { Run 'npm' @('run', 'tauri', 'build', '--', '--no-bundle') } finally { Pop-Location }
-    Step 'Building dsb.exe and DewakoLauncher.exe (C runtime linked in: WinPE has no Visual C++ runtime)'
+    # The WebView2 storage app is not built for the image: WebView2 does not run in WinPE
+    # (docs/winpe/TEST-REPORT.md, 5a). DewakoRecovery.exe is the storage window there.
+    Step 'Building DewakoRecovery.exe, dsb.exe and DewakoLauncher.exe (C runtime linked in: WinPE has no Visual C++ runtime)'
     Push-Location $tauri
     try {
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
-        Run 'cargo' @('build', '--release', '--bin', 'dsb', '--bin', 'dewako-launcher', '--target-dir', 'target-recovery')
+        Run 'cargo' @('build', '--release', '--bin', 'dsb', '--bin', 'dewako-launcher', '--bin', 'dewako-recovery', '--target-dir', 'target-recovery')
     } finally { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue; Pop-Location }
 }
 $programs = [ordered]@{
-    'DewakoStorageSuite.exe' = Join-Path $release 'app.exe'
+    'DewakoRecovery.exe'     = Join-Path $static 'dewako-recovery.exe'
     'dsb.exe'                = Join-Path $static 'dsb.exe'
     'DewakoLauncher.exe'     = Join-Path $static 'dewako-launcher.exe'
 }

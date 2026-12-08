@@ -7,12 +7,12 @@ disk is not in use and can be backed up, restored, cloned or repartitioned.
 
 Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md). Status: **bootable prototype**, tested in Hyper-V VMs only.
 
-> **The graphical storage app does not run in WinPE.** Its WebView2 window needs Windows
-> graphics components (DirectX, DirectComposition) that WinPE does not include; tested: it
-> exits without a window. Adding those DLLs to WinPE was also tried: WebView2's browser
-> process still quits (exit status 1002) before loading its main DLL (test report, 5a).
-> In the recovery environment, backups, verification, restores and
-> resume work through the `dsb` console; clone and partition operations are not available.
+> **In WinPE the storage app is a native window, `DewakoRecovery.exe`.** The desktop
+> app's WebView2 window cannot run there: WinPE lacks the graphics components it needs,
+> and even with those DLLs added WebView2's browser process quits at once (exit status
+> 1002, test report 5a). The native window drives the same engine: disks, backup,
+> restore, archive verification, whole-disk clone, partition changes and interrupted
+> jobs. The `dsb` console remains for scripts.
 Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
 
 ## Architecture
@@ -25,7 +25,7 @@ ISO / USB (label DEWAKO_SUITE_X64)
 │   ├── Windows\System32\startnet.cmd      wpeinit, then the launcher
 │   └── DewakoSuite\
 │       ├── DewakoLauncher.exe       native Win32 desktop (no WebView2, no .NET)
-│       ├── DewakoStorageSuite.exe   the Tauri storage app (same build as on Windows)
+│       ├── DewakoRecovery.exe       native Win32 storage window over the app's engine
 │       ├── dsb.exe                  DSB command line (backup, verify, restore, resume)
 │       ├── Tools\                   the five diagnostic tools, byte-identical originals
 │       ├── Unattend.xml             wpeinit settings (network off by default)
@@ -65,10 +65,8 @@ passphrase, key-encryption keys) are removed before anything is written; this is
 `DewakoLauncher.exe` (`app/src-tauri/src/bin/dewako-launcher.rs`) is a plain Win32 window
 so that something always works even when WebView2 or .NET do not:
 
-* **Open Dewako Storage Suite** – in WinPE it checks for the graphics components WebView2
-  needs (dxgi, d3d11, dcomp); without them (plain WinPE) it explains that the app cannot
-  run here and points to the console. Where they exist it starts the app with
-  `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` pointing at a runtime on the medium.
+* **Open Dewako Storage Suite** – in WinPE it starts the native storage window
+  (below); on installed Windows, the normal app.
 * **Storage console (dsb)**, **Command prompt**.
 * **Load storage driver** – pick an `.inf`, loaded with `drvload` (Intel RST/VMD, RAID,
   NVMe controllers WinPE does not know). Logged.
@@ -83,6 +81,27 @@ so that something always works even when WebView2 or .NET do not:
 
 Nothing starts a disk operation by itself, and nothing writes to a USB device because it
 was connected.
+
+### The storage window (`DewakoRecovery.exe`)
+
+`app/src-tauri/src/bin/dewako-recovery.rs`: a plain Win32 window (user32/gdi32 only;
+comctl32 and comdlg32 are loaded when present, for the progress bar and file dialogs).
+It calls the engine directly (`app_lib::backup::engine`, `app_lib::ops`), so the request
+checks are the app's own. Pages:
+
+| Page | What it does | Confirmation |
+|---|---|---|
+| Disks | every disk and partition, protected disks marked | – |
+| Back up | whole disk to a `.dsb` archive, volumes locked offline, Zstandard / LZ4 / none, optional password, every chunk verified afterwards | a summary to accept; unencrypted archives are named as such |
+| Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, or verify the archive | type `ERASE DISK n` |
+| Clone | whole disk, Smart (used space) or Exact, verify, new identifiers | type `ERASE`, then accept a summary |
+| Partitions | initialize, create, format, delete, drive letter, label, resize (NTFS), split (NTFS) | type `YES` (`PROTECTED` for system partitions), then accept a summary |
+| Interrupted jobs | continue a backup or restore from its journal; an interrupted clone is reported | – |
+
+Progress, the engine's log lines and Cancel are at the bottom. The window cannot be
+closed while an operation runs. Passwords are read into zeroized memory, cleared from
+the window at once, and never logged. Partition-level clone and restore, the file
+browser, undelete, speed and SMART screens are only in the desktop app.
 
 ## Hardware Diagnostics in WinPE
 
@@ -161,9 +180,8 @@ boot.wim is loaded into RAM. Measured values are in the test report; plan for at
 
 ## Limitations
 
-* **No graphical storage app in WinPE** (WebView2 cannot run there): no clone or
-  partition operations in the recovery environment; backup, verify, restore and resume
-  through `dsb`.
+* The desktop (WebView2) app does not run in WinPE; the native storage window covers
+  whole-disk backup, restore, clone and partition changes, not every screen of the app.
 * WinPE mounts the computer's disks. A restore interrupted late can leave a mountable
   volume that a reboot into WinPE then changes; resuming is refused (safely) and the
   restore must be started again.

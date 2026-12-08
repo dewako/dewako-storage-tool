@@ -28,6 +28,49 @@ pub mod backup;
 /// Public for `dsb` and the WinPE launcher: edition, data folder and recovery log.
 pub mod environment;
 
+/// The clone and partition engines for the native recovery GUI (`DewakoRecovery.exe`),
+/// which runs where WebView2 cannot (WinPE). Requests and results are the same JSON
+/// the app's screens send and receive, so every check in the engines applies unchanged.
+pub mod ops {
+    use serde_json::Value;
+
+    /// Every disk with its partitions, read from the drivers.
+    pub fn layout() -> Value {
+        crate::disks::layout()
+    }
+
+    /// Starts a whole-disk clone; it runs on its own thread. `confirm` must be "ERASE".
+    pub fn clone_start(source: u32, target: u32, target_id: String, confirm: String, new_id: bool, verify: bool, mode: &str) -> Result<(), String> {
+        crate::clone::start_clone(source, target, target_id, confirm, new_id, verify, Some(mode.into()), None, None, None)
+    }
+
+    pub fn clone_status() -> Value {
+        serde_json::to_value(crate::clone::clone_status()).unwrap_or(Value::Null)
+    }
+
+    pub fn clone_cancel() {
+        crate::clone::cancel_clone()
+    }
+
+    /// A clone that was interrupted (its journal), if any.
+    pub fn clone_interrupted() -> Value {
+        serde_json::to_value(crate::clone::clone_interrupted()).unwrap_or(Value::Null)
+    }
+
+    /// One partition change, as the app's Partitions screen sends it:
+    /// {action, disk, id, partition, offset, size_mb, fs, label, letter, style, confirm}.
+    /// Blocks until done.
+    pub fn partition_apply(request: Value) -> Result<(), String> {
+        let r = serde_json::from_value(request).map_err(|e| format!("Bad request: {e}"))?;
+        crate::partition::apply_partition(r)
+    }
+
+    /// What the running partition change is doing: {"step", "seconds"}.
+    pub fn partition_step() -> Option<Value> {
+        crate::partition::partition_step()
+    }
+}
+
 use serde::Serialize;
 use serde_json::Value;
 use std::process::Command;
