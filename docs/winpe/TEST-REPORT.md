@@ -47,6 +47,7 @@ Hyper-V on the build PC. Only virtual disks, created for the test and deleted af
 | 3 | Launcher starts by itself, facts | passed: UEFI/BIOS, Secure Boot on/unknown, 4094 MB, the three virtual disks, no Windows found |
 | 4 | Log folder: choose E:, write test, `session-start` and `launch` lines in `E:\DewakoSuite\logs\dewako-2026-12-08.jsonl` | passed; after reboots the folder was found again by itself (its letter had changed to G:) |
 | 5 | Storage app (WebView2 GUI) | **failed** (first ISO, with the WebView2 runtime on the media): exits with code 255 and no window. WebView2's browser process starts, creates its Crashpad folder and exits. WinPE lacks `dxgi.dll`, `d3d11.dll`, `dcomp.dll`, `d2d1.dll` and other DLLs it loads. Current ISO: the launcher explains this and points to the console |
+| 5a | Storage app with Windows graphics DLLs added (experiment, not on the ISO) | **failed**. 13 DLLs copied from the build PC into the running WinPE (dxgi, d3d11, d3d12, dcomp, d2d1, d3d10warp, dxcore, …), profile folders and `APPDATA`/`LOCALAPPDATA` set: the app still fails with `0x80080005` ("Server execution failed"). A Process Monitor trace shows WebView2's browser process (Edge WebView2 158.0.4370.61) exiting with status **1002** about 0.1 s after start, before it loads `msedge.dll`, with no failed file or registry access that explains it. Also tried, without change: `SystemSetupInProgress` set to 0, `--no-sandbox`, Edge's `msProcessIntegrity*` and `msEnableParentProcessExitedCheck` features disabled. The check that ends the process is inside Edge and undocumented |
 | 6 | `dsb disks` | passed; blank disk now shown as "not initialized" (was "MBR") |
 | 7 | `dsb backup --disk 0` offline: both volumes locked, every chunk verified | passed: 71 MB read, 37 MB stored, 23 chunks |
 | 8 | `dsb verify --chunks` | passed |
@@ -72,10 +73,10 @@ Hyper-V on the build PC. Only virtual disks, created for the test and deleted af
 
 ## Findings to act on
 
-1. **No graphical storage app in WinPE.** Either a native (non-WebView2) GUI for the
-   recovery environment, or adding Windows graphics components to the image (licensing
-   and compatibility questions). Until then WinPE offers backup/verify/restore/resume
-   through `dsb` only.
+1. **No graphical storage app in WinPE.** Adding Windows graphics components was tried
+   (5a) and is not enough: WebView2 itself refuses to start in WinPE. The workable path is
+   a native (non-WebView2) GUI for the recovery environment. Until then WinPE offers
+   backup/verify/restore/resume through `dsb` only.
 2. **WinPE mounts internal disks**, so an interrupted restore's half-written volume can be
    changed by a reboot, and then cannot be resumed (it is refused safely). Setting the
    SAN policy to keep disks offline in WinPE would prevent this; not done yet.

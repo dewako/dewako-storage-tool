@@ -9,7 +9,9 @@ Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md). St
 
 > **The graphical storage app does not run in WinPE.** Its WebView2 window needs Windows
 > graphics components (DirectX, DirectComposition) that WinPE does not include; tested: it
-> exits without a window. In the recovery environment, backups, verification, restores and
+> exits without a window. Adding those DLLs to WinPE was also tried: WebView2's browser
+> process still quits (exit status 1002) before loading its main DLL (test report, 5a).
+> In the recovery environment, backups, verification, restores and
 > resume work through the `dsb` console; clone and partition operations are not available.
 Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
 
