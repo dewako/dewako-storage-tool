@@ -33,6 +33,12 @@
   Folders with storage driver packages (.inf + .sys + .cat) to add, e.g. Intel RST/VMD
   (iaStorVD), RAID controllers. Each .inf is checked (x64, signed catalog present,
   duplicates) and listed in build-info.json. Nothing is downloaded or added on its own.
+.PARAMETER HostStorageDrivers
+  Also add the storage controller drivers this PC itself uses (classes SCSIAdapter and
+  HDC: Intel RST/VMD, AMD RAID, vendor NVMe and RAID drivers), exported from the running
+  Windows with dism /Online /Export-Driver. Only third-party drivers are exported; WinPE already
+  has Windows' own. They go through the same checks as -DriverPath. Useful when the media
+  is for this PC or identical ones.
 .PARAMETER WebView2Runtime
   Folder of a fixed-version WebView2 runtime (the folder holding msedgewebview2.exe). It
   goes on the media, not into RAM. Without it the graphical storage app and the Sound test
@@ -68,6 +74,7 @@ param(
     [string]$IsoName = 'Dewako_Storage_Suite_WinPE_x64.iso',
     [ValidateSet('amd64')][string]$Architecture = 'amd64',
     [string[]]$DriverPath = @(),
+    [switch]$HostStorageDrivers,
     [string]$WebView2Runtime,
     [switch]$NoDiagnostics,
     [switch]$Network,
@@ -211,6 +218,20 @@ try {
     }
 
     # --- drivers, each .inf checked first
+    if ($HostStorageDrivers) {
+        # Export-WindowsDriver only reads the running Windows' driver store into a work folder.
+        $export = Join-Path $WorkDir 'HostDrivers'
+        New-Item -ItemType Directory -Force $export | Out-Null
+        Write-Host 'Exporting this PC''s third-party drivers to pick the storage controller ones'
+        Run 'dism.exe' @('/Online', '/Export-Driver', "/Destination:$export")
+        $storage = @(Get-ChildItem $export -Recurse -Filter *.inf | Where-Object {
+            # By class name, or by class GUID (SCSIAdapter 4d36e97b, HDC 4d36e96a).
+            (Get-Content $_.FullName -Raw) -match '(?im)^\s*(Class\s*=\s*"?(SCSIAdapter|HDC)"?|ClassGuid\s*=\s*\{(4d36e97b|4d36e96a)-e325-11ce-bfc1-08002be10318\})\s*$'
+        })
+        foreach ($inf in $storage) { Write-Host "  host storage driver: $($inf.Directory.Name)" }
+        if ($storage.Count -eq 0) { Write-Host '  This PC uses no third-party storage controller driver: WinPE''s own drivers cover it.' }
+        $DriverPath += @($storage | ForEach-Object { $_.DirectoryName } | Select-Object -Unique)
+    }
     $seen = @{}
     foreach ($dir in $DriverPath) {
         if (-not (Test-Path $dir)) { throw "Driver folder $dir does not exist." }
@@ -311,6 +332,19 @@ Move-Item $tmp $wim -Force
 # ============================================================ 6. media
 Step 'Writing the media files'
 $mediaSuite = New-Item -ItemType Directory -Force (Join-Path $media 'DewakoSuite')
+# Drivers copied here later (on a USB stick) are loaded by the launcher when WinPE starts.
+$mediaDrivers = New-Item -ItemType Directory -Force (Join-Path $media 'Drivers')
+Set-Content (Join-Path $mediaDrivers 'README.txt') -Encoding utf8 -Value @(
+    'Storage controller drivers for Dewako Storage Suite recovery media.',
+    '',
+    'Copy a driver package (its .inf, .sys and .cat files, in a folder of its own) here.',
+    'When the recovery environment starts, the launcher loads every .inf in this folder',
+    'and its subfolders into memory with drvload. Nothing is installed on any disk.',
+    'Use x64 drivers for Windows 10/11, such as Intel RST/VMD (iaStorVD) or a RAID',
+    'controller''s driver, from the PC or controller maker.',
+    '',
+    'The launcher''s "This computer" panel lists storage controllers that still have no driver.'
+)
 if ($WebView2Runtime) {
     Write-Host "Copying the WebView2 runtime from $WebView2Runtime"
     Copy-Item $WebView2Runtime (Join-Path $mediaSuite 'WebView2') -Recurse

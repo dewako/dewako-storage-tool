@@ -70,7 +70,8 @@ function actionsOf(p: VPart): Op["op"][] {
     ...((p.fs === "NTFS" || p.fs === "exFAT") && !p.encrypted && !p.logical ? ["resize" as const] : []),
     ...(MOVABLE.includes(p.fs) && p.ordinary && !p.planned && !p.logical && !p.encrypted ? ["move" as const] : []),
     "format", "delete",
-    ...(p.fs ? ["label" as const] : []),
+    // Only file systems this app reads can be relabelled; others (ext4, APFS…) are only named.
+    ...(MOVABLE.includes(p.fs) ? ["label" as const] : []),
     "letter",
     ...(p.letter ? ["unletter" as const] : []),
   ];

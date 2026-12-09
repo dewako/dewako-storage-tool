@@ -84,6 +84,13 @@ so that something always works even when WebView2 or .NET do not:
 * **Storage console (dsb)**, **Command prompt**.
 * **Load storage driver** – pick an `.inf`, loaded with `drvload` (Intel RST/VMD, RAID,
   NVMe controllers WinPE does not know). Logged.
+* **Drivers folder** – at start, in WinPE, every `.inf` in the media's `Drivers` folder (and its
+  subfolders) is loaded with `drvload`, into memory only. The result of each is listed under
+  "Drivers loaded from the media at start" and logged.
+* **Storage controllers without a driver** – "This computer" lists every present PCI mass storage
+  controller (PCI class 01: SATA/AHCI, RAID, NVMe, SCSI, SAS) that has no working driver, with its
+  hardware ID, read through SetupAPI and the configuration manager. Its disks cannot be seen
+  until its driver is loaded.
 * **Unlock BitLocker volume** – opens a console with `manage-bde -unlock` instructions.
   The password or recovery key is typed into manage-bde, never into Dewako code.
 * **Log folder** – lists real volumes, creates `<X>:\DewakoSuite\logs`, tests that it can
@@ -159,7 +166,9 @@ Output in `recovery\out\`: `Dewako_Storage_Suite_WinPE_x64.iso`, `SHA256SUMS.txt
 `build-<time>.log`. An earlier ISO is kept under a new name, never overwritten.
 
 Options: `-DriverPath <folders>` (storage drivers, each .inf checked: x64 section, catalog
-present, duplicates), `-NoDiagnostics`, `-Network`, `-DebugLog`,
+present, duplicates), `-HostStorageDrivers` (also add the third-party storage controller
+drivers this PC uses, exported with `dism /Online /Export-Driver` and kept if their class is
+SCSIAdapter or HDC; same checks), `-NoDiagnostics`, `-Network`, `-DebugLog`,
 `-Compression max|fast|none`, `-SecureBoot2023`, `-BootPrompt` (keep the UEFI "press any key" prompt; by default the ISO boots without it), `-UsbDisk <number>` (writes a stick
 instead of an ISO: USB disks only, never the Windows disk, and only after you type
 `ERASE DISK <n>`), `-SkipBuild`.
@@ -176,8 +185,15 @@ stays off unless `-Network` is given.
 
 WinPE includes Microsoft's inbox storage drivers (AHCI, NVMe, USB mass storage, UASP,
 SD host). Intel VMD/RST "RAID" setups, some RAID controllers and some newer platforms need
-the vendor's driver. Add it at build time with `-DriverPath`, or at run time with
+the vendor's driver. Add it at build time with `-DriverPath` or `-HostStorageDrivers`, copy it
+into the `Drivers` folder of a recovery USB stick (loaded at start), or load it at run time with
 **Load storage driver**. No driver is downloaded or bundled by default.
+
+`-HostStorageDrivers` was checked on the development PC: the export worked (148 packages) and
+none was a storage controller driver, as that PC uses Windows' own NVMe driver. The class
+filter matched test lines and the controller list read both NVMe controllers' class IDs
+(`PCI\CC_0108`). Loading drivers from the `Drivers` folder at start has not been tried in a
+booted WinPE yet.
 
 ## Secure Boot
 

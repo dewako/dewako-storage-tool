@@ -159,7 +159,16 @@ pub fn analyze_disk(number: u32) -> Result<Analysis, String> {
             number: j["number"].as_u64().unwrap_or(0) as u32,
             letter: j["letter"].as_str().unwrap_or("").to_string(),
             label: j["label"].as_str().unwrap_or("").to_string(),
-            windows_fs: j["fs"].as_str().unwrap_or("").to_string(),
+            // Windows names what it mounts; anything else is named from its own signatures.
+            windows_fs: match j["fs"].as_str().unwrap_or("") {
+                "" if info.kind == FsKind::Unknown => dev
+                    .read_span(entry.offset, (fs::FOREIGN_HEAD as u64).min(entry.length) as usize)
+                    .ok()
+                    .and_then(|head| fs::foreign_name(&head))
+                    .unwrap_or("")
+                    .to_string(),
+                name => name.to_string(),
+            },
             locked: j["locked"].as_bool().unwrap_or(true),
             capabilities: capability::ALL.iter().map(|&c| capability::support(info.kind, c)).collect(),
             entry: entry.clone(),
@@ -1012,6 +1021,8 @@ mod tests {
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         assert!(a.vdisk.style == "GPT" && !a.vdisk.system);
+        // The boot sectors count the partition start in the disk's own sectors (512 or 4096).
+        let sector = a.vdisk.sector;
         unsafe { std::env::set_var("DEWAKO_OPERATIONS_DIR", std::env::temp_dir().join("dewako-plan-test")) };
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("dewako-plan-test"));
         if !a.vdisk.parts.is_empty() {
@@ -1022,7 +1033,7 @@ mod tests {
         let create = |key: &str, at: u64, mb: u64, fs: &str| Op::Create { key: key.into(), offset: at * MIB, length: mb * MIB, fs: fs.into(), label: key.to_uppercase() };
 
         println!("Plan 1: three new partitions");
-        let s = run(n, vec![create("a", 1, 300, "NTFS"), create("b", 400, 200, "exFAT"), create("c", 700, 200, "FAT32"), create("d", 1000, 1200, "exFAT")]);
+        let s = run(n, vec![create("a", 1, 300, "NTFS"), create("b", 400, 200, "exFAT"), create("c", 700, 280, "FAT32"), create("d", 1000, 1200, "exFAT")]);
         assert!(s.finished, "{:?}", s.error);
         let (ra, rb, rc, rd) = (letter(n, MIB), letter(n, 400 * MIB), letter(n, 700 * MIB), letter(n, 1000 * MIB));
         let fa = fill(&ra, 60);
@@ -1066,9 +1077,9 @@ mod tests {
         let p = part(n, 150 * MIB);
         assert_eq!(p.entry.length, 270 * MIB);
         assert!(!p.fs.has_errors(), "{:?}", p.fs.issues);
-        assert_eq!(p.fs.start_field, 150 * MIB / 512);
-        assert_eq!(part(n, 650 * MIB).fs.start_field, 650 * MIB / 512);
-        assert_eq!(part(n, 420 * MIB).fs.start_field, 420 * MIB / 512);
+        assert_eq!(p.fs.start_field, 150 * MIB / sector);
+        assert_eq!(part(n, 650 * MIB).fs.start_field, 650 * MIB / sector);
+        assert_eq!(part(n, 420 * MIB).fs.start_field, 420 * MIB / sector);
         assert!(open_operations().is_empty());
 
         println!("Plan 3: a 1.2 GB move paused part way and resumed from the journal");
@@ -1178,7 +1189,7 @@ mod tests {
         same(&root, &files);
         let p = part(n, to);
         assert!(!p.fs.has_errors(), "{:?}", p.fs.issues);
-        assert_eq!(p.fs.start_field, to / 512);
+        assert_eq!(p.fs.start_field, to / a.vdisk.sector);
         assert!(open_operations().is_empty());
         println!("All checks passed.");
     }

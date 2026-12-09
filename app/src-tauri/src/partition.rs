@@ -58,13 +58,17 @@ fn filesystem(request: &Request, size_bytes: u64) -> Result<(String, String), St
 
 /// NTFS resizes through Windows' NTFS driver; exFAT, which Windows cannot resize, through
 /// this app's own exFAT code, which needs raw access: not on the Windows disk, where only
-/// Windows' storage service changes the table.
+/// Windows' storage service changes the table. ReFS cannot shrink; Windows' storage
+/// service extends it.
 fn resizable(partition: &Value, windisk: bool, what: &str) -> Result<(), String> {
     match partition["fs"].as_str() {
         Some("NTFS") => Ok(()),
         Some("exFAT") if !windisk => Ok(()),
         Some("exFAT") => Err(format!("On the Windows disk only NTFS partitions can be {what}.")),
-        _ => Err(format!("Only NTFS and exFAT partitions can be {what}.")),
+        // ReFS cannot be shrunk; it is grown by Windows itself (see "resize").
+        Some("ReFS") if what == "resized" => Ok(()),
+        Some("ReFS") => Err("ReFS cannot be shrunk, so no space can be taken from it.".into()),
+        _ => Err(format!("Only NTFS and exFAT partitions can be {what}, and ReFS can be extended.")),
     }
 }
 
@@ -107,6 +111,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
     }
     if disk["readonly"].as_bool() != Some(false) {
         return Err("This disk is read-only.".into());
+    }
+    if let Some(reason) = disk["managed"].as_str().filter(|r| !r.is_empty()) {
+        return Err(reason.into());
     }
     let typed = request.confirm.trim();
     if !typed.eq_ignore_ascii_case("yes") && !typed.eq_ignore_ascii_case("protected") {
@@ -290,7 +297,13 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
             if bytes < 16 << 20 {
                 return Err("The smallest size is 16 MB.".into());
             }
+            if partition["fs"] == "ReFS" && bytes <= size {
+                return Err("ReFS can only be extended: choose a size larger than it is now.".into());
+            }
             env.push(("P_SIZE", bytes.to_string()));
+            if partition["fs"] == "ReFS" {
+                env.push(("P_REFS", "1".into()));
+            }
             // Done from Rust through the disk and NTFS drivers, except on the Windows disk,
             // where Windows' storage service does it.
             "Resize-Partition -InputObject $p -Size ([uint64]$env:P_SIZE)"
@@ -451,7 +464,8 @@ fn apply(request: Request) -> Result<(), String> {
             "format" => return crate::native::format(&target, &value("P_FS"), &value("P_LABEL")),
             "letter" => return crate::native::set_letter(&target, &value("P_LETTER")),
             "unletter" => return crate::native::remove_letter(&target, &value("P_LETTER")),
-            "resize" => return crate::native::resize(&target, value("P_SIZE").parse().unwrap_or(0)),
+            // ReFS is extended by Windows' storage service, with the script below.
+            "resize" if value("P_REFS").is_empty() => return crate::native::resize(&target, value("P_SIZE").parse().unwrap_or(0)),
             "split" => {
                 let size = value("P_SIZE").parse().unwrap_or(0);
                 return crate::native::split(&target, size, &value("P_FS"), &value("P_LABEL"));
@@ -825,6 +839,36 @@ mod tests {
     }
 
     #[test]
+    fn refs_is_only_extended_and_by_windows() {
+        let mut l = layout();
+        l[1]["partitions"][0]["fs"] = json!("ReFS");
+        let mut grow = request("resize");
+        grow.size_mb = Some(70_000);
+        assert!(env_of(&grow, &l).contains(&("P_REFS", "1".into())));
+        let mut shrink = request("resize");
+        shrink.size_mb = Some(1_000);
+        assert!(plan(&shrink, &l).unwrap_err().contains("only be extended"));
+        let mut split = request("split");
+        split.size_mb = Some(1_000);
+        assert!(plan(&split, &l).unwrap_err().contains("cannot be shrunk"));
+        l[1]["partitions"][0]["fs"] = json!("NTFS");
+        assert!(!env_of(&grow, &l).iter().any(|(n, _)| *n == "P_REFS"));
+    }
+
+    #[test]
+    fn dynamic_disks_and_storage_spaces_members_are_only_read() {
+        let mut l = layout();
+        l[1]["managed"] = json!(crate::disks::managed_by(&["Basic data", "Dynamic disk data (LDM)"]));
+        for action in ["create", "format", "delete", "resize", "label"] {
+            assert!(plan(&request(action), &l).unwrap_err().contains("dynamic disk"), "{action}");
+        }
+        l[1]["managed"] = json!(crate::disks::managed_by(&["Storage Spaces member"]));
+        assert!(plan(&request("format"), &l).unwrap_err().contains("Storage Spaces"));
+        l[1]["managed"] = json!(crate::disks::managed_by(&["Basic data", "EFI system"]));
+        assert!(plan(&request("format"), &l).is_ok());
+    }
+
+    #[test]
     fn a_confirmed_format_is_planned() {
         assert!(plan(&request("format"), &layout()).is_ok());
     }
@@ -1062,6 +1106,40 @@ mod tests {
     /// `cargo test real_resize -- --ignored --nocapture --test-threads 1`.
     #[test]
     #[ignore]
+    fn real_refs_extend() {
+        // A ReFS volume on a virtual disk (on Windows 11 Pro, a Dev Drive of 50 GB or more):
+        // it is extended by 4 GB through Windows, files stay, and a shrink is refused.
+        // `DEWAKO_REFS_DISK=n cargo test real_refs_extend -- --ignored --nocapture` (elevated).
+        let number: u64 = std::env::var("DEWAKO_REFS_DISK").expect("DEWAKO_REFS_DISK").parse().unwrap();
+        let disk = || {
+            disk_layout().unwrap().as_array().unwrap().iter()
+                .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
+        };
+        let d = disk();
+        assert!(d["model"].as_str().unwrap().contains("Virtual Disk"), "only on a virtual disk: {}", d["model"]);
+        let p = d["partitions"].as_array().unwrap().iter().find(|p| p["fs"] == "ReFS").expect("a ReFS partition").clone();
+        let root = format!("{}:\\", p["letter"].as_str().unwrap());
+        let content: Vec<u8> = (0..3_000_000u32).map(|b| (b * 13 % 251) as u8).collect();
+        std::fs::write(format!("{root}keep.bin"), &content).unwrap();
+        let request = |mb: u64| Request { action: "resize".into(), disk: number, id: d["id"].as_str().unwrap().into(),
+            partition: p["number"].as_u64(), offset: p["offset"].as_u64(), size_mb: Some(mb), confirm: "yes".into(), ..Request::default() };
+        let before = p["size"].as_u64().unwrap() >> 20;
+        let shrink = apply_partition(request(before - 1024));
+        println!("shrink: {shrink:?}");
+        assert!(shrink.unwrap_err().contains("only be extended"));
+        let started = std::time::Instant::now();
+        let grow = apply_partition(request(before + 4096));
+        println!("extend: {:.1}s {grow:?}", started.elapsed().as_secs_f64());
+        grow.unwrap();
+        let after = disk()["partitions"].as_array().unwrap().iter().find(|q| q["offset"] == p["offset"]).unwrap().clone();
+        println!("{} MB -> {} MB, volume {} MB free", before, after["size"].as_u64().unwrap() >> 20, after["free"].as_u64().unwrap_or(0) >> 20);
+        assert_eq!(after["size"].as_u64().unwrap() >> 20, before + 4096);
+        assert!(after["free"].as_u64().unwrap() > p["free"].as_u64().unwrap() + (3u64 << 30), "the file system grew too");
+        assert!(std::fs::read(format!("{root}keep.bin")).unwrap() == content);
+    }
+
+    #[test]
+    #[ignore]
     fn real_resize() {
         let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
         let disk = || {
@@ -1212,7 +1290,7 @@ mod tests {
         let content = |i: usize, len: usize| (0..len).map(|b| (b * 31 + i * 7 + b / 4093) as u8).collect::<Vec<u8>>();
         // The exFAT layout, from the volume's boot sector: (cluster size, FAT length, heap start).
         let geometry = |p: &Value| {
-            let mut boot = vec![0u8; 512];
+            let mut boot = vec![0u8; 4096]; // a whole sector on 512-byte and 4K disks alike
             let volume = std::fs::File::open(format!(r"\\.\{}:", p["letter"].as_str().unwrap())).ok()?;
             std::os::windows::fs::FileExt::seek_read(&volume, &mut boot, 0).ok()?;
             let g = crate::exfatresize::geometry(&boot).ok()?;

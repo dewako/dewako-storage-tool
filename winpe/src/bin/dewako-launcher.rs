@@ -355,6 +355,46 @@ mod ui {
         )
     }
 
+    /// PCI class 01 is "mass storage controller" (SATA/AHCI, RAID, NVMe, SCSI, SAS), in the
+    /// public PCI class code list; its compatible IDs read PCI\CC_01xx.
+    fn is_storage_controller(compatible: &[String]) -> bool {
+        compatible.iter().any(|id| id.to_ascii_uppercase().starts_with(r"PCI\CC_01"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn storage_controllers_are_found_by_their_pci_class() {
+            let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert!(super::is_storage_controller(&ids(&[r"PCI\VEN_8086&DEV_9A0B&CC_010400", r"PCI\CC_010400", r"PCI\CC_0104"])));
+            assert!(super::is_storage_controller(&ids(&[r"pci\cc_010802"])));
+            assert!(!super::is_storage_controller(&ids(&[r"PCI\CC_0200", r"PCI\CC_02"])));
+            assert!(!super::is_storage_controller(&ids(&[r"USB\Class_08"])));
+        }
+
+        /// Lists this PC's storage controllers without a driver (read-only):
+        /// `cargo test --bin dewako-launcher real_controllers -- --ignored --nocapture`.
+        #[test]
+        #[ignore]
+        fn real_controllers() {
+            let missing = super::controllers_without_driver();
+            println!("without a driver: {missing:?}");
+        }
+
+        #[test]
+        fn media_drivers_are_found_in_subfolders() {
+            let root = std::env::temp_dir().join(format!("dewako-drivers-{}", std::process::id()));
+            let deep = root.join(r"Drivers\IntelVMDd");
+            std::fs::create_dir_all(&deep).unwrap();
+            std::fs::write(deep.join("iaStorVD.inf"), b"").unwrap();
+            std::fs::write(root.join(r"Drivers\README.txt"), b"").unwrap();
+            std::fs::write(root.join(r"Drivers\raid.INF"), b"").unwrap();
+            let found = super::media_infs(&root);
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(found.len(), 2, "{found:?}");
+        }
+    }
+
     // ============================================================ information text
 
     fn gb(b: u64) -> String {
@@ -397,6 +437,21 @@ mod ui {
                     p["fs"].as_str().unwrap_or(""),
                     gb(p["size"].as_u64().unwrap_or(0))
                 );
+            }
+        }
+        let missing = controllers_without_driver();
+        if !missing.is_empty() {
+            t += "\r\nSTORAGE CONTROLLERS WITHOUT A DRIVER (their disks are not listed above)\r\n";
+            for m in &missing {
+                t += &format!("  {m}\r\n");
+            }
+            t += "  Load its driver (.inf) with Load storage driver, or put the driver in the media's Drivers folder: it loads at start.\r\n";
+        }
+        let loaded = AUTOLOADED.lock().map(|l| l.clone()).unwrap_or_default();
+        if !loaded.is_empty() {
+            t += "\r\nDRIVERS LOADED FROM THE MEDIA AT START\r\n";
+            for (inf, ok) in &loaded {
+                t += &format!("  {}  {inf}\r\n", if *ok { "loaded" } else { "FAILED" });
             }
         }
         let win = &o["windows"];
@@ -499,13 +554,118 @@ mod ui {
     /// on any disk.
     fn load_driver(owner: Hwnd) {
         let Some(inf) = open_inf(owner) else { return };
-        let out = Command::new(system_root().join(r"System32\drvload.exe")).arg(&inf).output();
-        let text = match out {
-            Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
-            Err(e) => format!("drvload could not run: {e}"),
+        let (_, text) = drvload(Path::new(&inf));
+        message(owner, &format!("{inf}\n\n{text}\n\nPress Refresh to see newly found disks."), 0x40);
+    }
+
+    /// Runs drvload on one .inf: whether it loaded, and what drvload said.
+    fn drvload(inf: &Path) -> (bool, String) {
+        let out = Command::new(system_root().join(r"System32\drvload.exe")).arg(inf).creation_flags(0x0800_0000).output();
+        let (ok, text) = match out {
+            Ok(o) => (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
+            Err(e) => (false, format!("drvload could not run: {e}")),
         };
-        env::log("driver-load", json!({ "inf": inf, "output": text.trim() }));
-        message(owner, &format!("{inf}\n\n{}\n\nPress Refresh to see newly found disks.", text.trim()), 0x40);
+        env::log("driver-load", json!({ "inf": inf, "ok": ok, "output": text }));
+        (ok, text)
+    }
+
+    /// What the start-up driver load did, for the information panel.
+    static AUTOLOADED: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+    /// The .inf files in the media's Drivers folder and its subfolders (four levels).
+    fn media_infs(root: &Path) -> Vec<PathBuf> {
+        fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() && depth < 4 {
+                    walk(&p, depth + 1, out);
+                } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")) {
+                    out.push(p);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&root.join("Drivers"), 0, &mut out);
+        out
+    }
+
+    /// In WinPE, loads every driver in the media's Drivers folder into memory, so disks
+    /// behind Intel RST/VMD or a RAID controller show up without a click. Loading a
+    /// driver changes nothing on any disk.
+    fn autoload_drivers() {
+        if !env::is_winpe() {
+            return;
+        }
+        let Some(root) = media_root() else { return };
+        let done: Vec<(String, bool)> = media_infs(Path::new(&root))
+            .into_iter()
+            .map(|inf| {
+                let (ok, _) = drvload(&inf);
+                (inf.display().to_string(), ok)
+            })
+            .collect();
+        *AUTOLOADED.lock().unwrap_or_else(|p| p.into_inner()) = done;
+    }
+
+    /// Storage controllers Windows found but has no working driver for: their name and
+    /// hardware ID, to look the driver up with. Read through SetupAPI and the
+    /// configuration manager, which WinPE has.
+    fn controllers_without_driver() -> Vec<String> {
+        #[repr(C)]
+        struct DevInfoData {
+            size: u32,
+            class: [u8; 16],
+            devinst: u32,
+            reserved: usize,
+        }
+        #[link(name = "setupapi")]
+        unsafe extern "system" {
+            fn SetupDiGetClassDevsW(class: *const c_void, enumerator: *const u16, parent: Hwnd, flags: u32) -> isize;
+            fn SetupDiEnumDeviceInfo(set: isize, index: u32, data: *mut DevInfoData) -> i32;
+            fn SetupDiGetDeviceRegistryPropertyW(set: isize, data: *mut DevInfoData, property: u32, kind: *mut u32, buffer: *mut u8, size: u32, needed: *mut u32) -> i32;
+            fn SetupDiDestroyDeviceInfoList(set: isize) -> i32;
+        }
+        #[link(name = "cfgmgr32")]
+        unsafe extern "system" {
+            fn CM_Get_DevNode_Status(status: *mut u32, problem: *mut u32, devinst: u32, flags: u32) -> u32;
+        }
+        // SAFETY: SetupAPI calls with buffers passed with their sizes; the list is destroyed.
+        unsafe {
+            let set = SetupDiGetClassDevsW(std::ptr::null(), std::ptr::null(), 0, 0x2 | 0x4); // PRESENT | ALLCLASSES
+            if set == -1 {
+                return Vec::new();
+            }
+            let property = |data: &mut DevInfoData, which: u32| -> Vec<String> {
+                let mut buffer = vec![0u8; 4096];
+                if SetupDiGetDeviceRegistryPropertyW(set, data, which, std::ptr::null_mut(), buffer.as_mut_ptr(), buffer.len() as u32, std::ptr::null_mut()) == 0 {
+                    return Vec::new();
+                }
+                let wide: Vec<u16> = buffer.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                wide.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+            };
+            let mut out = Vec::new();
+            for index in 0.. {
+                let mut data = DevInfoData { size: std::mem::size_of::<DevInfoData>() as u32, class: [0; 16], devinst: 0, reserved: 0 };
+                if SetupDiEnumDeviceInfo(set, index, &mut data) == 0 {
+                    break;
+                }
+                let (mut status, mut problem) = (0u32, 0u32);
+                if CM_Get_DevNode_Status(&mut status, &mut problem, data.devinst, 0) != 0 || problem == 0 {
+                    continue;
+                }
+                let ids = property(&mut data, 1); // SPDRP_HARDWAREID
+                let compatible = property(&mut data, 2); // SPDRP_COMPATIBLEIDS
+                if !is_storage_controller(&compatible) {
+                    continue;
+                }
+                let name = property(&mut data, 0).into_iter().next().unwrap_or_else(|| "Unknown storage controller".into());
+                out.push(format!("{name}  ({})  problem code {problem}", ids.first().map(String::as_str).unwrap_or("no hardware ID")));
+            }
+            SetupDiDestroyDeviceInfoList(set);
+            out
+        }
     }
 
     /// The common file dialog, loaded at run time so the launcher still starts without it.
@@ -793,6 +953,7 @@ mod ui {
             {
                 let _ = use_log_folder(&r);
             }
+            autoload_drivers();
             refresh(main);
             ShowWindow(main, if env::is_winpe() { 3 } else { 1 });
             let mut m = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };

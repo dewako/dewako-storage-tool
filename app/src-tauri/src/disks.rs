@@ -344,6 +344,29 @@ pub(crate) mod sys {
     }
 }
 
+/// The name of a file system Windows does not read, from the partition's first bytes,
+/// or "" (also when the disk does not answer in time).
+fn foreign_at(number: u32, offset: u64, size: u64) -> String {
+    #[cfg(windows)]
+    {
+        let read = move || -> Option<&'static str> {
+            let disk = crate::storage::engine::open_read(number).ok()?;
+            let length = (crate::storage::fs::FOREIGN_HEAD as u64).min(size) / disk.sector.max(1) * disk.sector.max(1);
+            let head = crate::storage::device::Device::read_span(&disk, offset, length as usize).ok()?;
+            match crate::storage::fs::detect(head.get(..512)?) {
+                crate::storage::fs::FsKind::Unknown => crate::storage::fs::foreign_name(&head),
+                known => Some(known.name()),
+            }
+        };
+        with_limit(format!("foreign {number} {offset}"), read).flatten().unwrap_or("").to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (number, offset, size);
+        String::new()
+    }
+}
+
 /// Runs `work` on its own thread and gives up after `LIMIT`. Something that is still busy
 /// with an earlier question is not asked again, so stalled threads cannot pile up.
 fn with_limit<T: Send + 'static>(key: String, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -398,7 +421,10 @@ fn bus_name(code: u32) -> &'static str {
         12 => "SD",
         13 => "MMC",
         15 => "File Backed Virtual",
+        16 => "Storage Spaces",
         17 => "NVMe",
+        18 => "SCM",
+        19 => "UFS",
         _ => "Unknown",
     }
 }
@@ -429,12 +455,121 @@ fn mbr_kind(code: u8) -> &'static str {
     }
 }
 
+/// A readable name for a GPT partition type, from the published type GUIDs (UEFI
+/// specification, Microsoft, freedesktop.org Discoverable Partitions, Apple, BSD).
+pub(crate) fn gpt_type_name(type_guid: &str) -> &'static str {
+    match type_guid {
+        "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => "Basic data",
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae" => "Microsoft reserved",
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => "EFI system",
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => "Windows recovery",
+        "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3" => "Dynamic disk metadata (LDM)",
+        "af9b60a0-1431-4f62-bc68-3311714a69ad" => "Dynamic disk data (LDM)",
+        "e75caf8f-f680-4cee-afa3-b001e56efc2d" => "Storage Spaces member",
+        "558d43c5-a1ac-43c0-aac8-d1472b2923d1" => "Storage Replica",
+        "37affc90-ef7d-4e96-91c3-2d7ae055b174" => "IBM GPFS",
+        "024dee41-33e7-11d3-9d69-0008c781f39f" => "MBR partition scheme",
+        "21686148-6449-6e6f-744e-656564454649" => "BIOS boot",
+        "d3bfe2de-3daf-11df-ba40-e3a556d89593" => "Intel Fast Flash (iFFS)",
+        "0fc63daf-8483-4772-8e79-3d69d8477de4" => "Linux file system",
+        "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f" => "Linux swap",
+        "e6d6d379-f507-44c2-a23c-238f2a3df928" => "Linux LVM",
+        "a19d880f-05fc-4d3b-a006-743f0f84911e" => "Linux RAID",
+        "933ac7e1-2eb4-4f13-b844-0e14e2aef915" => "Linux /home",
+        "3b8f8425-20e0-4f3b-907f-1a25a76f98e8" => "Linux /srv",
+        "4f68bce3-e8cd-4db1-96e7-fbcaf984b709" => "Linux root (x86-64)",
+        "44479540-f297-41b2-9af7-d131d5f0458a" => "Linux root (x86)",
+        "b921b045-1df0-41c3-af44-4c6f280d3fae" => "Linux root (ARM64)",
+        "69dad710-2ce4-4e3c-b16c-21a1d49abed3" => "Linux root (ARM)",
+        "bc13c2ff-59e6-4262-a352-b275fd6f7172" => "Linux extended boot",
+        "ca7d7ccb-63ed-4c53-861c-1742536059cc" => "Linux LUKS",
+        "8da63339-0007-60c0-c436-083ac8230908" => "Linux reserved",
+        "7c3457ef-0000-11aa-aa11-00306543ecac" => "Apple APFS",
+        "48465300-0000-11aa-aa11-00306543ecac" => "Apple HFS+",
+        "426f6f74-0000-11aa-aa11-00306543ecac" => "Apple boot",
+        "53746f72-6167-11aa-aa11-00306543ecac" => "Apple Core Storage",
+        "52414944-0000-11aa-aa11-00306543ecac" => "Apple RAID",
+        "6a898cc3-1dd2-11b2-99a6-080020736631" => "ZFS (Solaris, Apple)",
+        "516e7cb6-6ecf-11d6-8ff8-00022d09712b" => "FreeBSD UFS",
+        "516e7cb5-6ecf-11d6-8ff8-00022d09712b" => "FreeBSD swap",
+        "516e7cba-6ecf-11d6-8ff8-00022d09712b" => "FreeBSD ZFS",
+        "83bd6b9d-7f41-11dc-be0b-001560b84f0f" => "FreeBSD boot",
+        "824cc7a0-36a8-11e3-890a-952519ad3f61" => "OpenBSD",
+        "49f48d5a-b10e-11dc-b99b-0019d1879648" => "NetBSD FFS",
+        "fe3a2a5d-4f32-41a7-b725-accc3285a309" => "ChromeOS kernel",
+        "3cb8e202-3b7e-47dd-8a3c-7ff2a13cfcec" => "ChromeOS root",
+        "aa31e02a-400f-11db-9590-000c2911d1b8" => "VMware VMFS",
+        "9d275380-40ad-11db-bf97-000c2911d1b8" => "VMware reserved",
+        "bfbfafe7-a34f-448a-9a5b-6213eb736c22" => "Lenovo boot",
+        "f4019732-066e-4e12-8273-346c5641494f" => "Sony boot",
+        "00000000-0000-0000-0000-000000000000" => "Unused",
+        _ => "Unknown type",
+    }
+}
+
+/// A readable name for an MBR partition type code, from the widely published list.
+pub(crate) fn mbr_type_name(code: u8) -> &'static str {
+    match code {
+        0x01 => "FAT12",
+        0x04 => "FAT16 (under 32 MB)",
+        0x05 => "Extended",
+        0x06 => "FAT16",
+        0x07 => "NTFS, exFAT or ReFS",
+        0x0B => "FAT32",
+        0x0C => "FAT32 (LBA)",
+        0x0E => "FAT16 (LBA)",
+        0x0F => "Extended (LBA)",
+        0x11 => "Hidden FAT12",
+        0x12 => "OEM diagnostics or recovery",
+        0x14 | 0x16 => "Hidden FAT16",
+        0x17 => "Hidden NTFS or exFAT",
+        0x1B | 0x1C => "Hidden FAT32",
+        0x1E => "Hidden FAT16 (LBA)",
+        0x27 => "Windows recovery",
+        0x42 => "Dynamic disk (LDM)",
+        0x82 => "Linux swap",
+        0x83 => "Linux",
+        0x84 => "Hibernation (Intel Rapid Start)",
+        0x85 => "Linux extended",
+        0x8E => "Linux LVM",
+        0xA5 => "FreeBSD",
+        0xA6 => "OpenBSD",
+        0xA8 => "Apple UFS",
+        0xA9 => "NetBSD",
+        0xAB => "Apple boot",
+        0xAF => "Apple HFS or HFS+",
+        0xBF => "Solaris",
+        0xDE => "Dell utility",
+        0xEE => "GPT protective",
+        0xEF => "EFI system",
+        0xFB => "VMware VMFS",
+        0xFC => "VMware swap",
+        0xFD => "Linux RAID",
+        _ => "Unknown type",
+    }
+}
+
+/// Disks whose partitions are managed by something other than the partition table: the
+/// table alone does not describe their volumes, so changing it here would damage them.
+/// Returns why, or "".
+pub(crate) fn managed_by(names: &[&str]) -> &'static str {
+    if names.iter().any(|n| n.contains("(LDM)")) {
+        return "This is a dynamic disk: its volumes are described by Windows' Logical Disk Manager database, not by the partition table, so it is only read here. Change it in Disk Management.";
+    }
+    if names.contains(&"Storage Spaces member") {
+        return "This disk belongs to a Storage Spaces pool, which manages its space, so it is only read here. Change the pool in Settings, Storage Spaces; the pool's own virtual disk can be partitioned instead.";
+    }
+    ""
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Part {
     number: u32,
     offset: u64,
     size: u64,
     kind: &'static str,
+    /// A readable name for the partition type.
+    name: &'static str,
     /// The MBR active flag.
     active: bool,
 }
@@ -537,12 +672,13 @@ fn parts(l: &[u8]) -> Vec<Part> {
         if number == 0 || size == 0 {
             continue;
         }
-        let (kind, active) = if le32(e, 0) == 1 {
-            (gpt_kind(&guid(&e[32..48])), false)
+        let (kind, name, active) = if le32(e, 0) == 1 {
+            let t = guid(&e[32..48]);
+            (gpt_kind(&t), gpt_type_name(&t), false)
         } else {
-            (mbr_kind(e[32]), e[33] != 0)
+            (mbr_kind(e[32]), mbr_type_name(e[32]), e[33] != 0)
         };
-        found.push(Part { number, offset: le64(e, 8), size, kind, active });
+        found.push(Part { number, offset: le64(e, 8), size, kind, name, active });
     }
     found.sort_by_key(|p| p.offset);
     found
@@ -716,6 +852,16 @@ impl Scan {
     }
 }
 
+/// How a disk is connected (USB, SD, NVMe…), as Get-PhysicalDisk names it, or None if it
+/// does not answer.
+pub fn bus_of(number: u32) -> Option<&'static str> {
+    #[cfg(windows)]
+    let now = with_limit(format!("bus {number}"), move || read_disk(number)).flatten();
+    #[cfg(not(windows))]
+    let now: Option<Facts> = None;
+    now.or_else(|| recalled(number)).map(|f| f.bus)
+}
+
 /// Says what went wrong with a disk, in plain words when the drive has dropped off,
 /// which a USB drive does when it resets.
 pub(crate) fn disk_error(what: &str, e: &std::io::Error) -> String {
@@ -835,10 +981,12 @@ pub fn layout() -> Value {
                     None => (String::new(), String::new(), Value::Null),
                 };
                 let holds_windows = volume.is_some_and(|v| v.letters.contains(&windows));
+                // What Windows does not read (ext4, APFS, LUKS, swap…) is named from its signatures.
+                let detected = if fs.is_empty() { foreign_at(*number, p.offset, p.size) } else { String::new() };
                 json!({
-                    "number": p.number, "offset": p.offset, "size": p.size, "type": p.kind,
+                    "number": p.number, "offset": p.offset, "size": p.size, "type": p.kind, "type_name": p.name,
                     "letter": letter.unwrap_or_default(), "volume": volume.map(|v| v.path.as_str()).unwrap_or(""),
-                    "label": label, "fs": fs, "free": free,
+                    "label": label, "fs": fs, "free": free, "detected": detected,
                     // Windows runs from it: it can be resized and relabelled, never formatted or deleted.
                     "windows": holds_windows,
                     // Boot files are locked only on the disk Windows uses; elsewhere they are
@@ -860,6 +1008,9 @@ pub fn layout() -> Value {
             // copy does: nothing created on it gets a volume until it has an ID of its own.
             "offline": f.offline,
             "duplicate_of": duplicate_of(&scan, *number, f),
+            // A dynamic disk or a Storage Spaces member is described elsewhere than its table:
+            // its partitions are shown, never changed.
+            "managed": managed_by(&f.parts.iter().map(|p| p.name).collect::<Vec<_>>()),
             "partitions": parts,
         })
     });
@@ -1021,6 +1172,19 @@ mod tests {
     }
 
     #[test]
+    fn partition_types_are_named_from_the_public_lists() {
+        assert_eq!(gpt_type_name("c12a7328-f81f-11d2-ba4b-00a0c93ec93b"), "EFI system");
+        assert_eq!(gpt_type_name("0fc63daf-8483-4772-8e79-3d69d8477de4"), "Linux file system");
+        assert_eq!(gpt_type_name("e75caf8f-f680-4cee-afa3-b001e56efc2d"), "Storage Spaces member");
+        assert_eq!(mbr_type_name(0x83), "Linux");
+        assert_eq!(mbr_type_name(0x07), "NTFS, exFAT or ReFS");
+        assert_eq!(managed_by(&["Basic data"]), "");
+        assert!(managed_by(&[mbr_type_name(0x42)]).contains("dynamic disk"));
+        assert!(managed_by(&[gpt_type_name("af9b60a0-1431-4f62-bc68-3311714a69ad")]).contains("dynamic disk"));
+        assert!(managed_by(&[gpt_type_name("e75caf8f-f680-4cee-afa3-b001e56efc2d")]).contains("Storage Spaces"));
+    }
+
+    #[test]
     fn guids_print_as_windows_prints_them() {
         let text = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
         assert_eq!(guid(&guid_bytes(text)), text);
@@ -1059,7 +1223,7 @@ mod tests {
 
     #[test]
     fn every_unallocated_gap_is_listed_in_disk_order_on_mib_boundaries() {
-        let part = |offset: u64, size: u64| Part { number: 1, offset, size, kind: "Basic", active: false };
+        let part = |offset: u64, size: u64| Part { number: 1, offset, size, kind: "Basic", name: "Basic data", active: false };
         // A 1 TB disk with one 500 GB partition at the start: the rest is one region.
         let parts = [part(MIB, 500_000 * MIB)];
         assert_eq!(free_regions(&parts, &[], (17408, 1_000_000 * MIB)), [(500_001 * MIB, 499_999 * MIB)]);
@@ -1094,8 +1258,8 @@ mod tests {
         assert_eq!(
             f.parts,
             [
-                Part { number: 1, offset: MIB, size: 100 * MIB, kind: "IFS", active: true },
-                Part { number: 5, offset: 102 * MIB, size: 40 * MIB, kind: "FAT32 XINT13", active: false },
+                Part { number: 1, offset: MIB, size: 100 * MIB, kind: "IFS", name: "NTFS, exFAT or ReFS", active: true },
+                Part { number: 5, offset: 102 * MIB, size: 40 * MIB, kind: "FAT32 XINT13", name: "FAT32 (LBA)", active: false },
             ]
         );
         assert_eq!(largest_free(&f.parts, f.usable), 58 * MIB);

@@ -734,11 +734,116 @@ pub fn write_span(dev: &dyn Device, at: u64, data: &[u8]) -> Result<(), String> 
     dev.write_at(start, &whole).map_err(|e| format!("Could not write the boot sector: {e}."))
 }
 
+/// How many bytes from a partition's start `foreign_name` needs to see.
+pub const FOREIGN_HEAD: usize = 72 * 1024;
+
+/// Names a file system this app does not open itself, from the signatures its public
+/// specification puts near the partition start, or None. `head` is the partition's
+/// first bytes (`FOREIGN_HEAD` of them for every check to apply; fewer are fine).
+/// Only names are given: such partitions are copied whole and never changed here.
+pub fn foreign_name(head: &[u8]) -> Option<&'static str> {
+    let at = |offset: usize, sig: &[u8]| head.get(offset..offset + sig.len()) == Some(sig);
+    let u16_at = |offset: usize| head.get(offset..offset + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |offset: usize| head.get(offset..offset + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // ReFS: "ReFS" then four zero bytes where NTFS keeps its OEM name.
+    if at(3, b"ReFS\0\0\0\0") {
+        return Some("ReFS");
+    }
+    // LUKS 1 and 2: "LUKS" 0xBA 0xBE at the start.
+    if at(0, b"LUKS\xBA\xBE") {
+        return Some("LUKS (Linux encryption)");
+    }
+    // APFS container superblock: "NXSB" at offset 32 of block 0.
+    if at(32, b"NXSB") {
+        return Some("APFS");
+    }
+    // XFS superblock: "XFSB" at the start.
+    if at(0, b"XFSB") {
+        return Some("XFS");
+    }
+    // HFS+ / HFSX volume header at 1024; classic HFS ("BD"), possibly wrapping HFS+.
+    if at(1024, b"H+") || at(1024, b"HX") {
+        return Some("HFS+");
+    }
+    if at(1024, b"BD") {
+        return Some(if at(1024 + 124, b"H+") { "HFS+" } else { "HFS" });
+    }
+    // ext2/3/4 superblock at 1024, magic 0xEF53 at 56; told apart by feature flags.
+    if u16_at(1024 + 56) == Some(0xEF53) {
+        let compat = u32_at(1024 + 92).unwrap_or(0);
+        let incompat = u32_at(1024 + 96).unwrap_or(0);
+        let ro_compat = u32_at(1024 + 100).unwrap_or(0);
+        // extents, 64bit, flex_bg, ea_inode, dirdata, csum_seed, largedir, inline_data, encrypt;
+        // huge_file, gdt_csum, dir_nlink, extra_isize, metadata_csum.
+        let ext4 = incompat & 0x1_F6C0 != 0 || ro_compat & 0x0478 != 0;
+        return Some(if ext4 { "ext4" } else if compat & 0x4 != 0 { "ext3" } else { "ext2" });
+    }
+    // F2FS superblock at 1024: magic 0xF2F52010.
+    if u32_at(1024) == Some(0xF2F5_2010) {
+        return Some("F2FS");
+    }
+    // Btrfs superblock at 64 KiB: "_BHRfS_M" at offset 0x40.
+    if at(0x1_0040, b"_BHRfS_M") {
+        return Some("Btrfs");
+    }
+    // Linux swap: the signature ends the first page (4, 8, 16 or 64 KiB pages).
+    for page in [4096usize, 8192, 16384, 65536] {
+        if at(page - 10, b"SWAPSPACE2") || at(page - 10, b"SWAP-SPACE") {
+            return Some("Linux swap");
+        }
+    }
+    // Optical formats: the volume recognition sequence from 32 KiB, one 2 KiB descriptor
+    // after another ("NSR02"/"NSR03" for UDF, "CD001" for ISO 9660).
+    let descriptors: Vec<usize> = (0..6).map(|i| 32768 + 2048 * i + 1).collect();
+    if descriptors.iter().any(|&d| at(d, b"NSR02") || at(d, b"NSR03")) {
+        return Some("UDF");
+    }
+    if at(32769, b"CD001") {
+        return Some("ISO 9660");
+    }
+    None
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use crate::storage::device::Memory;
     use crate::storage::MIB;
+
+    #[test]
+    fn other_file_systems_are_named_from_their_public_signatures() {
+        let with = |parts: &[(usize, &[u8])]| {
+            let mut head = vec![0u8; FOREIGN_HEAD];
+            for (at, bytes) in parts {
+                head[*at..*at + bytes.len()].copy_from_slice(bytes);
+            }
+            foreign_name(&head)
+        };
+        let magic = 0xEF53u16.to_le_bytes();
+        assert_eq!(with(&[(1080, &magic)]), Some("ext2"));
+        assert_eq!(with(&[(1080, &magic), (1024 + 92, &4u32.to_le_bytes())]), Some("ext3"));
+        // has_journal plus extents and flex_bg, as mkfs.ext4 sets them.
+        assert_eq!(with(&[(1080, &magic), (1024 + 92, &4u32.to_le_bytes()), (1024 + 96, &0x2C2u32.to_le_bytes())]), Some("ext4"));
+        assert_eq!(with(&[(3, b"ReFS\0\0\0\0")]), Some("ReFS"));
+        assert_eq!(with(&[(0, b"LUKS\xBA\xBE")]), Some("LUKS (Linux encryption)"));
+        assert_eq!(with(&[(32, b"NXSB")]), Some("APFS"));
+        assert_eq!(with(&[(0, b"XFSB")]), Some("XFS"));
+        assert_eq!(with(&[(1024, b"H+")]), Some("HFS+"));
+        assert_eq!(with(&[(1024, b"BD"), (1148, b"H+")]), Some("HFS+"));
+        assert_eq!(with(&[(1024, b"BD")]), Some("HFS"));
+        assert_eq!(with(&[(1024, &0xF2F5_2010u32.to_le_bytes())]), Some("F2FS"));
+        assert_eq!(with(&[(0x10040, b"_BHRfS_M")]), Some("Btrfs"));
+        assert_eq!(with(&[(4086, b"SWAPSPACE2")]), Some("Linux swap"));
+        assert_eq!(with(&[(65526, b"SWAPSPACE2")]), Some("Linux swap"));
+        assert_eq!(with(&[(32769, b"CD001")]), Some("ISO 9660"));
+        assert_eq!(with(&[(32769, b"BEA01"), (34817, b"NSR02")]), Some("UDF"));
+        assert_eq!(with(&[]), None);
+        // A short read still names what fits and never panics.
+        assert_eq!(foreign_name(&[0u8; 100]), None);
+        let mut short = vec![0u8; 2048];
+        short[1080..1082].copy_from_slice(&magic);
+        assert_eq!(foreign_name(&short), Some("ext2"));
+    }
 
     /// A partition image formatted by the app's own formatters.
     pub fn formatted(kind: &str, bytes: u64, offset: u64) -> Memory {

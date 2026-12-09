@@ -8,6 +8,10 @@ type Part = {
   label: string; fs: string; free: number | null; locked: boolean;
   /** Windows runs from it: resize, split and label only. */
   windows?: boolean;
+  /** The file system named from its own signatures when Windows does not mount it (ext4, APFS…). */
+  detected?: string;
+  /** The partition type in words, from the public GPT and MBR type lists. */
+  type_name?: string;
 };
 type Region = { offset: number; size: number };
 type Disk = {
@@ -23,6 +27,8 @@ type Disk = {
   responding?: boolean;
   /** Listed from its last answer, because it is answering slowly. */
   slow?: boolean;
+  /** Why the disk is only read: a dynamic disk or a Storage Spaces member, or "". */
+  managed?: string;
 };
 
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
@@ -62,6 +68,7 @@ const isProtected = (part?: Part) => !!part && !ORDINARY.includes(part.type);
 const blocked = (disk: Disk, part?: Part) =>
   disk.responding === false ? "This disk is not responding, so Windows cannot change it right now."
   : disk.readonly ? "This disk is read-only."
+  : disk.managed ? disk.managed
   // On the Windows disk, its System, Reserved and Recovery partitions are locked; the
   // partition Windows runs from is limited to resize and label (see actionsFor).
   : disk.system ? (part && (isProtected(part) || (part.locked && !part.windows))
@@ -70,15 +77,17 @@ const blocked = (disk: Disk, part?: Part) =>
 
 /** NTFS resizes through Windows; exFAT through this app's own code, which writes the disk
  * directly and so is not used on the Windows disk. */
-const canResize = (disk: Disk, part: Part) => part.fs === "NTFS" || (part.fs === "exFAT" && !disk.system);
+const canResize = (disk: Disk, part: Part) => part.fs === "NTFS" || part.fs === "ReFS" || (part.fs === "exFAT" && !disk.system);
+/** Split takes space from the partition, which ReFS cannot give up. */
+const canSplit = (disk: Disk, part: Part) => canResize(disk, part) && part.fs !== "ReFS";
 
 const actionsFor = (disk: Disk, part?: Part) =>
   disk.offline ? ["online", ...(part ? ["delete"] : [])]
   : disk.style === "RAW" ? ["initialize"]
     : !part ? ["create"]
-      : part.windows ? [...(canResize(disk, part) ? ["resize", "split"] : []), "label"]
+      : part.windows ? [...(canResize(disk, part) ? ["resize"] : []), ...(canSplit(disk, part) ? ["split"] : []), "label"]
       : isProtected(part) ? ["format", "delete"]
-      : [...(canResize(disk, part) ? ["resize", "split"] : []), "format", "letter",
+      : [...(canResize(disk, part) ? ["resize"] : []), ...(canSplit(disk, part) ? ["split"] : []), "format", "letter",
         ...(part.letter ? ["unletter"] : []), "label", "delete"];
 
 /** A window over the page. Esc or Close dismisses it. */
@@ -132,7 +141,7 @@ function noExtend(disk: Disk, part: Part) {
   if (blocked(disk, part)) return blocked(disk, part);
   if (!canResize(disk, part)) return part.fs === "exFAT"
     ? "On the Windows disk only NTFS can be resized and extended."
-    : `Only NTFS and exFAT can be resized and extended, and this is ${part.fs || "unreadable"}.`;
+    : `Only NTFS and exFAT can be resized and extended, and ReFS extended; this is ${part.fs || part.detected || "unreadable"}.`;
   const { current, max } = resizeRange(part, disk.partitions, disk.size);
   return max - current < 8 ? "There is no free space directly after this partition." : "";
 }
@@ -392,8 +401,8 @@ export default function Partitions() {
   const properties = (d: Disk, p: Part) => setInfo({
     title: `Properties of ${name(p)}`,
     text: [
-      `Disk ${d.number}: ${d.model} (${d.style})`, `Partition number: ${p.number}`, `Type: ${p.type}`,
-      `File system: ${p.fs || "none Windows can read"}`, `Starts at: ${gb(p.offset)}`, `Size: ${gb(p.size)}`,
+      `Disk ${d.number}: ${d.model} (${d.style})`, `Partition number: ${p.number}`, `Type: ${p.type_name && p.type_name !== p.type ? `${p.type_name} (${p.type})` : p.type}`,
+      `File system: ${p.fs || (p.detected ? `${p.detected} (Windows does not read it; it is only named here)` : "none recognised")}`, `Starts at: ${gb(p.offset)}`, `Size: ${gb(p.size)}`,
       `Free: ${p.fs && p.free != null ? gb(p.free) : "unknown"}`,
     ].join("\n"),
   });
@@ -527,7 +536,7 @@ export default function Partitions() {
                     onClick={() => select(d.number, p.offset)}
                     onContextMenu={(e) => openMenu(e, d, p)}>
                     <b>{name(p)}</b>
-                    <small>{gb(bytes)} {p.fs}</small>
+                    <small>{gb(bytes)} {p.fs || p.detected}</small>
                     <small>{share(bytes, d.size)} of disk</small>
                     {used != null && <small>Used {gb(used)} ({share(used, bytes)})</small>}
                     {bytes !== p.size && <small><b>New size: {share(bytes, p.size)} of {gb(p.size)}</b></small>}

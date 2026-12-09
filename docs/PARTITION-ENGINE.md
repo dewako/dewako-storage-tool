@@ -234,6 +234,30 @@ speed of a physical USB or SATA drive.
 
 No measurements on a physical disk are given, because no destructive test was run on one.
 
+## Disk types and file systems recognised
+
+- **4K-native (4Kn) disks.** Every offset is in bytes and every sector count uses the sector size the
+  disk reports, so 512-byte, 512e and 4Kn disks follow the same code. On 4K-sector virtual disks (Hyper-V
+  `New-VHD -LogicalSectorSizeBytes 4096`) `real_resize` (NTFS), `real_exfat_resize`, `real_plan_engine` and
+  `real_crash_during_move` pass. FAT32 needs at least 65,525 clusters, so on 4K sectors its smallest volume is
+  about 256 MB, and the engine test uses a 280 MB FAT32 partition.
+- **File systems Windows does not read** are named from their public on-disk signatures, read-only
+  (`storage/fs.rs`, `foreign_name`): ReFS, LUKS, APFS, XFS, HFS+/HFS, ext2/3/4 (told apart by their feature
+  flags), F2FS, Btrfs, Linux swap, UDF and ISO 9660. The Partitions tab shows the name on the partition and in
+  Properties ("Windows does not read it; it is only named here"). Nothing is offered for them but Delete.
+- **Partition types** are named from the public GPT type GUID and MBR type code lists (about 45 GUIDs: Windows,
+  Linux, Apple, FreeBSD, ChromeOS, Android, VMware and others; about 35 MBR codes). Properties shows the name.
+- **Dynamic disks and Storage Spaces.** A disk with an LDM partition (MBR type 0x42, or the GPT LDM metadata or
+  data GUID) is a dynamic disk: its volumes are described by Windows' Logical Disk Manager database, not by the
+  partition table. A disk with a Storage Spaces partition (GPT e75caf8f-…) belongs to a pool. Both are listed
+  and read, never changed: the layout carries `managed` with the reason, and `plan` and the Partitions tab
+  refuse every change. A pool's own virtual disk (bus type "Storage Spaces") is an ordinary disk.
+- **ReFS** can be extended, never shrunk (ReFS has no shrink). The extend is done by Windows' storage service
+  (`Resize-Partition`), as on the Windows disk. Split is not offered for ReFS. Tested: `real_refs_extend` on a
+  64 GB virtual disk holding a 52 GB ReFS Dev Drive (Windows 11 Pro creates ReFS only as a Dev Drive): a shrink
+  was refused, the extend by 4 GB took 2.1 s, the file system grew with the partition, and a 3 MB file read
+  back the same.
+
 ## Not supported
 
 - **No WinPE or boot-time mode.** Operations that need the volume offline, such as moving the Windows volume

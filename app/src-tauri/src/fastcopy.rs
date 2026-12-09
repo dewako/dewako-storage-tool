@@ -217,19 +217,15 @@ pub fn identify<R: Read + Seek>(disk: &mut R, offset: u64, length: u64) -> Kind 
     if size == 0 || read_at(disk, offset, &mut head[..size]).is_err() {
         return Kind { name: "unreadable", smart: false };
     }
+    let foreign = crate::storage::fs::foreign_name(&head[..size]);
     let name = match () {
         _ if &head[3..11] == b"NTFS    " => "NTFS",
         _ if &head[3..11] == b"EXFAT   " => "exFAT",
         _ if &head[82..90] == b"FAT32   " => "FAT32",
         _ if &head[54..59] == b"FAT12" => "FAT12",
         _ if &head[54..59] == b"FAT16" || &head[54..57] == b"FAT" => "FAT16",
-        _ if &head[3..7] == b"ReFS" => "ReFS",
-        _ if &head[32..36] == b"NXSB" => "APFS",
-        _ if &head[1024..1026] == b"H+" || &head[1024..1026] == b"HX" => "HFS+",
-        _ if &head[..4] == b"XFSB" => "XFS",
-        _ if le16(&head, 1024 + 56) == 0xEF53 => "ext2/3/4",
-        _ if le32(&head, 1024) == 0xF2F5_2010 => "F2FS",
-        _ if &head[0x10040..0x10048] == b"_BHRfS_M" => "Btrfs",
+        // ReFS, APFS, HFS, XFS, ext2/3/4, F2FS, Btrfs, LUKS, Linux swap, UDF, ISO 9660.
+        _ if foreign.is_some() => foreign.unwrap_or("unknown"),
         _ if head[..512].iter().all(|b| *b == 0) => "empty or unknown",
         _ => "unknown",
     };
@@ -832,7 +828,7 @@ mod tests {
     fn other_file_systems_are_named_and_copied_whole() {
         let mut ext = vec![0u8; 2 * MIB as usize];
         ext[1024 + 56..1024 + 58].copy_from_slice(&0xEF53u16.to_le_bytes());
-        assert_eq!(identify(&mut Cursor::new(&ext), 0, 2 * MIB), Kind { name: "ext2/3/4", smart: false });
+        assert_eq!(identify(&mut Cursor::new(&ext), 0, 2 * MIB), Kind { name: "ext2", smart: false });
         let mut xfs = vec![0u8; 2 * MIB as usize];
         xfs[..4].copy_from_slice(b"XFSB");
         assert_eq!(identify(&mut Cursor::new(&xfs), 0, 2 * MIB).name, "XFS");

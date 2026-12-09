@@ -336,7 +336,52 @@ fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
 
 #[tauri::command(async)]
 fn read_smart(id: u32) -> Result<Smart, String> {
-    let out = smartctl(&["-j", "-x", &format!("/dev/pd{id}")])?;
+    let device = format!("/dev/pd{id}");
+    let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
+    let first = smart_with(&device, known);
+    if first.is_ok() || known.is_some() {
+        return first;
+    }
+    match crate::disks::bus_of(id) {
+        // SD and MMC cards have no SMART, and card readers pass none through.
+        Some(bus) if no_smart_bus(bus) => Err(CARD_READER.into()),
+        // A USB enclosure answers only when told which bridge chip passes the command on.
+        Some("USB") => {
+            for kind in USB_BRIDGES {
+                if let Ok(smart) = smart_with(&device, Some(kind)) {
+                    if let Ok(mut m) = PASS_THROUGH.lock() {
+                        m.insert(id, kind);
+                    }
+                    return Ok(smart);
+                }
+            }
+            Err(format!("{} The USB enclosure did not pass the health data on, with any of the bridge types tried ({}). Many USB card readers and some enclosures cannot.", first.err().unwrap_or_default(), USB_BRIDGES.join(", ")))
+        }
+        Some("RAID") => Err(format!("{} This disk is a RAID volume: the health of the drives in it is read with the RAID controller's own tool.", first.err().unwrap_or_default())),
+        _ => first,
+    }
+}
+
+const CARD_READER: &str = "Health unavailable: memory cards (SD, microSD, MMC) and card readers do not report SMART data. Use the speed test, or a full surface check, to judge a card.";
+
+/// The bridge types smartctl knows for USB enclosures, most common first
+/// (SAT covers most SATA and many NVMe bridges; the rest are named chips).
+const USB_BRIDGES: &[&str] = &["sat", "sat,12", "sntjmicron", "sntasmedia", "sntrealtek", "usbjmicron", "usbsunplus", "usbcypress", "usbprolific"];
+
+/// The bridge type that worked for each disk, so self-tests use it too.
+static PASS_THROUGH: std::sync::Mutex<std::collections::BTreeMap<u32, &'static str>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn no_smart_bus(bus: &str) -> bool {
+    matches!(bus, "SD" | "MMC")
+}
+
+fn smart_with(device: &str, kind: Option<&str>) -> Result<Smart, String> {
+    let mut args = vec!["-j", "-x"];
+    if let Some(kind) = kind {
+        args.extend(["-d", kind]);
+    }
+    args.push(device);
+    let out = smartctl(&args)?;
     let json: Value = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("Unreadable smartctl output: {e}"))?;
     parse_smart(&json)
@@ -356,6 +401,11 @@ fn self_test(id: u32, action: String) -> Result<(), String> {
     let device = format!("/dev/pd{id}");
     let mut args = vec!["-j"];
     args.extend_from_slice(self_test_args(&action)?);
+    // Through the same USB bridge type that read the drive's health.
+    let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
+    if let Some(kind) = known {
+        args.extend(["-d", kind]);
+    }
     args.push(&device);
     let out = smartctl(&args)?;
     // smartctl exit bits 0-2: bad command line, open failed, drive command failed.
@@ -561,6 +611,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn card_readers_and_memory_cards_have_no_smart() {
+        assert!(no_smart_bus("SD") && no_smart_bus("MMC"));
+        assert!(!no_smart_bus("USB") && !no_smart_bus("NVMe"));
+        assert!(USB_BRIDGES[0] == "sat" && USB_BRIDGES.contains(&"sntjmicron"));
+    }
+
+    /// Reads every connected disk's health, read-only, through the bridge fallback:
+    /// `cargo test real_smart_all -- --ignored --nocapture` (as administrator).
+    #[test]
+    #[ignore]
+    fn real_smart_all() {
+        for n in 0..8 {
+            let Some(bus) = crate::disks::bus_of(n) else { continue };
+            match read_smart(n) {
+                Ok(s) => println!("disk {n} {bus}: passed={} temp={:?} via {:?}", s.passed, s.temperature, PASS_THROUGH.lock().unwrap().get(&n)),
+                Err(e) => println!("disk {n} {bus}: {e}"),
+            }
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

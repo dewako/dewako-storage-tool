@@ -1,5 +1,5 @@
 /** The sizes, in MB, a partition can be dragged between. Windows has the final say. */
-type Part = { offset: number; size: number; free: number | null };
+type Part = { offset: number; size: number; free: number | null; fs?: string };
 
 const MB = 1048576;
 
@@ -12,7 +12,8 @@ export function resizeRange(part: Part, partitions: Part[], diskSize: number) {
   const current = Math.floor(part.size / MB);
   const used = part.free == null ? part.size : part.size - part.free;
   return {
-    min: Math.min(current, Math.ceil(used / MB)),
+    // ReFS cannot shrink: it is only extended.
+    min: part.fs === "ReFS" ? current : Math.min(current, Math.ceil(used / MB)),
     current,
     max: Math.max(current, Math.floor((next - part.offset) / MB)),
   };
