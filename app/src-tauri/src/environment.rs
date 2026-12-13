@@ -120,6 +120,12 @@ fn choose_data_dir(winpe: bool, chosen: Option<String>, system_drive: &str, loca
     Ok(local.ok_or("No app data folder.")?.join(LEGACY_FOLDER))
 }
 
+/// The face the native windows use. WinPE ships Segoe UI without its regular weight, and
+/// Windows then picks the italic; its Semilight is there and looks the same.
+pub fn ui_font() -> &'static str {
+    if is_winpe() { "Segoe UI Semilight" } else { "Segoe UI" }
+}
+
 // ================================================================ recovery log
 
 static LOG: Mutex<()> = Mutex::new(());

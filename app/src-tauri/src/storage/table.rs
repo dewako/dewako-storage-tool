@@ -397,7 +397,6 @@ fn validate(t: &mut Table) {
 }
 
 /// Free gaps in the usable area of length at least `min`, MiB aligned: (offset, length).
-#[cfg(test)]
 pub fn gaps(usable: (u64, u64), taken: &[(u64, u64)], min: u64) -> Vec<(u64, u64)> {
     let mut used: Vec<(u64, u64)> = taken.to_vec();
     used.sort();

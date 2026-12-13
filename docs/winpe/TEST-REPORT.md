@@ -8,6 +8,10 @@ diagnostic tools work there. **The graphical storage app does not run in WinPE**
 so clone and partition operations are not available in the recovery environment. It
 has not been tested on physical hardware. It is not production-ready.
 
+> **Newer build, 2026-12-13.** The native storage window now has the planner, file recovery and
+> the desktop app's look. Results: [below](#build-of-2026-12-13). The table that follows is the
+> build of 2026-12-08; lines 5 and 5b and "Not tested" on partition operations are outdated.
+
 ## Build tested (2026-12-08)
 
 | Item | Value |
@@ -82,3 +86,26 @@ Hyper-V on the build PC. Only virtual disks, created for the test and deleted af
    changed by a reboot, and then cannot be resumed (it is refused safely). Setting the
    SAN policy to keep disks offline in WinPE would prevent this; not done yet.
 3. The Screen Test note in the launcher is slightly cut ("Colour and gradient").
+
+## Build of 2026-12-13
+
+UEFI VM with Secure Boot on (Generation 2, 4 GB RAM, 1024x768). Disks: a 10 GB virtual disk laid
+out like a laptop (EFI, MSR, 4 GB NTFS "Windows" with a stand-in `ntoskrnl.exe` and 120 random
+files, a 523 MB recovery partition right after it with 30 files, 5.4 GB free; 12 files deleted
+from `Users\Ann\Pictures`), and the data disk with the log folder. Everything was done with
+mouse and keyboard in the windows. The results were compared on the host.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Start, log folder found again, all disks drawn with their partitions | passed |
+| 2 | Recover files: find, save to the same disk | passed: 12 found, the same disk refused |
+| 3 | Recover files: save to the other disk | passed: 9 of 9 files marked "good" are identical; the 3 marked overwritten or partly overwritten differ |
+| 4 | Plan changes: extend C: over the recovery partition; power cut during the plan | passed: the cut came after the copy, before the check. After the restart the window reported it by itself; Continue verified the move |
+| 5 | The rest of that plan, then the files compared | passed: C: 4.0 to 9.4 GB, 120 of 120 and 30 of 30 files identical, chkdsk clean |
+| 6 | The same plan in one go, confirmed in the warning popup | passed |
+| 7 | Check the file system (read-only) of the extended C: | passed, clean |
+| 8 | Light and dark theme, all pages, drop-down lists, popups | passed |
+
+Not covered: a power cut in the middle of the copy was tested only on the host
+(`real_crash_during_move`); moving a real Windows installation and starting it; hibernated Windows
+(unit-tested); repairing a damaged file system; a real PC.

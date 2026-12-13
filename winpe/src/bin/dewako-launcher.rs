@@ -33,6 +33,11 @@ mod ui {
     use std::process::Command;
     use std::sync::Mutex;
 
+    #[path = "../../style.rs"]
+    #[allow(dead_code)] // shared with the recovery window
+    mod style;
+    use style::{place, px, theme, DrawItem, Fill, Look, Rect, CENTER, LEFT};
+
     type Hwnd = isize;
 
     #[repr(C)]
@@ -80,17 +85,15 @@ mod ui {
         fn DispatchMessageW(m: *const Msg) -> isize;
         fn IsDialogMessageW(h: Hwnd, m: *const Msg) -> i32;
         fn PostQuitMessage(code: i32);
-        fn MessageBoxW(h: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn GetClientRect(h: Hwnd, r: *mut Rect) -> i32;
+        fn GetDlgCtrlID(h: Hwnd) -> i32;
+        fn RedrawWindow(h: Hwnd, r: *const Rect, region: isize, flags: u32) -> i32;
         fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
         fn SetWindowTextW(h: Hwnd, t: *const u16) -> i32;
         fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
         fn LoadCursorW(inst: isize, name: usize) -> isize;
-        fn GetSysColorBrush(index: i32) -> isize;
         fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
-    }
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, flags: u32) -> i32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -123,6 +126,7 @@ mod ui {
     const ID_INFO: i32 = 140;
     const ID_RESTART: i32 = 150;
     const ID_SHUTDOWN: i32 = 151;
+    const ID_THEME: i32 = 160;
 
     struct State {
         main: Hwnd,
@@ -495,10 +499,17 @@ mod ui {
 
     // ============================================================ actions
 
+    /// Says or asks something over the dimmed window. `kind` has MessageBox's bits: 0x4 asks
+    /// (6 is yes), 0x10 is an error, 0x30 a warning, 0x40 information.
     fn message(owner: Hwnd, text: &str, kind: u32) -> i32 {
-        let (t, c) = (w(text), w(env::PRODUCT));
-        // SAFETY: NUL-terminated strings.
-        unsafe { MessageBoxW(owner, t.as_ptr(), c.as_ptr(), kind) }
+        let asks = kind & 0x4 != 0;
+        let title = match (asks, kind & 0x70) {
+            (true, _) => "Please confirm",
+            (_, 0x10) => "That did not work",
+            (_, 0x30) => "Please note",
+            _ => env::PRODUCT,
+        };
+        if style::popup(owner, kind & 0x70, title, text, asks.then_some("Proceed")) { 6 } else { 2 }
     }
 
     const NEW_CONSOLE: u32 = 0x10;
@@ -775,10 +786,74 @@ mod ui {
     unsafe fn child(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i32, wd: i32, ht: i32, id: i32, font: isize) -> Hwnd {
         let (c, t) = (w(class), w(text));
         // SAFETY: valid class and text; the parent exists.
-        let h = unsafe { CreateWindowExW(0, c.as_ptr(), t.as_ptr(), 0x5000_0000 | style, x, y, wd, ht, parent, id as isize, GetModuleHandleW(std::ptr::null()), std::ptr::null()) };
+        let r = place(Rect::new(x, y, wd, ht));
+        let h = unsafe { CreateWindowExW(0, c.as_ptr(), t.as_ptr(), 0x5000_0000 | style, r.left, r.top, r.width(), r.height(), parent, id as isize, GetModuleHandleW(std::ptr::null()), std::ptr::null()) };
         // SAFETY: WM_SETFONT on a window just made.
         unsafe { SendMessageW(h, 0x30, font as usize, 1) };
         h
+    }
+
+    /// A button in the app's style.
+    fn button(parent: Hwnd, text: &str, x: i32, y: i32, wd: i32, ht: i32, id: i32) {
+        // SAFETY: BS_OWNERDRAW on our own window; drawn in WM_DRAWITEM.
+        let h = unsafe { child(parent, "BUTTON", text, 0x0001_0000 | 0xB, x, y, wd, ht, id, style::font(14, false)) };
+        style::style_button(h);
+    }
+
+    /// The layout is written for this size (a 1024x768 screen) and scaled to the window.
+    const BASE: (i32, i32) = (1008, 712);
+    const INFO: Rect = Rect::new(408, 218, 576, 424);
+    const CARDS: [(Rect, &str); 4] = [
+        (Rect::new(12, 78, 372, 286), "Storage"),
+        (Rect::new(12, 374, 372, 326), "Hardware diagnostics"),
+        (Rect::new(394, 78, 602, 98), "Log folder (logs and operation journals)"),
+        (Rect::new(394, 186, 602, 466), "This computer"),
+    ];
+
+    fn paint_main(h: Hwnd) {
+        let t = theme();
+        style::paint(h, t.bg, |c| {
+            let brand = place(Rect::new(12, 10, 984, 58));
+            c.round(&brand, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
+            c.text("💽", &Rect { left: brand.left + px(14), right: brand.left + px(50), ..brand }, style::emoji(24), 0xffffff, LEFT);
+            c.text(env::PRODUCT, &Rect { left: brand.left + px(54), top: brand.top + px(6), bottom: brand.top + px(34), right: brand.right }, style::font(20, true), 0xffffff, LEFT);
+            let line = format!("v{} · {} · nothing changes on any disk until you choose it and confirm the warning", env::VERSION, env::edition());
+            c.text(&line, &Rect { left: brand.left + px(54), top: brand.top + px(33), bottom: brand.top + px(52), right: brand.right - px(130) }, style::font(12, false), 0xe6e6ff, LEFT);
+            for (i, (r, title)) in CARDS.iter().enumerate() {
+                let (r, accent) = (place(*r), style::drive_accent(i as u64));
+                c.round(&r, px(12), Fill::Solid(accent), None);
+                let edge = style::mix(accent, t.line, 0.45);
+                c.round(&Rect { top: r.top + px(3), ..r }, px(11), Fill::Solid(t.card), Some((1, edge)));
+                c.round(&Rect { left: r.left + 1, right: r.right - 1, top: r.top + px(3), bottom: r.top + px(14) }, px(9), Fill::Solid(t.card), None);
+                c.text(title, &Rect { left: r.left + px(14), top: r.top + px(8), right: r.right, bottom: r.top + px(28) }, style::font(14, true), style::mix(accent, t.ink, 0.55), LEFT);
+            }
+            c.round(&place(INFO), px(8), Fill::Solid(t.bg), Some((1, t.line)));
+        });
+    }
+
+    fn draw_item(d: &DrawItem) {
+        match d.id as i32 {
+            _ if matches!(d.kind, 2 | 3) => style::draw_row(d),
+            ID_APP => style::draw_button(d, Look::Primary, true),
+            ID_THEME => style::paint_item(d, 0x7340d0, |c, r| {
+                c.round(&r, 0, Fill::Across(0x6f41d0, 0x7a3fd0), None);
+                c.round(&r, px(8), Fill::Solid(if style::is_hot(d.hwnd) { 0x8d5ade } else { 0x7a3fd0 }), Some((1, 0xb79cea)));
+                c.text(if style::is_dark() { "Light theme" } else { "Dark theme" }, &r, style::font(12, true), 0xffffff, CENTER);
+            }),
+            // The verdict on a diagnostic tool, as a badge in its colour.
+            i if (ID_TOOLSTATE..ID_TOOLSTATE + 5).contains(&i) => {
+                let t = theme();
+                let text = style::button_text(d.hwnd);
+                let color = if text == "SUPPORTED" { t.good } else if text == "MISSING" { t.crit } else { t.warn };
+                style::paint_item(d, t.card, |c, r| {
+                    let w = c.measure(&text, style::font(11, true), 2000, LEFT).0 + px(18);
+                    let badge = Rect { right: w.min(r.right), ..r };
+                    c.round(&badge, px(9), Fill::Solid(style::mix(color, t.card, 0.15)), Some((1, color)));
+                    c.text(&text, &badge, style::font(11, true), style::mix(color, t.ink, 0.55), CENTER);
+                });
+            }
+            _ => style::draw_button(d, Look::Plain, false),
+        }
     }
 
     fn set_text(owner: Hwnd, id: i32, text: &str) {
@@ -823,7 +898,19 @@ mod ui {
         match msg {
             0x111 => {
                 let id = (wp & 0xFFFF) as i32;
+                if (wp >> 16) & 0xFFFF == 5 {
+                    return 0; // a double click on a drawn button: the first click did it
+                }
                 match id {
+                    ID_THEME => {
+                        style::set_dark(!style::is_dark());
+                        // SAFETY: the storage window, started later from this thread, follows
+                        // this; then RDW_INVALIDATE | ERASE | ALLCHILDREN of our own window.
+                        unsafe {
+                            std::env::set_var("DEWAKO_THEME", if style::is_dark() { "dark" } else { "light" });
+                            RedrawWindow(h, std::ptr::null(), 0, 0x85);
+                        }
+                    }
                     ID_APP => start_app(h),
                     ID_CONSOLE => {
                         if let Err(e) = console("Dewako storage console (dsb)", "dsb.exe & echo. & echo Type dsb disks to list the disks.") {
@@ -862,6 +949,25 @@ mod ui {
                 }
                 0
             }
+            0x2B => {
+                // SAFETY: WM_DRAWITEM carries a DRAWITEMSTRUCT that outlives the message.
+                draw_item(unsafe { &*(lp as *const DrawItem) });
+                1
+            }
+            0x2C => {
+                style::measure_item(lp);
+                1
+            }
+            0x0F => {
+                paint_main(h);
+                0
+            }
+            0x14 => 1, // WM_ERASEBKGND: WM_PAINT covers everything
+            0x133..=0x135 | 0x138 => {
+                // SAFETY: the control that asks.
+                let id = unsafe { GetDlgCtrlID(lp) };
+                style::control_color(wp as isize, lp, msg == 0x138 && id != ID_INFO, false)
+            }
             // Closing the desktop in WinPE would leave only a console: ask first.
             0x10 if env::is_winpe() => {
                 if message(h, "Close the Dewako desktop? The command prompt stays open; type DewakoLauncher to bring it back.", 0x34) == 6 {
@@ -881,7 +987,38 @@ mod ui {
         }
     }
 
+    /// WinPE has Segoe UI's italic and bold but not its regular weight, so Windows draws
+    /// message boxes and title bars in italics. Points them at the face it has, for this
+    /// session (WinPE runs from memory).
+    fn plain_system_font() {
+        if !env::is_winpe() {
+            return;
+        }
+        const SIZE: usize = 504; // NONCLIENTMETRICSW
+        let mut m = vec![0u8; SIZE];
+        m[..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
+        // SAFETY: SPI_GET/SETNONCLIENTMETRICS with a buffer of the documented size, which
+        // also starts with that size.
+        unsafe {
+            if SystemParametersInfoW(0x29, SIZE as u32, m.as_mut_ptr().cast(), 0) == 0 {
+                return;
+            }
+            // The five LOGFONTW in it: caption, small caption, menu, status, message.
+            for at in [24, 124, 224, 316, 408] {
+                m[at + 16..at + 20].copy_from_slice(&350i32.to_le_bytes()); // weight
+                m[at + 20] = 0; // italic
+                m[at + 28..at + 92].fill(0);
+                for (i, c) in env::ui_font().encode_utf16().take(31).enumerate() {
+                    m[at + 28 + i * 2..at + 30 + i * 2].copy_from_slice(&c.to_le_bytes());
+                }
+            }
+            SystemParametersInfoW(0x2A, SIZE as u32, m.as_mut_ptr().cast(), 2); // SPIF_SENDCHANGE
+        }
+    }
+
     pub fn run() {
+        let size = style::start();
+        plain_system_font();
         let class = w("DewakoLauncher");
         // SAFETY: Win32 window creation with valid, NUL-terminated strings; every handle
         // used belongs to this thread.
@@ -896,55 +1033,53 @@ mod ui {
                 instance: inst,
                 icon: 0,
                 cursor: LoadCursorW(0, 32512),
-                background: GetSysColorBrush(15),
+                background: 0,
                 menu: std::ptr::null(),
                 class_name: class.as_ptr(),
                 icon_sm: 0,
             };
             RegisterClassExW(&wc);
             let title = w(&format!("{} {} - Recovery Environment", env::PRODUCT, env::VERSION));
-            let main = CreateWindowExW(0x0001_0000, class.as_ptr(), title.as_ptr(), 0x00CF_0000, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, 1024, 780, 0, 0, inst, std::ptr::null());
-            let face = w("Segoe UI");
-            let font = CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            let big = CreateFontW(-28, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            let bold = CreateFontW(-16, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-
-            child(main, "STATIC", env::PRODUCT, 0, 20, 12, 600, 36, 1, big);
-            child(main, "STATIC", &format!("Version {}  -  {}  -  nothing changes on any disk until you choose an operation and confirm its target", env::VERSION, env::edition()), 0, 22, 50, 970, 22, 2, font);
+            style::set_dark(std::env::var("DEWAKO_THEME").is_ok_and(|t| t == "dark"));
+            // WS_CLIPCHILDREN; shown first, so the layout is fitted to the size it gets.
+            let main = CreateWindowExW(0x0001_0000, class.as_ptr(), title.as_ptr(), 0x02CA_0000, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, size.0, size.1, 0, 0, inst, std::ptr::null());
+            ShowWindow(main, if env::is_winpe() { 3 } else { 1 });
+            let mut r = Rect::default();
+            GetClientRect(main, &mut r);
+            style::fit((r.width(), r.height()), BASE, 0);
+            let (font, small) = (style::font(14, false), style::font(12, false));
+            button(main, "", 866, 24, 116, 30, ID_THEME);
 
             // Storage
-            child(main, "BUTTON", "Storage", 7, 20, 82, 360, 300, 3, bold);
-            child(main, "BUTTON", "Open Dewako Storage Suite", 0x0001_0000, 36, 110, 328, 44, ID_APP, bold);
-            child(main, "BUTTON", "Storage console (dsb)", 0x0001_0000, 36, 162, 328, 34, ID_CONSOLE, font);
-            child(main, "BUTTON", "Load storage driver (.inf)...", 0x0001_0000, 36, 202, 328, 34, ID_DRIVER, font);
-            child(main, "BUTTON", "Unlock BitLocker volume...", 0x0001_0000, 36, 242, 328, 34, ID_BITLOCKER, font);
-            child(main, "BUTTON", "Command prompt", 0x0001_0000, 36, 282, 328, 34, ID_CMD, font);
-            child(main, "BUTTON", "Refresh disks", 0x0001_0000, 36, 322, 328, 34, ID_REFRESH, font);
+            button(main, "Open Dewako Storage Suite", 28, 110, 340, 46, ID_APP);
+            button(main, "Storage console (dsb)", 28, 164, 340, 32, ID_CONSOLE);
+            button(main, "Load storage driver (.inf)...", 28, 202, 340, 32, ID_DRIVER);
+            button(main, "Unlock BitLocker volume...", 28, 240, 340, 32, ID_BITLOCKER);
+            button(main, "Command prompt", 28, 278, 340, 32, ID_CMD);
+            button(main, "Refresh disks", 28, 316, 340, 32, ID_REFRESH);
 
             // Hardware diagnostics
-            child(main, "BUTTON", "Hardware Diagnostics", 7, 20, 392, 360, 300, 4, bold);
             let list = tools();
             for (i, t) in list.iter().enumerate() {
-                let y = 420 + i as i32 * 52;
-                child(main, "BUTTON", t.name, 0x0001_0000, 36, y, 150, 34, ID_TOOL + i as i32, font);
-                let state = child(main, "STATIC", t.verdict, 0, 196, y + 2, 176, 20, ID_TOOLSTATE + i as i32, bold);
-                let _ = state;
-                child(main, "STATIC", &hint(t), 0, 196, y + 22, 176, 18, 0, font);
+                let y = 408 + i as i32 * 57;
+                button(main, t.name, 28, y, 150, 38, ID_TOOL + i as i32);
+                child(main, "STATIC", t.verdict, 0xD, 190, y, 186, 19, ID_TOOLSTATE + i as i32, font);
+                child(main, "STATIC", &hint(t), 0, 192, y + 22, 184, 18, 0, small);
             }
 
             // Log folder
-            child(main, "BUTTON", "Log folder (logs and operation journals)", 7, 400, 82, 600, 96, 5, bold);
-            child(main, "COMBOBOX", "", 0x0001_0000 | 3 | 0x0020_0000, 416, 108, 420, 300, ID_LOGVOL, font);
-            child(main, "BUTTON", "Use", 0x0001_0000, 846, 106, 140, 30, ID_LOGUSE, font);
-            child(main, "STATIC", "", 0, 416, 144, 570, 22, ID_LOGTEXT, font);
+            let combo = child(main, "COMBOBOX", "", 0x0001_0000 | 3 | 0x10 | 0x200 | 0x0020_0000, 408, 110, 440, 300, ID_LOGVOL, font);
+            style::style_combo(combo, 28);
+            button(main, "Use", 858, 109, 124, 30, ID_LOGUSE);
+            child(main, "STATIC", "", 0x80, 410, 146, 572, 20, ID_LOGTEXT, small);
 
             // Information
-            child(main, "BUTTON", "This computer", 7, 400, 186, 600, 506, 6, bold);
-            child(main, "EDIT", "", 0x0080_0000 | 0x4 | 0x800 | 0x0020_0000 | 0x0010_0000 | 0x40, 416, 212, 570, 466, ID_INFO, font);
+            let info = child(main, "EDIT", "", 0x4 | 0x800 | 0x0020_0000 | 0x0010_0000 | 0x40, INFO.left + 8, INFO.top + 6, INFO.width() - 14, INFO.height() - 12, ID_INFO, font);
+            style::field(info);
 
             // Power
-            child(main, "BUTTON", "Restart", 0x0001_0000, 706, 702, 140, 32, ID_RESTART, font);
-            child(main, "BUTTON", "Shut down", 0x0001_0000, 856, 702, 140, 32, ID_SHUTDOWN, font);
+            button(main, "Restart", 706, 664, 140, 36, ID_RESTART);
+            button(main, "Shut down", 856, 664, 140, 36, ID_SHUTDOWN);
 
             *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { main, volumes: vec![], tools: list });
             // A folder chosen in an earlier session on this computer is used again.
@@ -955,7 +1090,6 @@ mod ui {
             }
             autoload_drivers();
             refresh(main);
-            ShowWindow(main, if env::is_winpe() { 3 } else { 1 });
             let mut m = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };
             while GetMessageW(&mut m, 0, 0, 0) > 0 {
                 if IsDialogMessageW(main, &m) == 0 {

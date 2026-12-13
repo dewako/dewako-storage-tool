@@ -11,8 +11,8 @@ Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md). St
 > app's WebView2 window cannot run there: WinPE lacks the graphics components it needs,
 > and even with those DLLs added WebView2's browser process quits at once (exit status
 > 1002, test report 5a). The native window drives the same engine: disks, backup,
-> restore, archive verification, whole-disk clone, partition changes and interrupted
-> jobs. The `dsb` console remains for scripts.
+> restore, archive verification, whole-disk clone, partition changes (one at a time or
+> planned), deleted files and interrupted jobs. The `dsb` console remains for scripts.
 Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
 
 ## Architecture
@@ -105,24 +105,61 @@ was connected.
 
 ### The storage window (`DewakoRecovery.exe`)
 
-`winpe/src/bin/dewako-recovery.rs`: a plain Win32 window (user32/gdi32 only;
-comctl32 and comdlg32 are loaded when present, for the progress bar and file dialogs).
+`winpe/src/bin/dewako-recovery.rs`: a plain Win32 window (user32/gdi32 only; comdlg32 is
+loaded when present, for the file dialogs, and uxtheme for dark scroll bars).
 It calls the engine directly (`app_lib::backup::engine`, `app_lib::ops`), so the request
 checks are the app's own. Pages:
+
+Every change is confirmed in a warning that names the disk or partition and says what is
+lost; its default answer is No. Nothing has to be typed (the `dsb` console still asks for
+the words, as it has no dialogs).
 
 | Page | What it does | Confirmation |
 |---|---|---|
 | Disks | every disk and partition, protected disks marked | – |
 | Back up | whole disk to a `.dsb` archive, volumes locked offline, Zstandard / LZ4 / none, optional password, every chunk verified afterwards | a summary to accept; unencrypted archives are named as such |
-| Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, or verify the archive | type `ERASE DISK n` |
-| Clone | whole disk, Smart (used space) or Exact, verify, new identifiers | type `ERASE`, then accept a summary |
-| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID) | type `YES` (`PROTECTED` for system partitions), then accept a summary |
-| Interrupted jobs | continue a backup or restore from its journal; an interrupted clone is reported | – |
+| Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, or verify the archive | a warning with the plan |
+| Clone | whole disk, Smart (used space) or Exact, verify, new identifiers | a warning |
+| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID), check a file system (chkdsk, read-only) or check and repair it (`chkdsk /f /x`) | a warning; a stronger one for protected partitions |
+| Plan changes | a queue of changes with the disk drawn now and after: extend (moving the partitions in the way), resize, move, create, format, delete, label, letter. The engine is the desktop planner's ([PARTITION-ENGINE.md](PARTITION-ENGINE.md)) | a warning listing every step |
+| Recover files | lists deleted files that the file table of an NTFS, FAT32 or exFAT volume still names, filters them, and copies them to a volume on another disk. The source is only read; its own disk is refused as a destination | a question |
+| Interrupted jobs | continue a backup or restore from its journal; continue, verify or close an interrupted partition change; an interrupted clone is reported | a question |
 
 Progress, the engine's log lines and Cancel are at the bottom. The window cannot be
 closed while an operation runs. Passwords are read into zeroized memory, cleared from
 the window at once, and never logged. Partition-level clone and restore, the file
-browser, undelete, speed and SMART screens are only in the desktop app.
+browser, the deep scan by file type (PhotoRec), speed and SMART screens are only in the
+desktop app.
+
+**Moving partitions offline.** Windows is not running, so what the desktop app must refuse
+on the Windows disk is possible here: typically, extending C: over the recovery partition
+that follows it. Limits that apply only here:
+
+* A partition holding Windows or its startup files is not moved on an **MBR** disk: its
+  startup record holds the position. On GPT it is found by ID; this was not tested with a
+  real Windows installation.
+* A volume whose Windows is **hibernated or was shut down with Fast Startup** is not
+  resized, moved or repaired.
+* The partition holding the **log folder** cannot be moved, formatted or deleted: the
+  journal must stay readable. It can be another partition of the same disk. A clone or restore
+  onto the disk that holds it is refused.
+* After a **recovery partition** moved, run `reagentc /disable`, then `reagentc /enable` in
+  Windows, which keeps a note of its place. EFI and reserved partitions are not moved.
+
+### The look
+
+The launcher and the storage window look like the desktop app: its colours from `App.css`, the
+sidebar with a card per drive in that drive's accent, tabs, rounded cards, disks drawn as rows
+of partitions, light and dark themes, and warnings as popups over the dimmed window. WinPE has
+no web engine, so this is drawn by `winpe/src/style.rs` (shapes with smooth edges into a
+bitmap, text with GDI, standard controls subclassed or owner-drawn) and
+`winpe/src/recovery_look.rs` (the window's own parts). What differs: no animations, icons in
+one colour, and the layout, written for 1024x768, is scaled to the screen instead of reflowing.
+
+![The storage window in WinPE](screenshots/winpe-disks.png)
+
+WinPE ships Segoe UI without its regular weight, which made all text italic; the windows use
+its Semilight there, and the launcher points message boxes and title bars at it too.
 
 ## Hardware Diagnostics in WinPE
 
@@ -211,7 +248,7 @@ boot.wim is loaded into RAM. Measured values are in the test report; plan for at
 ## Limitations
 
 * The desktop (WebView2) app does not run in WinPE; the native storage window covers
-  whole-disk backup, restore, clone and partition changes, not every screen of the app.
+  whole-disk backup, restore, clone, partition changes and deleted files, not every screen of the app.
 * WinPE mounts the computer's disks. A restore interrupted late can leave a mountable
   volume that a reboot into WinPE then changes; resuming is refused (safely) and the
   restore must be started again.

@@ -65,14 +65,30 @@ export function diskName(d: Pick<Disk, "number" | "model" | "size">) {
 
 export function Popup({ onClose, children, close = "Close", wide = false }: { onClose: () => void; children: React.ReactNode; close?: string; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!ref.current?.open) ref.current?.showModal();
+    // Enter alone must never be the answer that erases something.
+    if (close === "Cancel") closeRef.current?.focus();
   }, []);
   return (
     <dialog ref={ref} className={wide ? "popup wide" : "popup"} onClose={onClose}>
       {children}
-      <button type="button" onClick={onClose}>{close}</button>
+      <button type="button" ref={closeRef} onClick={onClose}>{close}</button>
     </dialog>
+  );
+}
+
+/** The warning before something is erased. Only its red button goes on; Cancel has the focus. */
+export function Warning({ title, children, proceed, onProceed, onCancel }: {
+  title: string; children: React.ReactNode; proceed: string; onProceed: () => void; onCancel: () => void;
+}) {
+  return (
+    <Popup onClose={onCancel} close="Cancel">
+      <h2>⚠ {title}</h2>
+      {children}
+      <button type="button" className="danger" onClick={onProceed}>{proceed}</button>
+    </Popup>
   );
 }
 

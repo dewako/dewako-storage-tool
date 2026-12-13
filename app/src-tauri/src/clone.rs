@@ -129,7 +129,7 @@ fn check_pair(
         _ => {}
     }
     if !confirm.trim().eq_ignore_ascii_case("erase") {
-        return Err("Type ERASE to confirm.".into());
+        return Err("The clone was not confirmed.".into());
     }
     let freeze = src["system"].as_bool() == Some(false);
     Ok(Pair {
@@ -937,7 +937,7 @@ fn check_partitions(layout: &Value, r: &PartitionRequest) -> Result<PartitionPai
         ));
     }
     if !r.confirm.trim().eq_ignore_ascii_case("erase") {
-        return Err("Type ERASE to confirm.".into());
+        return Err("The clone was not confirmed.".into());
     }
     let volume = |p: &Value| p["volume"].as_str().filter(|v| !v.is_empty()).map(String::from);
     let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());

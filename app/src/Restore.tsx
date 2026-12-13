@@ -1,11 +1,11 @@
-// The restore wizard: archive → what to restore → destination → plan → typed
+// The restore wizard: archive → what to restore → destination → plan → warning
 // confirmation → progress → verification. The engine re-checks every safety rule
 // before writing; this screen shows what it found.
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  ArchiveInfo, Disk, Issues, JobPanel, Popup, Verification, diskName, errText, mb, useJob, when,
+  ArchiveInfo, Disk, Issues, JobPanel, Popup, Warning, Verification, diskName, errText, mb, useJob, when,
 } from "./backupShared";
 
 type ScopeKind = "disk" | "partitions" | "layout-only";
@@ -34,12 +34,10 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
   const [letters, setLetters] = useState(true);
   const [plan, setPlan] = useState<PlanView | null>(null);
   const [planErr, setPlanErr] = useState("");
-  const [typed, setTyped] = useState("");
-  const [sure, setSure] = useState(false);
+  const [warn, setWarn] = useState(false);
   const [startErr, setStartErr] = useState("");
   const [interrupted, setInterrupted] = useState<any[]>([]);
   const [resumeOf, setResumeOf] = useState<any | null>(null);
-  const [resumeTyped, setResumeTyped] = useState("");
   const job = useJob(() => { loadInterrupted(); if (path) loadTargets(path); });
   const running = !!job?.running;
 
@@ -109,18 +107,19 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
 
   const makePlan = async () => {
     if (!request) return;
-    setPlan(null); setPlanErr(""); setTyped(""); setSure(false);
+    setPlan(null); setPlanErr(""); setWarn(false);
     try { setPlan(await invoke<PlanView>("restore_plan", { request })); } catch (e) { setPlanErr(errText(e)); }
   };
   useEffect(() => { if (step === 3) makePlan(); }, [step]);
 
   const start = async () => {
-    setStartErr("");
-    try { await invoke("restore_start", { request, confirm: typed }); setTyped(""); setSure(false); }
+    setStartErr(""); setWarn(false);
+    // The warning popup is the confirmation; the engine still checks for its phrase.
+    try { await invoke("restore_start", { request, confirm: plan?.confirm ?? "" }); }
     catch (e) { setStartErr(errText(e)); }
   };
   const resume = async () => {
-    try { await invoke("restore_resume", { id: resumeOf.id }); setResumeOf(null); setResumeTyped(""); }
+    try { await invoke("restore_resume", { id: resumeOf.id }); setResumeOf(null); }
     catch (e) { setErr(errText(e)); setResumeOf(null); }
   };
   const forget = async (id: string) => {
@@ -129,7 +128,6 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
 
   const canGo = [archiveProblems.length === 0, true, destProblems.length === 0, false];
   const result = job?.kind === "restore" && job.finished ? job.result : null;
-  const resumePhrase = resumeOf ? (resumeOf.request?.scope?.scope === "partitions" ? "OVERWRITE" : "ERASE") + ` DISK ${resumeOf.request?.target}` : "";
 
   return (
     <section className="restore">
@@ -266,12 +264,16 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
                   </tbody>
                 </table>
                 <Issues warnings={plan.warnings} notes={plan.patches} />
-                <label className="choice"><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} /> I understand that what is listed above will be overwritten and cannot be recovered.</label>
-                <label>Type <code>{plan.confirm}</code> to confirm <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></label>
                 <div className="row">
                   <button onClick={makePlan}>Check again</button>
-                  <button className="primary danger" disabled={!sure || typed.trim() !== plan.confirm || running} onClick={start}>Restore now</button>
+                  <button className="primary danger" disabled={running} onClick={() => setWarn(true)}>Restore now…</button>
                 </div>
+                {warn && (
+                  <Warning title={`Overwrite ${diskName(target)}?`} proceed="Overwrite and restore" onProceed={start} onCancel={() => setWarn(false)}>
+                    <p><b>This will be overwritten and cannot be recovered:</b></p>
+                    <ul className="issues">{plan.overwritten.map((o) => <li key={o} className="sev-error">{o}</li>)}</ul>
+                  </Warning>
+                )}
                 {startErr && <p className="sev-error">{startErr}</p>}
               </>
             )}
@@ -301,8 +303,8 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
           <h3>Continue the restore</h3>
           <p>To disk {resumeOf.request?.target} ({resumeOf.target_model}) from {resumeOf.request?.archive}</p>
           <p className="sev-info">The destination is checked to be the same disk; what was already written is read back and compared before writing continues.</p>
-          <label>Type <code>{resumePhrase}</code> <input value={resumeTyped} onChange={(e) => setResumeTyped(e.target.value)} autoComplete="off" /></label>
-          <div className="row"><button className="primary danger" disabled={resumeTyped.trim() !== resumePhrase} onClick={resume}>Continue writing</button></div>
+          <p className="sev-warning">What the restore has not yet replaced on this disk will be overwritten.</p>
+          <div className="row"><button className="primary danger" onClick={resume}>Continue writing</button></div>
         </Popup>
       )}
     </section>

@@ -547,6 +547,21 @@ struct Last {
 
 static LAST: Mutex<Option<Last>> = Mutex::new(None);
 
+/// Files handled so far and to handle, while a recovery runs; (0, 0) otherwise.
+static PROGRESS: Mutex<(u32, u32)> = Mutex::new((0, 0));
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_progress(done: u32, total: u32) {
+    *PROGRESS.lock().unwrap_or_else(|p| p.into_inner()) = (done, total);
+}
+pub fn progress() -> (u32, u32) {
+    *PROGRESS.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// Stops a running recovery after the file it is copying.
+pub fn stop() {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn last() -> std::sync::MutexGuard<'static, Option<Last>> {
     LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -599,6 +614,7 @@ pub struct Restored {
     folder: String,
     saved: u32,
     failed: Vec<String>,
+    stopped: bool,
 }
 
 #[tauri::command(async)]
@@ -627,9 +643,17 @@ pub fn undelete_recover(
         folder: shown,
         saved: 0,
         failed: Vec::new(),
+        stopped: false,
     };
     let listing = &scanned.listing;
-    for id in ids {
+    STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    let total = ids.len() as u32;
+    for (n, id) in ids.into_iter().enumerate() {
+        set_progress(n as u32, total);
+        if STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            done.stopped = true;
+            break;
+        }
         let i = id as usize;
         let (Some(file), Some(data)) = (listing.files.get(i), listing.data.get(i)) else {
             continue;
@@ -639,6 +663,7 @@ pub fn undelete_recover(
             Err(e) => done.failed.push(format!("{}: {e}", file.name)),
         }
     }
+    set_progress(0, 0);
     Ok(done)
 }
 

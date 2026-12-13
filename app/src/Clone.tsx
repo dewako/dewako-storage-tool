@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AdminButton } from "./Imaging";
 import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
+import { Warning } from "./backupShared";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
 type Drive = { id: number; name: string; size: number };
@@ -55,7 +56,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const [disks, setDisks] = useState<Disk[]>([]);
   const [target, setTarget] = useState("");
   const [sourcePart, setSourcePart] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [warn, setWarn] = useState(false);
   const [newId, setNewId] = useState(true);
   const [verify, setVerify] = useState(true);
   const [cloneMode, setCloneMode] = useState<CloneMode>("smart");
@@ -116,17 +117,22 @@ export function CloneDrive({ drive }: { drive: Drive }) {
     ? chosenDisk && `Disk ${chosenDisk.number} (${chosenDisk.model})`
     : chosenPart && `${partName(chosenPart.part)} on Disk ${chosenPart.disk.number}`;
   const targetDisk = mode === "disk" ? chosenDisk : chosenPart?.disk;
-  const ready = !problem && confirm.trim().toUpperCase() === "ERASE";
+
+  /** What the warning lists as lost: the partitions on the target. */
+  const lost = (mode === "disk" ? chosenDisk?.partitions ?? [] : chosenPart ? [chosenPart.part] : []).map(partName);
 
   function switchMode(next: Mode) {
     setMode(next);
     if (next === "partition" && cloneMode === "update") setCloneMode("smart");
     setTarget("");
-    setConfirm("");
+    setWarn(false);
   }
 
   async function start() {
+    setWarn(false);
     setMessage("Checking…");
+    // The warning popup is the confirmation; the engine still checks for the word.
+    const confirm = "ERASE";
     try {
       if (mode === "image") {
         await invoke("start_image", { source: drive.id, folder: folder.trim() });
@@ -146,7 +152,6 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         });
       }
       setMessage("");
-      setConfirm("");
     } catch (e) {
       setMessage(String(e));
     }
@@ -180,7 +185,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
           <div className="row">
             <label>
               How to copy
-              <select value={cloneMode} onChange={(e) => { setCloneMode(e.currentTarget.value as CloneMode); setTarget(""); setConfirm(""); }}>
+              <select value={cloneMode} onChange={(e) => { setCloneMode(e.currentTarget.value as CloneMode); setTarget(""); }}>
                 {(mode === "disk" ? ["smart", "exact", "update"] : ["smart", "exact"]).map((m) => (
                   <option key={m} value={m}>{MODES[m as CloneMode]}</option>
                 ))}
@@ -229,7 +234,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         {mode === "partition" && (
           <label>
             Source partition
-            <select value={sourcePart} onChange={(e) => { setSourcePart(e.currentTarget.value); setTarget(""); setConfirm(""); }}>
+            <select value={sourcePart} onChange={(e) => { setSourcePart(e.currentTarget.value); setTarget(""); }}>
               <option value="">Choose…</option>
               {source?.partitions?.map((p) => (
                 <option key={key(source, p)} value={key(source, p)}>Partition {p.number}: {partName(p)}</option>
@@ -240,7 +245,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         <div className="row">
           <label>
             {mode === "disk" ? "Target drive" : "Target partition"}
-            <select value={target} onChange={(e) => { setTarget(e.currentTarget.value); setConfirm(""); }}>
+            <select value={target} onChange={(e) => { setTarget(e.currentTarget.value); }}>
               <option value="">Choose…</option>
               {mode === "disk"
                 ? others.map((d) => {
@@ -319,12 +324,21 @@ export function CloneDrive({ drive }: { drive: Drive }) {
         </label>
         {targetText && !problem && (
           <div className="row">
-            <label>
-              Type ERASE to wipe {targetText}
-              <input type="text" value={confirm} onChange={(e) => setConfirm(e.currentTarget.value)} />
-            </label>
-            <button disabled={!ready || busy} onClick={start}>Start clone</button>
+            <button disabled={busy} onClick={() => setWarn(true)}>Start clone…</button>
           </div>
+        )}
+        {warn && targetText && !problem && (
+          <Warning title={`Erase ${targetText}?`} proceed="Erase it and clone" onProceed={start} onCancel={() => setWarn(false)}>
+            <p>
+              <b>Everything on {targetText} will be replaced</b> with a copy of {drive.name}. This cannot be undone.
+            </p>
+            {!!lost.length && (
+              <>
+                <p>This will be lost:</p>
+                <ul className="issues">{lost.map((l) => <li key={l} className="sev-error">{l}</li>)}</ul>
+              </>
+            )}
+          </Warning>
         )}
         </>}
         {message && <div>{message}</div>}

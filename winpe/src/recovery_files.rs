@@ -1,0 +1,227 @@
+//! The recovery window's "Recover files" page: lists files deleted from an NTFS, FAT32
+//! or exFAT volume that its file table still names, and copies the chosen ones to a
+//! volume on another disk. The same engine as the app's Recovery tab
+//! (`app_lib::ops::undelete_*`); the source volume is only ever opened for reading, and
+//! nothing can be saved to the disk the files were deleted from.
+use super::*;
+
+/// The most files shown at once; "Recover all listed" still takes every match.
+const SHOWN: usize = 3000;
+
+#[derive(Default)]
+pub(super) struct Found {
+    /// The volumes in the two drop-down lists: (disk, letter).
+    sources: Vec<(u64, String)>,
+    targets: Vec<(u64, String)>,
+    /// What the last search found, and the volume it was made on.
+    files: Vec<Value>,
+    from: Option<(u64, String)>,
+    /// The indexes into `files` that match the filter.
+    matching: Vec<usize>,
+}
+
+pub(super) enum Outcome {
+    Listed(Vec<Value>, (u64, String)),
+    Restored(Value),
+}
+
+static RESULT: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
+
+/// Every volume with a letter, as (disk, letter, text for the list, can be written to).
+fn volumes(disks: &[Value]) -> Vec<(u64, String, String, bool)> {
+    let mut out = Vec::new();
+    for d in disks {
+        for p in d["partitions"].as_array().into_iter().flatten() {
+            let (Some(letter), Some(disk)) = (p["letter"].as_str().filter(|l| !l.is_empty()), d["number"].as_u64()) else { continue };
+            let free = p["free"].as_u64().map(|f| format!(", {} free", gb(f))).unwrap_or_default();
+            out.push((
+                disk,
+                letter.to_string(),
+                format!("{letter}:  {}  {}  {}{free}  –  disk {disk}, {}", p["label"].as_str().unwrap_or(""), p["fs"].as_str().unwrap_or(""), gb(p["size"].as_u64().unwrap_or(0)), d["model"].as_str().unwrap_or("").trim()),
+                d["readonly"] != true && d["system"] != true,
+            ));
+        }
+    }
+    out
+}
+
+/// Fills both lists after the disks were read. A finished search stays.
+pub(super) fn fill() {
+    let disks = with(|s| s.disks.clone()).unwrap_or_default();
+    let all = volumes(&disks);
+    let targets: Vec<_> = all.iter().filter(|v| v.3).collect();
+    let keep = |id, old: Option<Vec<(u64, String)>>, new: Vec<(u64, String)>| {
+        let was = combo_sel(id).and_then(|i| old.and_then(|o| o.get(i).cloned()));
+        was.and_then(|w| new.iter().position(|n| *n == w)).unwrap_or(0)
+    };
+    let of = |v: &(u64, String, String, bool)| (v.0, v.1.clone());
+    let a = keep(ID_F_FROM, with(|s| s.found.sources.clone()), all.iter().map(of).collect());
+    let mut b = keep(ID_F_TO, with(|s| s.found.targets.clone()), targets.iter().map(|v| of(v)).collect());
+    // Saving is only possible to another disk, so one is chosen to begin with.
+    let from = all.get(a).map(|v| v.0);
+    if targets.get(b).map(|v| v.0) == from {
+        b = targets.iter().position(|v| Some(v.0) != from).unwrap_or(b);
+    }
+    combo_fill(ID_F_FROM, &all.iter().map(|v| v.2.clone()).collect::<Vec<_>>(), a);
+    combo_fill(ID_F_TO, &targets.iter().map(|v| v.2.clone()).collect::<Vec<_>>(), b);
+    with(|s| {
+        s.found.sources = all.iter().map(of).collect();
+        s.found.targets = targets.iter().map(|v| of(v)).collect();
+    });
+    filter();
+}
+
+fn file_line(f: &Value) -> String {
+    format!("[{}]  {}  {}\\{}", f["condition"].as_str().unwrap_or("?"), gb_or_kb(f["size"].as_u64().unwrap_or(0)), f["folder"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""))
+}
+
+fn gb_or_kb(b: u64) -> String {
+    if b < 1_000_000 { format!("{} KB", b.div_ceil(1000)) } else { gb(b) }
+}
+
+/// The files whose folder or name contains `text`, whatever its case.
+fn matches(files: &[Value], text: &str) -> Vec<usize> {
+    let want = text.trim().to_lowercase();
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| want.is_empty() || format!("{}\\{}", f["folder"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or("")).to_lowercase().contains(&want))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Lists the files that match the "contains" box.
+pub(super) fn filter() {
+    let want = text(ID_F_FILTER);
+    let Some((lines, total, all, from)) = with(|s| {
+        let m = matches(&s.found.files, &want);
+        let lines: Vec<String> = m.iter().take(SHOWN).map(|&i| file_line(&s.found.files[i])).collect();
+        let total = m.len();
+        s.found.matching = m;
+        (lines, total, s.found.files.len(), s.found.from.clone())
+    }) else {
+        return;
+    };
+    list_fill(ID_F_LIST, &lines);
+    set_text(
+        ID_F_COUNT,
+        &match from {
+            None => "Nothing searched yet.".into(),
+            Some((_, l)) => {
+                format!("{all} deleted files are still recorded on {l}:, {total} match{}", if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() })
+            }
+        },
+    );
+}
+
+fn chosen(id: i32, list: fn(&Found) -> &Vec<(u64, String)>) -> Option<(u64, String)> {
+    let i = combo_sel(id)?;
+    with(|s| list(&s.found).get(i).cloned()).flatten()
+}
+
+pub(super) fn search() {
+    if busy() {
+        return;
+    }
+    let Some((disk, letter)) = chosen(ID_F_FROM, |f| &f.sources) else {
+        return error("Choose the volume the files were deleted from. A volume without a drive letter needs one first (Partitions, Assign a drive letter).");
+    };
+    with(|s| s.found = Found { sources: std::mem::take(&mut s.found.sources), targets: std::mem::take(&mut s.found.targets), ..Found::default() });
+    filter();
+    begin(Active::Files, &format!("Looking for deleted files on {letter}:"));
+    *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    std::thread::spawn(move || {
+        let r = ops::undelete_scan(disk as u32, &letter).map(|f| Outcome::Listed(f, (disk, letter)));
+        *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+    });
+}
+
+/// Recovers the selected files, or every file that matches.
+pub(super) fn recover(all: bool) {
+    if busy() {
+        return;
+    }
+    let picked = list_selected(ID_F_LIST);
+    let Some((from, files)) = with(|s| {
+        let f = &s.found;
+        let take = |m: &usize| f.files.get(*m).map(|v| (v["id"].as_u64().unwrap_or(0) as u32, v["size"].as_u64().unwrap_or(0)));
+        let files: Vec<(u32, u64)> = if all { f.matching.iter().filter_map(take).collect() } else { picked.iter().filter_map(|&i| f.matching.get(i)).filter_map(take).collect() };
+        f.from.clone().map(|from| (from, files))
+    })
+    .flatten() else {
+        return error("Press Find deleted files first.");
+    };
+    if files.is_empty() {
+        return error("Select files in the list first (Ctrl or Shift for several), or use Recover all listed.");
+    }
+    let Some((disk, letter)) = chosen(ID_F_TO, |f| &f.targets) else {
+        return error("There is no volume to save to. Connect a USB drive, then press Refresh on the Disks page.");
+    };
+    if disk == from.0 {
+        return error("Save to a volume on ANOTHER disk: writing to the disk the files were deleted from can destroy them. Connect a USB drive, then press Refresh on the Disks page.");
+    }
+    let bytes: u64 = files.iter().map(|f| f.1).sum();
+    if !warn(&format!("Recover {} deleted files?\n\nUp to {} from {}: are copied to {letter}:\\Dewako_Recovered. {}: is only read.", files.len(), gb_or_kb(bytes), from.1, from.1), "Recover") {
+        return;
+    }
+    begin(Active::Files, &format!("Recovering {} files from {}:", files.len(), from.1));
+    *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    std::thread::spawn(move || {
+        let ids = files.into_iter().map(|f| f.0).collect();
+        let r = ops::undelete_recover(from.0 as u32, &from.1, ids, &letter).map(Outcome::Restored);
+        *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+    });
+}
+
+pub(super) fn tick() {
+    let Some(r) = RESULT.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        let (done, total) = ops::undelete_progress();
+        return if total > 0 {
+            status(&format!("Recovering: {done} of {total} files"), Some(f64::from(done) * 100.0 / f64::from(total)));
+        } else {
+            status("Reading the file table. This can take a few minutes.", None);
+        };
+    };
+    match r {
+        Ok(Outcome::Listed(files, from)) => {
+            let n = files.len();
+            with(|s| (s.found.files, s.found.from) = (files, Some(from)));
+            end(&if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact.") }, false);
+        }
+        Ok(Outcome::Restored(r)) => {
+            let failed = r["failed"].as_array().cloned().unwrap_or_default();
+            for f in failed.iter().take(200) {
+                log(&format!("  not recovered: {}", f.as_str().unwrap_or("")));
+            }
+            let stopped = if r["stopped"] == true { "Stopped. " } else { "" };
+            end(&format!("{stopped}{} files were saved to {}. {} could not be read. Open them to check their content.", r["saved"], r["folder"].as_str().unwrap_or(""), failed.len()), r["saved"] == 0);
+        }
+        Err(e) => end(&format!("It failed: {e}"), true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes_are_offered_by_disk_and_protected_ones_not_as_targets() {
+        let disks = [
+            json!({"number": 0, "model": "Inside", "readonly": false, "system": false, "partitions": [
+                {"letter": "C", "label": "Windows", "fs": "NTFS", "size": 1u64 << 38, "free": 1u64 << 30}, {"letter": "", "fs": "FAT32", "size": 1}]}),
+            json!({"number": 1, "model": "Recovery USB", "readonly": false, "system": true, "partitions": [{"letter": "D", "fs": "FAT32", "size": 1u64 << 33, "free": null}]}),
+        ];
+        let v = volumes(&disks);
+        assert_eq!(v.iter().map(|v| (v.0, v.1.as_str(), v.3)).collect::<Vec<_>>(), [(0, "C", true), (1, "D", false)]);
+        assert!(v[0].2.contains("free") && v[0].2.contains("Inside"));
+    }
+
+    #[test]
+    fn the_filter_looks_in_folders_and_names() {
+        let files = [json!({"folder": "Users\\Ann\\Pictures", "name": "Beach.JPG", "size": 5}), json!({"folder": "Temp", "name": "x.tmp", "size": 2_000_000})];
+        assert_eq!(matches(&files, "pictures\\beach"), [0]);
+        assert_eq!(matches(&files, " .tmp "), [1]);
+        assert_eq!(matches(&files, "").len(), 2);
+        assert!(file_line(&files[0]).contains("1 KB"));
+    }
+}

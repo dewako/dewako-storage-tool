@@ -39,6 +39,13 @@ pub struct VPart {
     pub bins: Vec<u64>,
     pub bin_bytes: u64,
     pub planned: bool,
+    /// It holds an installed Windows or its startup files.
+    #[serde(default)]
+    pub windows: bool,
+    /// Windows on it is hibernated, or was shut down with Fast Startup: the saved
+    /// session expects the disk exactly as it left it.
+    #[serde(default)]
+    pub hibernated: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -62,6 +69,9 @@ pub struct VDisk {
     pub reserved: Vec<(u64, u64)>,
     /// Drive letters in use anywhere on the computer.
     pub used_letters: Vec<String>,
+    /// Why the disk is only read (a dynamic disk, a Storage Spaces member), or "".
+    #[serde(default)]
+    pub managed: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -202,11 +212,18 @@ pub fn simulate(base: &VDisk, ops: &[Op]) -> Plan {
     if disk.system {
         plan.issues.push(Issue::error(
             "disk-system",
-            "This disk holds Windows or its boot files, so it is locked. Changing it would need a restart into an offline environment, which this version does not provide.",
+            if crate::environment::is_winpe() {
+                "This is the disk the recovery media runs from, so it is locked."
+            } else {
+                "This disk holds Windows or its boot files, so it is locked. Start the computer from the recovery media to change it."
+            },
         ));
     }
     if disk.readonly {
         plan.issues.push(Issue::error("disk-readonly", "This disk is read-only."));
+    }
+    if !disk.managed.is_empty() {
+        plan.issues.push(Issue::error("disk-managed", disk.managed.clone()));
     }
     if !disk.table_ok {
         plan.issues.push(Issue::error("table-damaged", "The partition table has errors (see the analysis), so nothing will be changed until it is repaired."));
@@ -328,6 +345,9 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
                 .into(),
         );
         s.reboot = true;
+    }
+    if p.hibernated && matches!(op, Op::Resize { .. } | Op::Move { .. }) {
+        issue!("hibernated", HIBERNATED.into());
     }
     match op {
         Op::Delete { .. } => {
@@ -464,8 +484,18 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
             if p.logical {
                 issue!("logical", "Logical partitions inside an extended partition cannot be moved here.".into());
             }
-            if !p.ordinary {
+            if p.kind == "Recovery" {
+                // Often the only thing between C: and free space. Its type, IDs and
+                // attributes move with its table entry.
+                s.protected = true;
+                s.consequences.push("Windows notes where its recovery environment is. After this move, open a command prompt as administrator in Windows and run \"reagentc /disable\", then \"reagentc /enable\".".into());
+            } else if !p.ordinary {
                 issue!("protected", format!("Protected {} partitions are not moved.", p.kind));
+            }
+            if p.windows && disk.style == "MBR" {
+                issue!("move-windows-mbr", "Windows starts from this partition, and on an MBR disk its startup record holds the partition's position: moved, it would no longer start.".into());
+            } else if p.windows {
+                s.consequences.push("Windows is on this partition. On a GPT disk its startup record finds it by ID, not by position, so it should still start; have a backup all the same.".into());
             }
             if *offset == p.offset {
                 issue!("move-same", "It is already there.".into());
@@ -527,6 +557,60 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
         Op::Create { .. } => unreachable!(),
     }
     s
+}
+
+pub const HIBERNATED: &str = "Windows on this partition is hibernated, or was shut down with Fast Startup, and expects it unchanged. Start Windows, hold Shift while choosing Shut down, then try again.";
+
+/// Space a partition can go in, MiB aligned: (offset, length), in disk order.
+pub fn free_regions(d: &VDisk) -> Vec<(u64, u64)> {
+    let taken: Vec<(u64, u64)> = d.parts.iter().map(|p| (p.offset, p.length)).chain(d.reserved.iter().copied()).collect();
+    super::table::gaps(d.usable, &taken, MIB)
+}
+
+fn find<'a>(d: &'a VDisk, key: &str) -> Result<&'a VPart, String> {
+    d.parts.iter().find(|p| p.key == key).ok_or_else(|| "That partition is not on this disk.".into())
+}
+
+/// The operations that grow a partition into the nearest free space after it, first
+/// moving the partitions in between to the far end of that space.
+pub fn extend_into_free(d: &VDisk, key: &str) -> Result<Vec<Op>, String> {
+    let p = find(d, key)?;
+    let end = p.offset + p.length;
+    let (at, length) = free_regions(d)
+        .into_iter()
+        .find(|r| r.0 + r.1 > end)
+        .ok_or("There is no unallocated space after this partition. Make some by shrinking or deleting a partition after it.")?;
+    if d.reserved.iter().any(|r| r.0 >= end && r.0 < at) {
+        return Err("An extended partition lies between this one and the free space, and it cannot be moved.".into());
+    }
+    let mut between: Vec<&VPart> = d.parts.iter().filter(|q| q.offset >= end && q.offset < at).collect();
+    between.sort_by_key(|q| q.offset);
+    let mut limit = at + length;
+    let mut ops = Vec::new();
+    for q in between.into_iter().rev() {
+        limit = limit.checked_sub(q.length).ok_or("There is not enough room to move the partitions in between.")? / MIB * MIB;
+        if limit <= q.offset {
+            return Err("There is not enough unallocated space to move the partitions in between.".into());
+        }
+        ops.push(Op::Move { key: q.key.clone(), offset: limit });
+    }
+    ops.push(Op::Resize { key: key.into(), length: limit - p.offset });
+    Ok(ops)
+}
+
+/// A move to the far end of the free space directly after a partition (`later`), or to
+/// the start of the free space directly before it.
+pub fn move_to_edge(d: &VDisk, key: &str, later: bool) -> Result<Op, String> {
+    let p = find(d, key)?;
+    let end = p.offset + p.length;
+    // Free regions start and end on 1 MB boundaries, partitions need not.
+    let region = free_regions(d).into_iter().find(|r| {
+        if later { r.0 >= end && r.0 - end < MIB } else { r.0 + r.1 <= p.offset && p.offset - (r.0 + r.1) < MIB }
+    });
+    let Some((at, length)) = region else {
+        return Err(format!("There is no unallocated space directly {} this partition.", if later { "after" } else { "before" }));
+    };
+    Ok(Op::Move { key: key.into(), offset: if later { (at + length - p.length) / MIB * MIB } else { at } })
 }
 
 /// Used bytes past `length` from the start of `p`, from its allocation map.
@@ -676,7 +760,8 @@ mod tests {
         d.parts[0].kind = "Recovery".into();
         let p = simulate(&d, &[Op::Delete { key: "p1".into() }]);
         assert!(p.valid && p.protected);
-        assert!(!simulate(&d, &[Op::Move { key: "p1".into(), offset: 600 * MIB }]).valid);
+        d.parts[0].kind = "EFI system".into();
+        assert!(errors(&simulate(&d, &[Op::Move { key: "p1".into(), offset: 400 * MIB }])).contains(&"protected"));
 
         let mut d = disk();
         d.parts[0].locked = true;
@@ -695,6 +780,75 @@ mod tests {
         let mut d = disk();
         d.table_ok = false;
         assert!(errors(&simulate(&d, &[Op::Label { key: "p1".into(), label: "x".into() }])).contains(&"table-damaged"));
+    }
+
+    #[test]
+    fn recovery_partitions_move_only_with_the_stronger_confirmation() {
+        let mut d = disk();
+        d.parts[0].ordinary = false;
+        d.parts[0].kind = "Recovery".into();
+        let p = simulate(&d, &[Op::Move { key: "p1".into(), offset: 400 * MIB }]);
+        assert!(p.valid && p.protected, "{:?}", errors(&p));
+        assert!(p.steps[0].consequences.iter().any(|c| c.contains("reagentc")));
+        d.parts[0].ordinary = true;
+        d.parts[0].kind = "Basic data".into();
+        assert!(!simulate(&d, &[Op::Move { key: "p1".into(), offset: 400 * MIB }]).protected);
+    }
+
+    #[test]
+    fn windows_partitions_stay_put_on_mbr_and_when_hibernated() {
+        let up = [Op::Move { key: "p1".into(), offset: 400 * MIB }];
+        let mut d = disk();
+        d.parts[0].windows = true;
+        assert!(simulate(&d, &up).valid, "GPT finds it by ID");
+        d.style = "MBR".into();
+        assert!(errors(&simulate(&d, &up)).contains(&"move-windows-mbr"));
+        let mut d = disk();
+        d.parts[0].hibernated = true;
+        assert!(errors(&simulate(&d, &up)).contains(&"hibernated"));
+        assert!(errors(&simulate(&d, &[Op::Resize { key: "p1".into(), length: 400 * MIB }])).contains(&"hibernated"));
+        assert!(simulate(&d, &[Op::Label { key: "p1".into(), label: "x".into() }]).valid);
+    }
+
+    #[test]
+    fn managed_disks_are_refused() {
+        let mut d = disk();
+        d.managed = "This is a dynamic disk.".into();
+        assert!(errors(&simulate(&d, &[Op::Delete { key: "p1".into() }])).contains(&"disk-managed"));
+    }
+
+    #[test]
+    fn extending_moves_the_partitions_in_the_way() {
+        // Windows' usual layout: C:, then recovery straight after it, then free space.
+        let mut d = disk();
+        d.parts[1].offset = 501 * MIB;
+        d.parts[1].length = 300 * MIB + 512 * 7;
+        let ops = extend_into_free(&d, "p1").unwrap();
+        let last = (2048 * MIB - 16896) / MIB * MIB;
+        let to = (last - d.parts[1].length) / MIB * MIB;
+        assert_eq!(ops, vec![Op::Move { key: "p2".into(), offset: to }, Op::Resize { key: "p1".into(), length: to - MIB }]);
+        let p = simulate(&d, &ops);
+        assert!(p.valid, "{:?}", errors(&p));
+        // Nothing in between: only the resize, up to the next partition.
+        let ops = extend_into_free(&disk(), "p1").unwrap();
+        assert_eq!(ops, vec![Op::Resize { key: "p1".into(), length: 1000 * MIB }]);
+        assert!(simulate(&disk(), &ops).valid);
+        // No space after the last one; an extended partition in between.
+        let mut full = disk();
+        full.parts[1].length = last - 1001 * MIB;
+        assert!(extend_into_free(&full, "p2").is_err());
+        let mut d = disk();
+        d.reserved = vec![(501 * MIB, 500 * MIB)];
+        assert!(extend_into_free(&d, "p1").unwrap_err().contains("extended partition"));
+    }
+
+    #[test]
+    fn moves_to_either_edge_of_the_free_space() {
+        assert_eq!(move_to_edge(&disk(), "p1", true).unwrap(), Op::Move { key: "p1".into(), offset: 501 * MIB });
+        assert_eq!(move_to_edge(&disk(), "p2", false).unwrap(), Op::Move { key: "p2".into(), offset: 501 * MIB });
+        let p = simulate(&disk(), &[move_to_edge(&disk(), "p2", true).unwrap()]);
+        assert!(p.valid, "{:?}", errors(&p));
+        assert!(move_to_edge(&disk(), "p1", false).is_err());
     }
 
     #[test]

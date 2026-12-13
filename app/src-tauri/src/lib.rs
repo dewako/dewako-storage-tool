@@ -66,6 +66,11 @@ pub mod ops {
         crate::partition::apply_partition(r)
     }
 
+    /// Whether a layout's partition type is ordinary data; any other is protected.
+    pub fn ordinary_partition(kind: &str) -> bool {
+        crate::partition::ordinary(kind)
+    }
+
     /// What the running partition change is doing: {"step", "seconds"}.
     pub fn partition_step() -> Option<Value> {
         crate::partition::partition_step()
@@ -74,6 +79,88 @@ pub mod ops {
     /// exFAT resizes that were interrupted, each with its undo record.
     pub fn exfat_pending() -> Value {
         serde_json::to_value(crate::native::exfat_pending()).unwrap_or(Value::Null)
+    }
+
+    /// chkdsk on a drive letter: read-only, or repairing. Blocks until done.
+    pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
+        crate::partition::check_volume(letter, repair)
+    }
+
+    /// The planner, for a queue of changes: the layout of a disk as `planner::VDisk`,
+    /// which `plan_simulate` applies operations (`planner::Op`) to without writing.
+    pub fn plan_base(disk: u32) -> Result<Value, String> {
+        serde_json::to_value(crate::storage::engine::analyze_disk(disk)?.vdisk).map_err(|e| e.to_string())
+    }
+
+    pub fn plan_simulate(base: &Value, ops: &[Value]) -> Result<Value, String> {
+        serde_json::to_value(crate::storage::planner::simulate(&parse(base)?, &parse::<Vec<_>>(&ops.into())?)).map_err(|e| e.to_string())
+    }
+
+    /// Where partitions can go on a planner layout: [offset, length] pairs.
+    pub fn plan_free(layout: &Value) -> Vec<(u64, u64)> {
+        parse(layout).map(|d| crate::storage::planner::free_regions(&d)).unwrap_or_default()
+    }
+
+    /// Grow a partition into the nearest free space after it, moving what is between.
+    pub fn plan_extend(layout: &Value, key: &str) -> Result<Vec<Value>, String> {
+        crate::storage::planner::extend_into_free(&parse(layout)?, key)?.iter().map(|o| serde_json::to_value(o).map_err(|e| e.to_string())).collect()
+    }
+
+    /// Move a partition to the far end of the free space after it, or the start of the
+    /// free space before it.
+    pub fn plan_move_to_edge(layout: &Value, key: &str, later: bool) -> Result<Value, String> {
+        serde_json::to_value(crate::storage::planner::move_to_edge(&parse(layout)?, key, later)?).map_err(|e| e.to_string())
+    }
+
+    /// Starts a plan; it runs on its own thread. Everything is checked again first.
+    pub fn plan_execute(disk: u32, id: String, ops: &[Value], confirm: String) -> Result<String, String> {
+        crate::storage::engine::plan_execute(disk, id, parse(&ops.into())?, confirm)
+    }
+
+    pub fn plan_status() -> Value {
+        serde_json::to_value(crate::storage::engine::plan_status()).unwrap_or(Value::Null)
+    }
+
+    pub fn plan_pause() {
+        crate::storage::engine::plan_pause()
+    }
+
+    /// Interrupted plan steps: {record, assessment, active}.
+    pub fn operations_open() -> Value {
+        serde_json::to_value(crate::storage::engine::open_operations()).unwrap_or(Value::Null)
+    }
+
+    /// "resume" (runs on its own thread), "verify", "restore-entry" or "dismiss".
+    pub fn operation_recover(id: String, action: String) -> Result<String, String> {
+        crate::storage::engine::operation_recover(id, action)
+    }
+
+    /// Deleted files the file table of volume `letter` still names: {id, folder, name,
+    /// size, condition}. Only reads.
+    pub fn undelete_scan(disk: u32, letter: &str) -> Result<Vec<Value>, String> {
+        crate::undelete::undelete_scan(disk, format!("{letter}:"), String::new())?.iter().map(|f| serde_json::to_value(f).map_err(|e| e.to_string())).collect()
+    }
+
+    /// Copies files of the last scan to `Dewako_Recovered` on volume `to`, which must be
+    /// on another disk: {folder, saved, failed, stopped}. Blocks until done.
+    pub fn undelete_recover(disk: u32, letter: &str, ids: Vec<u32>, to: &str) -> Result<Value, String> {
+        // Checked before the folder is made, so nothing is ever written to the source disk.
+        crate::recovery::destination(disk, &format!("{to}:\\"))?;
+        let folder = format!("{to}:\\Dewako_Recovered");
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create {folder}: {e}"))?;
+        serde_json::to_value(crate::undelete::undelete_recover(disk, format!("{letter}:"), ids, folder)?).map_err(|e| e.to_string())
+    }
+
+    pub fn undelete_progress() -> (u32, u32) {
+        crate::undelete::progress()
+    }
+
+    pub fn undelete_stop() {
+        crate::undelete::stop()
+    }
+
+    fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
+        serde_json::from_value(v.clone()).map_err(|e| format!("Bad request: {e}"))
     }
 
     /// Puts back what an interrupted exFAT resize changed.

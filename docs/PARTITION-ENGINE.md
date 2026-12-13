@@ -258,11 +258,27 @@ No measurements on a physical disk are given, because no destructive test was ru
   was refused, the extend by 4 GB took 2.1 s, the file system grew with the partition, and a 3 MB file read
   back the same.
 
+## Recovery partitions, Windows partitions and the journal
+
+- **Recovery partitions** (GPT type de94bba4-…, MBR 0x27) can be moved, as protected partitions: the entry keeps
+  its type, unique ID, name and attributes. EFI system and reserved partitions are not moved.
+- `planner::extend_into_free` queues what "extend C:" usually needs: move every partition between it and the
+  nearest free space to the far end of that space, then grow. `move_to_edge` moves to either end of a gap.
+- A partition holding Windows or its startup files is refused for a move on an **MBR** disk (`move-windows-mbr`).
+- NTFS whose `hiberfil.sys` starts with `HIBR` (hibernation, Fast Startup) is refused for resize and move.
+- **Dynamic disks and Storage Spaces members** are refused by the planner too (`disk-managed`); before, only the
+  single-change path checked it.
+- A plan that would take away the volume its own journal is on is refused before it starts.
+- Tested: the planner unit tests; `real_extend_over_recovery` on a 10 GB virtual disk laid out like a laptop
+  (EFI, MSR, 4 GB "Windows", recovery right after it, free space), **with the journal on that same Windows
+  volume**: the recovery partition moved, the volume grew to 9.4 GB, every file of both was byte-identical,
+  the recovery entry kept its IDs and attributes, and chkdsk was clean.
+
 ## Not supported
 
-- **No WinPE or boot-time mode.** Operations that need the volume offline, such as moving the Windows volume
-  or any volume with open files, are refused with an explanation; they are not scheduled for a restart. The
-  Windows (system) disk stays locked as before.
+- **No boot-time mode.** Operations that need the volume offline, such as moving the Windows volume or any
+  volume with open files, are refused in Windows with an explanation; they are not scheduled for a restart.
+  Start the computer from the recovery media to do them ([WINPE.md](WINPE.md), Plan changes).
 - **FAT12/16/32 cannot shrink or grow.** That needs the FAT rebuilt. They can be moved.
 - **exFAT with TexFAT (two FATs) or vendor allocation entries** is refused for resizing, as is a volume
   marked dirty. Check it with Windows first.

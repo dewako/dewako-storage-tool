@@ -84,8 +84,8 @@ volume, timings and unreadable ranges. From there:
    Options: verify after restoring, assign drive letters.
 4. **Plan and confirm** — the engine's plan: the exact disk (model, size, sector size,
    serial), everything that will be overwritten, bytes, table handling, boot-sector
-   updates, warnings. Restore is enabled only after ticking the box and typing
-   `ERASE DISK n` (whole disk, layout) or `OVERWRITE DISK n` (partitions). The engine
+   updates, warnings. **Restore now** opens a warning that lists what will be overwritten; only its
+   red button starts the restore. The engine
    re-checks the disk's identity and every rule again just before writing.
 
 The result names the verification level reached: chunks read back and compared, the
@@ -104,8 +104,8 @@ dsb backup  --disk N --to <file.dsb> [--parts OFFSET,...] [--every-sector]
 dsb resume  [ID]
 ```
 
-Passwords are read without echo. `restore` shows the plan and asks for the same typed
-confirmation as the app. `backup` from the command line is offline (volumes locked).
+Passwords are read without echo. `restore` shows the plan and asks to type
+`ERASE DISK n` (whole disk, layout) or `OVERWRITE DISK n` (partitions). `backup` from the command line is offline (volumes locked).
 
 ## What was reused from the existing app
 

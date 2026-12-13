@@ -2,7 +2,7 @@ Dewako Storage Suite - recovery environment (WinPE x64)
 =======================================================
 
 The Dewako desktop starts by itself. Nothing is changed on any disk until you choose an
-operation, pick its target and type the confirmation it asks for.
+operation, pick its target and accept the warning that says what will be lost.
 
 FIRST: choose a log folder
   X: is a RAM disk and is emptied at every restart. Pick a real disk in "Log folder" and
@@ -12,7 +12,8 @@ FIRST: choose a log folder
   start until a folder is chosen. Passwords and recovery keys are never logged.
 
 Storage
-  Open Dewako Storage Suite   the full app (needs the WebView2 runtime on the media)
+  Open Dewako Storage Suite   disks, backup, restore, clone, partitions, planned
+                              changes, deleted files, interrupted jobs
   Storage console (dsb)       DSB backup, verify and restore from the command line
   Load storage driver         loads an .inf now (drvload), e.g. Intel RST/VMD, RAID
   Unlock BitLocker volume     manage-bde with a recovery password or password

@@ -181,6 +181,35 @@ pub fn analyze_disk(number: u32) -> Result<Analysis, String> {
     Ok(Analysis { disk: number, model: d["model"].as_str().unwrap_or("").to_string(), table, partitions, timings, vdisk })
 }
 
+/// Whether a mounted volume holds an installed Windows or its startup files.
+fn holds_windows(volume: &str) -> bool {
+    !volume.is_empty() && [r"Windows\System32\ntoskrnl.exe", "bootmgr", r"Boot\BCD"].iter().any(|f| std::path::Path::new(&format!("{volume}{f}")).is_file())
+}
+
+/// Whether the Windows on a volume is hibernated or shut down with Fast Startup: its
+/// hiberfil.sys then starts with "HIBR". Otherwise the header is blank or says "wake".
+pub(crate) fn hibernated(volume: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    !volume.is_empty()
+        && File::open(format!("{volume}hiberfil.sys")).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && head.eq_ignore_ascii_case(b"hibr")
+}
+
+/// The first operation that would take away the volume its own journal is written to.
+fn journal_in_the_way<'a>(base: &VDisk, ops: &'a [Op], dir: &std::path::Path) -> Option<&'a Op> {
+    let drive = dir.to_string_lossy().chars().next()?.to_string();
+    let home = base.parts.iter().find(|p| p.letter.eq_ignore_ascii_case(&drive))?;
+    ops.iter().find(|op| {
+        op.key() == home.key
+            && match op {
+                Op::Move { .. } | Op::Delete { .. } | Op::Format { .. } | Op::Letter { .. } | Op::Unletter { .. } => true,
+                Op::Resize { .. } => home.fs != "NTFS", // NTFS stays mounted
+                _ => false,
+            }
+    })
+}
+
 fn vdisk(d: &Value, table: &Table, parts: &[PartAnalysis]) -> VDisk {
     let j = |p: &PartAnalysis| {
         d["partitions"].as_array().into_iter().flatten().find(|q| q["offset"].as_u64() == Some(p.entry.offset)).cloned().unwrap_or(Value::Null)
@@ -199,6 +228,7 @@ fn vdisk(d: &Value, table: &Table, parts: &[PartAnalysis]) -> VDisk {
         readonly: d["readonly"].as_bool() != Some(false),
         table_ok: !table.has_errors(),
         reserved: table.containers.clone(),
+        managed: d["managed"].as_str().unwrap_or("").to_string(),
         used_letters: sys::used_letters(),
         parts: parts
             .iter()
@@ -223,6 +253,8 @@ fn vdisk(d: &Value, table: &Table, parts: &[PartAnalysis]) -> VDisk {
                     bins: a.map(|a| a.bins.iter().map(|b| b * p.fs.cluster).collect()).unwrap_or_default(),
                     bin_bytes: a.map_or(0, |a| a.bin_clusters * p.fs.cluster),
                     planned: false,
+                    windows: holds_windows(&p.volume),
+                    hibernated: p.fs.kind == FsKind::Ntfs && hibernated(&p.volume),
                 }
             })
             .collect(),
@@ -882,6 +914,9 @@ pub fn plan_execute(disk: u32, id: String, ops: Vec<Op>, confirm: String) -> Res
     if !ok {
         return Err("The plan was not confirmed.".into());
     }
+    if let Some(op) = journal_in_the_way(&base, &ops, &crate::environment::data_dir()?) {
+        return Err(format!("Logs and operation journals are kept on the partition the plan would {}. They must stay readable while it runs: choose a log folder on another partition first.", op.name()));
+    }
     let plan_id = opjournal::new_id();
     STOP.store(false, Ordering::Relaxed);
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -1006,6 +1041,58 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(0), "chkdsk {root}: {text}");
         println!("    chkdsk {} clean", &root[..2]);
+    }
+
+    /// The usual Windows layout on a virtual disk: C:, a recovery partition right after
+    /// it, then free space. C: is extended over the recovery partition's old place, with
+    /// the journal kept on C: itself, as on a computer with one disk. Every file must
+    /// read back the same. Run elevated:
+    /// `DEWAKO_EXTEND_DISK=n cargo test --release --lib real_extend_over_recovery -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_extend_over_recovery() {
+        let n: u32 = std::env::var("DEWAKO_EXTEND_DISK").expect("DEWAKO_EXTEND_DISK").parse().unwrap();
+        let a = analyze_disk(n).unwrap();
+        assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
+        let find = |d: &VDisk, kind: &str| d.parts.iter().filter(|p| p.kind == kind).max_by_key(|p| p.length).expect(kind).clone();
+        let (c, r) = (find(&a.vdisk, "Basic data"), find(&a.vdisk, "Recovery"));
+        assert!(c.windows, "the stand-in Windows is recognised");
+        let hash = |offset: u64| -> Vec<(String, blake3::Hash)> {
+            let target = Target { disk: n, number: part(n, offset).number, offset, windows_id: a.vdisk.windows_id.clone() };
+            let (volume, _) = native::volume_on(&target).expect("mounted");
+            let mut files: Vec<_> = std::fs::read_dir(format!("{volume}data")).unwrap().map(|f| f.unwrap().path()).collect();
+            files.sort();
+            files.iter().map(|f| (f.file_name().unwrap().to_string_lossy().into(), blake3::hash(&std::fs::read(f).unwrap()))).collect()
+        };
+        let (files_c, files_r) = (hash(c.offset), hash(r.offset));
+        assert!(files_c.len() > 10 && files_r.len() > 10);
+
+        // With the logs on the partition that moves, the plan is refused before anything.
+        let ops = planner::extend_into_free(&a.vdisk, &c.key).unwrap();
+        println!("{ops:?}");
+        if !r.letter.is_empty() {
+            unsafe { std::env::set_var("DEWAKO_DATA_DIR", format!("{}:\\DewakoSuite", r.letter)) };
+            let e = plan_execute(n, a.vdisk.id.clone(), ops.clone(), "protected".into()).unwrap_err();
+            assert!(e.contains("log folder"), "{e}");
+        }
+        assert!(plan_execute(n, a.vdisk.id.clone(), ops.clone(), "yes".into()).unwrap_err().contains("not confirmed"));
+        unsafe { std::env::set_var("DEWAKO_DATA_DIR", format!("{}:\\DewakoSuite", c.letter)) };
+        plan_execute(n, a.vdisk.id.clone(), ops, "protected".into()).unwrap();
+        let s = wait_for_plan();
+        println!("{}", s.log.join("\n"));
+        assert!(s.finished, "{:?}", s.error);
+        assert!(std::path::Path::new(&format!("{}:\\DewakoSuite\\operations", c.letter)).is_dir(), "the journal was on the disk itself");
+
+        let after = analyze_disk(n).unwrap();
+        let (c2, r2) = (find(&after.vdisk, "Basic data"), find(&after.vdisk, "Recovery"));
+        println!("C: {} -> {} MB; recovery at {} -> {} MB", c.length >> 20, c2.length >> 20, r.offset >> 20, r2.offset >> 20);
+        assert!(c2.length > c.length && c2.letter == c.letter && r2.offset > r.offset && c2.offset + c2.length == r2.offset);
+        let entry = |x: &Analysis, o: u64| x.partitions.iter().find(|p| p.entry.offset == o).unwrap().entry.clone();
+        let (e1, e2) = (entry(&a, r.offset), entry(&after, r2.offset));
+        assert_eq!((e1.type_id, e1.unique, e1.attributes, e1.name, e1.length), (e2.type_id, e2.unique, e2.attributes, e2.name, e2.length));
+        assert_eq!(hash(c2.offset), files_c);
+        assert_eq!(hash(r2.offset), files_r);
+        chkdsk(&format!("{}:\\", c2.letter));
     }
 
     /// The whole engine on a disposable virtual disk of 4 GB, initialised as GPT and

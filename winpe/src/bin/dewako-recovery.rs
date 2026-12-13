@@ -2,9 +2,10 @@
 //!
 //! WinPE cannot run the WebView2 storage app (see docs/WINPE.md), so this is a plain
 //! Win32 window over the same engine: disks, backup, restore, archive verification,
-//! whole-disk clone, partition changes and interrupted jobs. Every request goes through
-//! the engine's own checks and typed confirmations (ERASE, ERASE DISK n, YES /
-//! PROTECTED), exactly as in the app and in `dsb`. Nothing starts by itself, and no
+//! whole-disk clone, partition changes (one at a time, or planned as a queue with a
+//! preview), file system checks, deleted files and interrupted jobs. Every request goes through
+//! the engine's own checks, exactly as in the app and in `dsb`, after a warning that
+//! names the disk and what is lost, with No as its default answer. Nothing starts by itself, and no
 //! disk is written because it was connected.
 //!
 //! Passwords are read from the edit control into zeroized memory, passed to the engine
@@ -33,6 +34,17 @@ mod ui {
     use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
     use std::sync::Mutex;
     use zeroize::{Zeroize, Zeroizing};
+
+    #[path = "../../recovery_plan.rs"]
+    mod plan;
+    #[path = "../../recovery_files.rs"]
+    mod files;
+    #[path = "../../recovery_look.rs"]
+    mod look;
+    #[path = "../../style.rs"]
+    #[allow(dead_code)] // shared with the launcher
+    mod style;
+    use style::{place, px, DrawItem, Rect};
 
     type Hwnd = isize;
 
@@ -72,7 +84,6 @@ mod ui {
         fn DispatchMessageW(m: *const Msg) -> isize;
         fn IsDialogMessageW(h: Hwnd, m: *const Msg) -> i32;
         fn PostQuitMessage(code: i32);
-        fn MessageBoxW(h: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
         fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
         fn SetWindowTextW(h: Hwnd, t: *const u16) -> i32;
         fn GetWindowTextW(h: Hwnd, t: *mut u16, n: i32) -> i32;
@@ -80,13 +91,13 @@ mod ui {
         fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
         fn EnableWindow(h: Hwnd, on: i32) -> i32;
         fn LoadCursorW(inst: isize, name: usize) -> isize;
-        fn GetSysColorBrush(index: i32) -> isize;
         fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
+        fn GetDlgCtrlID(h: Hwnd) -> i32;
         fn SetTimer(h: Hwnd, id: usize, ms: u32, f: *const c_void) -> usize;
-    }
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
+        fn InvalidateRect(h: Hwnd, r: *const Rect, erase: i32) -> i32;
+        fn GetClientRect(h: Hwnd, r: *mut Rect) -> i32;
+        fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+        fn ScreenToClient(h: Hwnd, p: *mut [i32; 2]) -> i32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -100,12 +111,13 @@ mod ui {
     }
 
     static MAIN: AtomicIsize = AtomicIsize::new(0);
-    static FONT: AtomicIsize = AtomicIsize::new(0);
-    static BOLD: AtomicIsize = AtomicIsize::new(0);
 
     // ------------------------------------------------------------ control ids
-    const NAV: i32 = 10; // 10..16
-    const PAGES: [&str; 6] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Interrupted jobs"];
+    const NAV: i32 = 10; // 10..18
+    const PAGES: [&str; 8] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Plan changes", "Recover files", "Interrupted jobs"];
+    const PAGE_PLAN: usize = 5;
+    const PAGE_FILES: usize = 6;
+    const PAGE_JOBS: usize = 7;
 
     const ID_DATA: i32 = 20;
     const ID_STATUS: i32 = 30;
@@ -114,7 +126,10 @@ mod ui {
     const ID_LOG: i32 = 33;
 
     const ID_D_REFRESH: i32 = 100;
-    const ID_D_TEXT: i32 = 101;
+    const ID_D_CARDS: i32 = 101;
+
+    const ID_SIDE: i32 = 900; // 900..906
+    const ID_THEME: i32 = 910;
 
     const ID_B_DISK: i32 = 200;
     const ID_B_PATH: i32 = 201;
@@ -140,8 +155,6 @@ mod ui {
     const ID_R_PLAN: i32 = 311;
     const ID_R_CHECK: i32 = 312;
     const ID_R_PLANTEXT: i32 = 313;
-    const ID_R_PHRASE: i32 = 314;
-    const ID_R_CONFIRM: i32 = 315;
     const ID_R_START: i32 = 316;
 
     const ID_C_SRC: i32 = 400;
@@ -149,7 +162,6 @@ mod ui {
     const ID_C_MODE: i32 = 402;
     const ID_C_VERIFY: i32 = 403;
     const ID_C_NEWID: i32 = 404;
-    const ID_C_CONFIRM: i32 = 405;
     const ID_C_START: i32 = 406;
 
     const ID_P_DISK: i32 = 500;
@@ -161,17 +173,44 @@ mod ui {
     const ID_P_LABEL: i32 = 506;
     const ID_P_LETTER: i32 = 507;
     const ID_P_STYLE: i32 = 508;
-    const ID_P_CONFIRM: i32 = 509;
     const ID_P_APPLY: i32 = 510;
     const ID_P_HELP: i32 = 511;
+    const ID_P_MAP: i32 = 512;
+
+    const ID_F_FROM: i32 = 800;
+    const ID_F_FIND: i32 = 801;
+    const ID_F_FILTER: i32 = 802;
+    const ID_F_COUNT: i32 = 803;
+    const ID_F_LIST: i32 = 804;
+    const ID_F_TO: i32 = 805;
+    const ID_F_SOME: i32 = 806;
+    const ID_F_ALL: i32 = 807;
+
+    const ID_Q_DISK: i32 = 700;
+    const ID_Q_NOW: i32 = 701;
+    const ID_Q_AFTER: i32 = 702;
+    const ID_Q_LIST: i32 = 703;
+    const ID_Q_ACT: i32 = 704;
+    const ID_Q_SIZE: i32 = 705;
+    const ID_Q_FS: i32 = 706;
+    const ID_Q_LABEL: i32 = 707;
+    const ID_Q_LETTER: i32 = 708;
+    const ID_Q_ADD: i32 = 709;
+    const ID_Q_QUEUE: i32 = 710;
+    const ID_Q_TEXT: i32 = 711;
+    const ID_Q_REMOVE: i32 = 712;
+    const ID_Q_CLEAR: i32 = 713;
+    const ID_Q_RUN: i32 = 715;
+    const ID_Q_HINT: i32 = 716;
 
     const ID_J_REFRESH: i32 = 600;
     const ID_J_LIST: i32 = 601;
     const ID_J_PW: i32 = 602;
     const ID_J_CONTINUE: i32 = 603;
     const ID_J_TEXT: i32 = 604;
+    const ID_J_CLOSE: i32 = 605;
 
-    const ACTIONS: [(&str, &str); 10] = [
+    const ACTIONS: [(&str, &str); 12] = [
         ("initialize", "Initialize a blank disk (GPT or MBR)"),
         ("create", "Create a partition in the selected unallocated space"),
         ("format", "Format the selected partition"),
@@ -179,9 +218,11 @@ mod ui {
         ("letter", "Assign a drive letter"),
         ("unletter", "Remove the drive letter"),
         ("label", "Change the volume label"),
-        ("resize", "Resize the selected NTFS partition"),
-        ("split", "Split a new partition off the selected NTFS partition"),
+        ("resize", "Resize the selected partition (NTFS, exFAT)"),
+        ("split", "Split a new partition off the selected one (NTFS, exFAT)"),
         ("online", "Bring the disk online (an offline copy gets a disk ID of its own)"),
+        ("check", "Check the file system (read-only)"),
+        ("repair", "Check the file system and repair it"),
     ];
 
     #[derive(Clone, Copy, PartialEq)]
@@ -191,6 +232,10 @@ mod ui {
         Job,
         Clone,
         Partition,
+        /// A queue of partition changes, or an interrupted one being continued.
+        Plan,
+        /// Listing or recovering deleted files.
+        Files,
     }
 
     struct State {
@@ -199,6 +244,8 @@ mod ui {
         /// The partitions listed on the Partitions page, in list order.
         parts: Vec<Value>,
         jobs: Vec<Value>,
+        planning: plan::Planning,
+        found: files::Found,
         /// The archive opened on the Restore page.
         archive: Option<String>,
         active: Active,
@@ -206,7 +253,7 @@ mod ui {
         last_phase: String,
     }
     static STATE: Mutex<Option<State>> = Mutex::new(None);
-    static PART_RESULT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+    static PART_RESULT: Mutex<Option<Result<String, String>>> = Mutex::new(None);
 
     fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
         STATE.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(f)
@@ -281,6 +328,11 @@ mod ui {
         }
     }
 
+    fn combo_select(id: i32, i: usize) {
+        // SAFETY: CB_SETCURSEL on our own combo box.
+        unsafe { SendMessageW(item(id), 0x14E, i, 0) };
+    }
+
     fn combo_sel(id: i32) -> Option<usize> {
         // SAFETY: CB_GETCURSEL on our own combo box.
         let i = unsafe { SendMessageW(item(id), 0x147, 0, 0) };
@@ -305,21 +357,70 @@ mod ui {
         (i >= 0).then_some(i as usize)
     }
 
-    fn message(text: &str, kind: u32) -> i32 {
-        let (t, c) = (w(text), w(env::PRODUCT));
-        // SAFETY: NUL-terminated strings; our window owns the box.
-        unsafe { MessageBoxW(main_hwnd(), t.as_ptr(), c.as_ptr(), kind) }
+    fn list_select(id: i32, i: usize) {
+        // SAFETY: LB_SETCURSEL on our own list box.
+        unsafe { SendMessageW(item(id), 0x186, i, 0) };
+    }
+
+    /// The selected rows of a list that allows several.
+    fn list_selected(id: i32) -> Vec<usize> {
+        let h = item(id);
+        // SAFETY: LB_GETSELCOUNT, then LB_GETSELITEMS into a buffer of that many i32.
+        unsafe {
+            let n = SendMessageW(h, 0x190, 0, 0).max(0) as usize;
+            let mut b = vec![0i32; n];
+            let got = SendMessageW(h, 0x191, n, b.as_mut_ptr() as isize).max(0) as usize;
+            b.truncate(got);
+            b.into_iter().map(|i| i as usize).collect()
+        }
+    }
+
+    fn redraw(id: i32) {
+        // SAFETY: our own control, all of it.
+        unsafe { InvalidateRect(item(id), std::ptr::null(), 1) };
+    }
+
+    /// A size field: empty is None. Says so and returns Err if it is not a whole number.
+    fn megabytes(id: i32) -> Result<Option<u64>, ()> {
+        let t = text(id);
+        if t.trim().is_empty() {
+            return Ok(None);
+        }
+        t.trim().parse().map(Some).map_err(|_| error("Type the size as a whole number of megabytes."))
+    }
+
+    /// A popup's title is the text's own first paragraph when it is short, else `title`.
+    fn split<'a>(text: &'a str, title: &'a str) -> (&'a str, &'a str) {
+        match text.split_once("\n\n") {
+            Some((a, b)) if a.chars().count() < 70 && !a.contains('\n') => (a, b),
+            _ => (title, text),
+        }
+    }
+
+    /// Says something: `kind` 0x10 error, 0x30 warning, 0x40 information.
+    fn message(text: &str, kind: u32) {
+        let (title, body) = split(text, match kind {
+            0x10 => "That did not work",
+            0x30 => "Please note",
+            _ => "Done",
+        });
+        style::popup(main_hwnd(), kind, title, body, None);
     }
     fn error(text: &str) {
         message(text, 0x10);
     }
     fn ask(text: &str) -> bool {
-        message(text, 0x34) == 6 // MB_YESNO | MB_ICONWARNING -> IDYES
+        warn(text, "Proceed")
+    }
+    /// The warning before something changes; true only for the red `proceed` button.
+    fn warn(text: &str, proceed: &str) -> bool {
+        let (title, body) = split(text, "Please confirm");
+        style::popup(main_hwnd(), 0x30, title, body, Some(proceed))
     }
 
     fn log(line: &str) {
         let h = item(ID_LOG);
-        let t = w(&format!("{line}\r\n"));
+        let t = w(&format!("{}\r\n", line.replace("\r\n", "\n").replace('\n', "\r\n")));
         // SAFETY: append at the end of our own edit control (EM_SETSEL, EM_REPLACESEL).
         unsafe {
             let n = GetWindowTextLengthW(h);
@@ -333,12 +434,9 @@ mod ui {
     }
 
     fn status(line: &str, percent: Option<f64>) {
-        set_text(ID_STATUS, line);
-        let bar = item(ID_BAR);
-        if bar != 0 {
-            // SAFETY: PBM_SETPOS on our own progress bar (range 0..1000).
-            unsafe { SendMessageW(bar, 0x402, percent.map_or(0, |p| (p * 10.0).clamp(0.0, 1000.0) as usize), 0) };
-        }
+        // The whole text is in the log; here its first paragraph is enough.
+        set_text(ID_STATUS, line.split("\n\n").next().unwrap_or(line));
+        look::set_percent(percent);
     }
 
     // ------------------------------------------------------------ disks
@@ -409,32 +507,20 @@ mod ui {
     fn refresh_disks() {
         status("Reading the disks...", None);
         let disks: Vec<Value> = ops::layout().as_array().cloned().unwrap_or_default();
-        let mut t = String::new();
-        for d in &disks {
-            t += &disk_line(d);
-            t += "\r\n";
-            if let Some(why) = offline_text(d) {
-                t += &format!("      {why}\r\n");
-            }
-            for r in rows(d) {
-                t += &format!("      {}\r\n", row_line(&r));
-            }
-            t += "\r\n";
-        }
-        if disks.is_empty() {
-            t = "No disks found. Load a storage driver in the launcher if the computer's disks are missing.".into();
-        }
-        set_text(ID_D_TEXT, &t);
         let lines: Vec<String> = disks.iter().map(disk_line).collect();
         let keep = |id: i32| combo_sel(id).unwrap_or(0);
-        let (b, r, cs, cd, p) = (keep(ID_B_DISK), keep(ID_R_DISK), keep(ID_C_SRC), keep(ID_C_DST), keep(ID_P_DISK));
+        let (b, r, cs, cd, p, q) = (keep(ID_B_DISK), keep(ID_R_DISK), keep(ID_C_SRC), keep(ID_C_DST), keep(ID_P_DISK), keep(ID_Q_DISK));
         combo_fill(ID_B_DISK, &lines, b);
         combo_fill(ID_R_DISK, &lines, r);
         combo_fill(ID_C_SRC, &lines, cs);
         combo_fill(ID_C_DST, &lines, if lines.len() > 1 && cd == cs { (cs + 1) % lines.len() } else { cd });
         combo_fill(ID_P_DISK, &lines, p);
+        combo_fill(ID_Q_DISK, &lines, q);
         with(|s| s.disks = disks);
         fill_partitions();
+        plan::load();
+        files::fill();
+        look::disks_changed();
         data_line();
         status("Ready.", None);
     }
@@ -623,14 +709,16 @@ mod ui {
             Active::Partition => {
                 if let Some(r) = PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()).take() {
                     match r {
-                        Ok(()) => end("The partition change is done.", false),
-                        Err(e) => end(&format!("The partition change failed: {e}"), true),
+                        Ok(text) => end(&text, false),
+                        Err(e) => end(&format!("It failed: {e}"), true),
                     }
                     return;
                 }
                 let step = ops::partition_step().map(|s| format!("{} ({} s)", s["step"].as_str().unwrap_or(""), s["seconds"])).unwrap_or_else(|| "Working".into());
                 status(&format!("Partition change – {step}"), None);
             }
+            Active::Plan => plan::tick(),
+            Active::Files => files::tick(),
         }
     }
 
@@ -659,6 +747,19 @@ mod ui {
             }
             Active::Partition => {
                 message("A partition change cannot be stopped half way: it is finished first.", 0x40);
+            }
+            Active::Plan => {
+                if ask("Pause at the next checked point?\n\nOnly moving a partition can be paused; any other step is finished first. The volume being moved cannot be used until the move is continued from Interrupted jobs.") {
+                    ops::plan_pause();
+                    log("  Pause requested.");
+                }
+            }
+            Active::Files => {
+                if ops::undelete_progress().1 == 0 {
+                    message("Reading the file table cannot be stopped. It only reads, and it ends by itself.", 0x40);
+                } else if ask("Stop after the file being copied? Files already recovered are kept.") {
+                    ops::undelete_stop();
+                }
             }
             Active::None => {}
         }
@@ -791,7 +892,6 @@ mod ui {
             }
         }
         set_text(ID_R_PLANTEXT, "");
-        set_text(ID_R_PHRASE, "Type the confirmation shown after Check plan:");
     }
 
     fn opened_archive() -> Option<String> {
@@ -832,8 +932,9 @@ mod ui {
         })
     }
 
-    fn restore_plan() {
-        let Some(req) = restore_request() else { return };
+    /// Checks the restore asked for and shows what it would do. Returns that text and the
+    /// phrase the engine wants to see before it starts.
+    fn restore_plan(req: RestoreRequest) -> Option<(String, String)> {
         match engine::restore_plan(req) {
             Ok(p) => {
                 let mut t = format!("Writes {} in {} chunks to {} ({}). Replaced: {}", gb(p.bytes), p.chunks, p.target_model.trim(), gb(p.target_size), if p.overwritten.is_empty() { "nothing (blank disk)".into() } else { p.overwritten.join("; ") });
@@ -841,12 +942,13 @@ mod ui {
                     t += &format!("\r\nWarning: {wn}");
                 }
                 set_text(ID_R_PLANTEXT, &t);
-                set_text(ID_R_PHRASE, &format!("Type {} to restore:", p.confirm));
                 log(&format!("Restore plan: {}", t.replace("\r\n", " | ")));
+                Some((t, p.confirm))
             }
             Err(e) => {
                 set_text(ID_R_PLANTEXT, "");
                 error(&e);
+                None
             }
         }
     }
@@ -856,13 +958,20 @@ mod ui {
             return;
         }
         let Some(req) = restore_request() else { return };
-        let typed = text(ID_R_CONFIRM);
+        if disk_at(ID_R_DISK).is_some_and(|d| holds_logs(&d)) {
+            return;
+        }
         let target = req.target;
+        let Some((plan, phrase)) = restore_plan(req.clone()) else { return };
+        let disk = disk_at(ID_R_DISK).map(|d| disk_line(&d)).unwrap_or_default();
+        if !warn(&format!("Erase disk {target} and restore?\n\n{disk}\n\nEVERYTHING on disk {target} is replaced. This cannot be undone.\n\n{plan}"), "Overwrite and restore") {
+            return;
+        }
         begin(Active::Job, &format!("Restore to disk {target}"));
-        if let Err(e) = engine::restore_start(req, typed) {
+        // The warning is the confirmation; the engine still checks for its phrase.
+        if let Err(e) = engine::restore_start(req, phrase) {
             end(&format!("The restore did not start: {e}"), true);
         }
-        set_text(ID_R_CONFIRM, "");
     }
 
     fn restore_check_archive() {
@@ -876,6 +985,17 @@ mod ui {
         }
     }
 
+    /// Whether a disk holds the folder for logs and journals, which must outlive whatever
+    /// is done to the disk. Says so when it does.
+    fn holds_logs(d: &Value) -> bool {
+        let home = env::data_dir().ok().and_then(|p| p.to_string_lossy().chars().next()).map(|c| c.to_ascii_uppercase().to_string());
+        let on_it = home.is_some() && d["partitions"].as_array().into_iter().flatten().any(|p| p["letter"].as_str() == home.as_deref());
+        if on_it {
+            error(&format!("Disk {} holds the log folder ({}:), which is needed to continue after an interruption. Choose a log folder on another disk on the start screen first.", d["number"], home.unwrap_or_default()));
+        }
+        on_it
+    }
+
     // ------------------------------------------------------------ clone
 
     fn clone_start() {
@@ -883,19 +1003,17 @@ mod ui {
             return;
         }
         let (Some(s), Some(t)) = (disk_at(ID_C_SRC), disk_at(ID_C_DST)) else { return error("Choose both disks.") };
-        let exact = combo_sel(ID_C_MODE) == Some(1);
-        let confirm = text(ID_C_CONFIRM);
-        if !confirm.trim().eq_ignore_ascii_case("erase") {
-            return error("Type ERASE in the box to confirm that everything on the target disk is replaced.");
+        if holds_logs(&t) {
+            return;
         }
-        let summary = format!("Copy\n  {}\nonto\n  {}?\n\nEVERYTHING on disk {} is replaced. This cannot be undone.", disk_line(&s), disk_line(&t), t["number"]);
-        if !ask(&summary) {
+        let exact = combo_sel(ID_C_MODE) == Some(1);
+        let summary = format!("Erase disk {} and clone?\n\nFrom:  {}\nOnto:  {}\n\nEVERYTHING on disk {} is replaced. This cannot be undone.", t["number"], disk_line(&s), disk_line(&t), t["number"]);
+        if !warn(&summary, "Erase it and clone") {
             return;
         }
         let (src, dst) = (s["number"].as_u64().unwrap_or(0) as u32, t["number"].as_u64().unwrap_or(0) as u32);
         begin(Active::Clone, &format!("Clone disk {src} to disk {dst}"));
-        let r = ops::clone_start(src, dst, t["id"].as_str().unwrap_or("").into(), confirm, checked(ID_C_NEWID), checked(ID_C_VERIFY), if exact { "exact" } else { "smart" });
-        set_text(ID_C_CONFIRM, "");
+        let r = ops::clone_start(src, dst, t["id"].as_str().unwrap_or("").into(), "ERASE".into(), checked(ID_C_NEWID), checked(ID_C_VERIFY), if exact { "exact" } else { "smart" });
         if let Err(e) = r {
             end(&format!("The clone did not start: {e}"), true);
         }
@@ -921,6 +1039,7 @@ mod ui {
         });
         set_text(ID_P_FREE, &free.unwrap_or_default());
         with(|s| s.parts = parts);
+        redraw(ID_P_MAP);
     }
 
     fn partition_apply() {
@@ -945,17 +1064,14 @@ mod ui {
                 None => return error("Select a partition in the list first."),
             }
         };
-        let size_text = text(ID_P_SIZE);
-        let size_mb: Option<u64> = if size_text.trim().is_empty() {
-            None
-        } else {
-            match size_text.trim().parse() {
-                Ok(v) => Some(v),
-                Err(_) => return error("Type the size as a whole number of megabytes."),
-            }
-        };
+        if matches!(action, "check" | "repair") {
+            return check_start(part.as_ref(), action == "repair");
+        }
+        let Ok(size_mb) = megabytes(ID_P_SIZE) else { return };
         let fs = ["NTFS", "exFAT", "FAT32"][combo_sel(ID_P_FS).unwrap_or(0).min(2)];
         let style = ["GPT", "MBR"][combo_sel(ID_P_STYLE).unwrap_or(0).min(1)];
+        // A protected partition (EFI system, recovery...): the warning says what it is.
+        let guarded = part.as_ref().is_some_and(|p| !ops::ordinary_partition(p["type"].as_str().unwrap_or("")));
         let request = json!({
             "action": action,
             "disk": d["number"],
@@ -967,29 +1083,51 @@ mod ui {
             "label": text(ID_P_LABEL).trim(),
             "letter": text(ID_P_LETTER).trim().trim_end_matches(':'),
             "style": style,
-            "confirm": text(ID_P_CONFIRM).trim(),
+            // The warning below is the confirmation; the engine still checks for the word.
+            "confirm": if guarded { "protected" } else { "yes" },
         });
         let what = match (&part, &region) {
-            (Some(p), _) => format!("{label}\n\nDisk {}, partition {}", d["number"], part_line(p)),
-            (None, Some(r)) => format!("{label}\n\nDisk {}, {}", d["number"], free_line(r)),
-            (None, None) => format!("{label}\n\n{}", disk_line(&d)),
+            (Some(p), _) => format!("{label}?\n\nDisk {}, partition {}", d["number"], part_line(p)),
+            (None, Some(r)) => format!("{label}?\n\nDisk {}, Unallocated, {} at {} MB", d["number"], gb(r["size"].as_u64().unwrap_or(0)), r["offset"].as_u64().unwrap_or(0) >> 20),
+            (None, None) => format!("{label}?\n\n{}", disk_line(&d)),
         };
-        let warn = match action {
-            "format" | "delete" | "initialize" => "\n\nThe data on it is lost.".to_string(),
+        let mut note = match action {
+            "format" | "delete" => "\n\nEVERY FILE on it is lost. This cannot be undone.".to_string(),
+            "initialize" => "\n\nEVERYTHING on this disk is lost. This cannot be undone.".to_string(),
+            "resize" | "split" => "\n\nHave a backup: a power cut during a resize can destroy data.".to_string(),
             "online" => match d["duplicate_of"].as_u64() {
                 Some(n) => format!("\n\nIt gets a new disk ID, so it is no longer an exact copy of disk {n}. Partitions and files stay."),
                 None => "\n\nPartitions and files stay.".into(),
             },
             _ => String::new(),
         };
-        if !ask(&format!("{what}{warn}\n\nApply this change now?")) {
+        if guarded {
+            note += "\n\nThis is a PROTECTED partition: the computer or its recovery tools may not start without it.";
+        }
+        if !ask(&format!("{what}{note}")) {
             return;
         }
-        set_text(ID_P_CONFIRM, "");
         begin(Active::Partition, &format!("Partition change: {action} on disk {}", d["number"]));
         *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
         std::thread::spawn(move || {
-            let r = ops::partition_apply(request);
+            let r = ops::partition_apply(request).map(|_| "The partition change is done.".to_string());
+            *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+        });
+    }
+
+    fn check_start(part: Option<&Value>, repair: bool) {
+        let Some(letter) = part.and_then(|p| p["letter"].as_str()).filter(|l| !l.is_empty()).map(String::from) else {
+            return error("This partition has no drive letter. Assign one first, then check it.");
+        };
+        if repair {
+            if !ask(&format!("Check {letter}: and repair what is wrong?\n\nIf the drive itself is failing, back it up or clone it first: a repair writes to it, and files damaged beyond repair can be lost.")) {
+                return;
+            }
+        }
+        begin(Active::Partition, &format!("{} {letter}: with chkdsk", if repair { "Repairing" } else { "Checking" }));
+        *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        std::thread::spawn(move || {
+            let r = ops::check_volume(&letter, repair);
             *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
         });
     }
@@ -1004,9 +1142,15 @@ mod ui {
             u["kind"] = "exfat".into();
             jobs.push(u);
         }
+        for o in ops::operations_open().as_array().into_iter().flatten() {
+            let mut o = o.clone();
+            o["kind"] = "operation".into();
+            jobs.push(o);
+        }
         let mut lines: Vec<String> = jobs
             .iter()
             .map(|j| match j["kind"].as_str() {
+                Some("operation") => format!("Partition change  {}  –  {}", j["record"]["summary"].as_str().unwrap_or(""), j["record"]["target"].as_str().unwrap_or("")),
                 Some("exfat") => format!("exFAT resize  disk {}  {}  (Continue rolls it back)", j["disk"], j["what"].as_str().unwrap_or("")),
                 _ => format!("{}  {}  {}", j["kind"].as_str().unwrap_or(""), j["id"].as_str().unwrap_or(""), j["partial"].as_str().or(j["request"]["archive"].as_str()).unwrap_or("")),
             })
@@ -1019,12 +1163,67 @@ mod ui {
         if jobs.iter().any(|j| j["kind"] == "exfat") {
             t += "\r\nAn interrupted exFAT resize leaves its volume unmountable until it is rolled back: select it and press Continue.";
         }
+        if jobs.iter().any(|j| j["kind"] == "operation") {
+            t += "\r\nSelect an interrupted partition change to see what state it is in and what is safe to do.";
+        }
         if jobs.is_empty() {
-            lines.push("(no interrupted backups, restores or exFAT resizes)".into());
+            lines.push("(nothing was interrupted)".into());
         }
         list_fill(ID_J_LIST, &lines);
         set_text(ID_J_TEXT, &t);
         with(|s| s.jobs = std::mem::take(&mut jobs));
+    }
+
+    /// What Continue does for an interrupted partition change, if anything.
+    fn next_action(j: &Value) -> Option<String> {
+        j["assessment"]["actions"].as_array()?.iter().filter_map(|a| a.as_str()).find(|a| *a != "dismiss").map(String::from)
+    }
+
+    fn describe_job() {
+        let Some(j) = list_sel(ID_J_LIST).and_then(|i| with(|s| s.jobs.get(i).cloned()).flatten()).filter(|j| j["kind"] == "operation") else { return };
+        let x = &j["assessment"];
+        let next = match next_action(&j).as_deref() {
+            Some("resume") => "Continue finishes it.",
+            Some("verify") => "Continue checks the result and closes the record.",
+            Some("restore-entry") => "Continue puts the partition back in the table where it was.",
+            _ => "There is nothing to continue; Close record removes this note.",
+        };
+        set_text(ID_J_TEXT, &format!("{}{}  {next}", x["explanation"].as_str().unwrap_or(""), if x["safe"] == true { "" } else { "  Do not use the volume as it is." }));
+    }
+
+    fn operation_act(j: &Value, action: &str) {
+        let resume = action == "resume";
+        if resume {
+            begin(Active::Plan, "Continue the interrupted partition change");
+        }
+        match ops::operation_recover(j["record"]["id"].as_str().unwrap_or("").into(), action.into()) {
+            Ok(_) if resume => {}
+            Err(e) if resume => end(&format!("It did not continue: {e}"), true),
+            Ok(t) => {
+                message(&t, 0x40);
+                refresh_disks();
+                refresh_jobs();
+            }
+            Err(e) => error(&e),
+        }
+    }
+
+    /// Closes the note of an interrupted partition change without touching the disk.
+    fn close_job() {
+        if busy() {
+            return;
+        }
+        let Some(j) = list_sel(ID_J_LIST).and_then(|i| with(|s| s.jobs.get(i).cloned()).flatten()).filter(|j| j["kind"] == "operation") else {
+            return error("Select an interrupted partition change first. Only those records are closed here.");
+        };
+        let what = if j["assessment"]["safe"] == true {
+            "Close this record? Nothing on the disk changes."
+        } else {
+            "Close this record without finishing the change?\n\nThe volume stays as it is now, which is NOT safe to use, and the change can then no longer be continued."
+        };
+        if ask(what) {
+            operation_act(&j, "dismiss");
+        }
     }
 
     fn continue_job() {
@@ -1034,6 +1233,20 @@ mod ui {
         let Some(j) = list_sel(ID_J_LIST).and_then(|i| with(|s| s.jobs.get(i).cloned()).flatten()) else {
             return error("Select an interrupted job first.");
         };
+        if j["kind"] == "operation" {
+            let Some(action) = next_action(&j) else {
+                return error(j["assessment"]["explanation"].as_str().unwrap_or("There is nothing to continue."));
+            };
+            let what = match action.as_str() {
+                "resume" => "Continue this change from its last checked point? Keep the drive connected.",
+                "restore-entry" => "Put the partition back in the table exactly where it was?",
+                _ => "Check the result now? Nothing on the disk changes.",
+            };
+            if ask(what) {
+                operation_act(&j, &action);
+            }
+            return;
+        }
         let id = j["id"].as_str().unwrap_or("").to_string();
         if j["kind"] == "exfat" {
             if !ask(&format!("Roll back the {} on disk {}?\n\nThe saved file system sectors are written back, so the volume is exactly as it was before the resize.", j["what"].as_str().unwrap_or("exFAT resize"), j["disk"])) {
@@ -1086,7 +1299,9 @@ mod ui {
                 unsafe { ShowWindow(h, if i == n { 5 } else { 0 }) };
             }
         }
-        if n == 5 {
+        look::PAGE.store(n, Relaxed);
+        look::repaint();
+        if n == PAGE_JOBS {
             refresh_jobs();
         }
     }
@@ -1099,13 +1314,17 @@ mod ui {
     }
 
     impl Builder {
-        fn add(&mut self, ex: u32, class: &str, text: &str, style: u32, x: i32, y: i32, wd: i32, ht: i32, id: i32, bold: bool) -> Hwnd {
+        /// A control at a place of the layout, scaled to the window.
+        fn add(&mut self, class: &str, text: &str, style: u32, r: Rect, id: i32, bold: bool) -> Hwnd {
+            self.put(class, text, style, place(r), id, bold)
+        }
+        /// A control at a place in pixels.
+        fn put(&mut self, class: &str, text: &str, style: u32, r: Rect, id: i32, bold: bool) -> Hwnd {
             let (c, t) = (w(class), w(text));
             // SAFETY: valid class and text; the parent exists.
-            let h = unsafe { CreateWindowExW(ex, c.as_ptr(), t.as_ptr(), 0x4000_0000 | style, x, y, wd, ht, self.main, id as isize, self.inst, std::ptr::null()) };
-            let font = if bold { BOLD.load(Relaxed) } else { FONT.load(Relaxed) };
+            let h = unsafe { CreateWindowExW(0, c.as_ptr(), t.as_ptr(), 0x4000_0000 | style, r.left, r.top, r.width(), r.height(), self.main, id as isize, self.inst, std::ptr::null()) };
             // SAFETY: WM_SETFONT on a window just made.
-            unsafe { SendMessageW(h, 0x30, font as usize, 1) };
+            unsafe { SendMessageW(h, 0x30, style::font(14, bold) as usize, 1) };
             match self.page {
                 Some(p) => self.pages[p].push(h),
                 // SAFETY: always-visible controls.
@@ -1116,31 +1335,53 @@ mod ui {
             h
         }
         fn label(&mut self, text: &str, x: i32, y: i32, wd: i32) {
-            self.add(0, "STATIC", text, 0, x, y + 4, wd, 22, 0, false);
+            self.add("STATIC", text, 0, Rect::new(x, y + 5, wd, 22), 0, false);
         }
         fn note(&mut self, id: i32, text: &str, x: i32, y: i32, wd: i32, ht: i32) {
-            self.add(0, "STATIC", text, 0, x, y, wd, ht, id, false);
+            self.add("STATIC", text, 0x80, Rect::new(x, y, wd, ht), id, false); // SS_NOPREFIX
         }
         fn button(&mut self, text: &str, x: i32, y: i32, wd: i32, ht: i32, id: i32) {
-            self.add(0, "BUTTON", text, 0x1_0000, x, y, wd, ht, id, false);
+            let h = self.add("BUTTON", text, 0x1_0000 | 0xB, Rect::new(x, y, wd, ht), id, false); // BS_OWNERDRAW
+            style::style_button(h);
         }
         fn main_button(&mut self, text: &str, x: i32, y: i32, wd: i32, id: i32) {
-            self.add(0, "BUTTON", text, 0x1_0000, x, y, wd, 36, id, true);
+            self.button(text, x, y, wd, 36, id);
         }
         fn check(&mut self, text: &str, x: i32, y: i32, wd: i32, id: i32) {
-            self.add(0, "BUTTON", text, 0x1_0000 | 3, x, y, wd, 24, id, false);
+            let h = self.add("BUTTON", text, 0x1_0000 | 3, Rect::new(x, y, wd, 24), id, false);
+            style::style_check(h);
+        }
+        /// The rounded box a text field or list sits in. Returns it in pixels.
+        fn field(&mut self, r: Rect) -> Rect {
+            let r = place(r);
+            look::add_field(self.page, r);
+            r
         }
         fn edit(&mut self, x: i32, y: i32, wd: i32, id: i32, password: bool) {
-            self.add(0x200, "EDIT", "", 0x1_0000 | 0x80 | if password { 0x20 } else { 0 }, x, y, wd, 28, id, false);
+            let r = self.field(Rect::new(x, y, wd, 28));
+            let h = self.put("EDIT", "", 0x1_0000 | 0x80 | if password { 0x20 } else { 0 }, r.inset(px(8), (r.height() - px(19)) / 2), id, false);
+            style::field(h);
         }
         fn combo(&mut self, x: i32, y: i32, wd: i32, id: i32) {
-            self.add(0, "COMBOBOX", "", 0x1_0000 | 3 | 0x20_0000, x, y, wd, 300, id, false);
+            // CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS
+            let h = self.add("COMBOBOX", "", 0x1_0000 | 3 | 0x10 | 0x200 | 0x20_0000, Rect::new(x, y, wd, 320), id, false);
+            style::style_combo(h, 28);
         }
-        fn list(&mut self, x: i32, y: i32, wd: i32, ht: i32, id: i32) {
-            self.add(0x200, "LISTBOX", "", 0x1_0000 | 1 | 0x100 | 0x20_0000, x, y, wd, ht, id, false);
+        /// `more`: further list box styles.
+        fn list(&mut self, x: i32, y: i32, wd: i32, ht: i32, id: i32, more: u32) {
+            let r = self.field(Rect::new(x, y, wd, ht));
+            // LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT
+            let h = self.put("LISTBOX", "", 0x1_0000 | 1 | 0x10 | 0x40 | 0x100 | 0x20_0000 | more, r.inset(px(4), px(4)), id, false);
+            style::field(h);
+        }
+        /// A disk map: drawn by `plan::draw_map` (SS_OWNERDRAW), clickable (SS_NOTIFY).
+        fn map(&mut self, x: i32, y: i32, wd: i32, ht: i32, id: i32) {
+            self.add("STATIC", "", 0xD | 0x100, Rect::new(x, y, wd, ht), id, false);
         }
         fn text_box(&mut self, x: i32, y: i32, wd: i32, ht: i32, id: i32) {
-            self.add(0x200, "EDIT", "", 4 | 0x40 | 0x800 | 0x20_0000 | 0x1_0000, x, y, wd, ht, id, false);
+            let r = self.field(Rect::new(x, y, wd, ht));
+            let h = self.put("EDIT", "", 4 | 0x40 | 0x800 | 0x20_0000 | 0x1_0000, r.inset(px(8), px(4)), id, false);
+            style::field(h);
         }
     }
 
@@ -1150,38 +1391,38 @@ mod ui {
 
     fn build(main: Hwnd, inst: isize) -> Vec<Vec<Hwnd>> {
         let mut b = Builder { main, inst, page: None, pages: vec![vec![]; PAGES.len()] };
-        let big = {
-            let face = w("Segoe UI");
-            // SAFETY: a font for the title.
-            unsafe { CreateFontW(-26, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) }
-        };
-        let title = b.add(0, "STATIC", &format!("{} – Recovery", env::PRODUCT), 0, 16, 8, 700, 36, 1, true);
-        // SAFETY: WM_SETFONT with the title font.
-        unsafe { SendMessageW(title, 0x30, big as usize, 1) };
-        b.add(0, "STATIC", "", 0, 18, 46, 980, 22, ID_DATA, false);
+        // Tabs, as wide as their names.
+        let probe = style::Canvas::new(1, 1, 0);
+        let wide: Vec<i32> = PAGES.iter().map(|n| probe.measure(n, style::font(13, true), 2000, style::LEFT).0 * 100 / px(100) + 32).collect();
+        drop(probe);
+        let (total, mut x) = (wide.iter().sum::<i32>(), 188);
         for (i, name) in PAGES.iter().enumerate() {
-            b.add(0, "BUTTON", name, 0x1_0000, 16, 80 + i as i32 * 48, 170, 40, NAV + i as i32, true);
+            let wd = wide[i] * (812 - 5 * (PAGES.len() as i32 - 1)) / total;
+            b.button(name, x, 9, wd, 34, NAV + i as i32);
+            x += wd + 5;
         }
+        b.note(ID_DATA, "", 190, 48, 806, 20);
+
+        // Sidebar
+        for i in 0..look::DRIVES as i32 {
+            b.button("", 8, 76 + i * 66, 164, 60, ID_SIDE + i);
+        }
+        b.button("Refresh", 8, 478, 164, 32, ID_D_REFRESH);
+        b.combo(8, 678, 164, ID_THEME);
 
         // Progress (always shown)
-        b.add(0, "BUTTON", "Progress", 7, 200, 526, 800, 176, 2, true);
-        b.add(0, "STATIC", "Ready.", 0, 216, 550, 640, 40, ID_STATUS, false);
-        b.add(0, "msctls_progress32", "", 0, 216, 594, 640, 20, ID_BAR, false);
-        let bar = item_of(main, ID_BAR);
-        if bar != 0 {
-            // SAFETY: PBM_SETRANGE32 0..1000 on our own progress bar.
-            unsafe { SendMessageW(bar, 0x406, 0, 1000) };
-        }
-        b.add(0, "BUTTON", "Cancel", 0x1_0000, 870, 588, 116, 32, ID_CANCEL, false);
+        b.note(ID_STATUS, "Ready.", 202, 564, 650, 38);
+        b.add("STATIC", "", 0xD, Rect::new(202, 604, 650, 16), ID_BAR, false);
+        b.button("Cancel", 870, 594, 116, 32, ID_CANCEL);
         // SAFETY: our own button, disabled until something runs.
         unsafe { EnableWindow(item_of(main, ID_CANCEL), 0) };
-        b.add(0x200, "EDIT", "", 4 | 0x40 | 0x800 | 0x20_0000, 216, 622, 770, 70, ID_LOG, false);
+        b.text_box(202, 632, 784, 64, ID_LOG);
 
         // 0 Disks
         b.page = Some(0);
-        b.button("Refresh", 200, 80, 120, 32, ID_D_REFRESH);
-        b.note(0, "Every disk and partition found. Protected disks are never written.", 332, 86, 660, 22);
-        b.text_box(200, 120, 800, 396, ID_D_TEXT);
+        b.note(0, "Every disk and partition found. Protected disks are never written. Click a partition to change it.", 202, 80, 780, 22);
+        let cards = b.add("STATIC", "", 0xD | 0x100 | 0x20_0000, Rect::new(200, 104, 790, 414), ID_D_CARDS, false);
+        look::style_cards(cards);
 
         // 1 Back up
         b.page = Some(1);
@@ -1221,8 +1462,6 @@ mod ui {
         b.button("Check plan", F, 342, 150, 32, ID_R_PLAN);
         b.button("Verify archive", F + 160, 342, 150, 32, ID_R_CHECK);
         b.note(ID_R_PLANTEXT, "", F, 380, 630, 74);
-        b.note(ID_R_PHRASE, "Type the confirmation shown after Check plan:", L, 460, 400, 22);
-        b.edit(F + 250, 456, 150, ID_R_CONFIRM, false);
         b.main_button("Start restore", F + 410, 452, 220, ID_R_START);
 
         // 3 Clone
@@ -1236,16 +1475,15 @@ mod ui {
         b.check("Read the target back and verify it after copying", F, 200, 630, ID_C_VERIFY);
         b.check("Give the copy new disk identifiers (recommended when both disks stay in one PC)", F, 226, 630, ID_C_NEWID);
         b.note(0, "Everything on the target disk is replaced. A target that is larger keeps the extra space unallocated; a smaller one works in Smart mode when the partitions fit. The target is taken offline during the copy.", F, 262, 630, 60);
-        b.label("Type ERASE:", L, 336, 150);
-        b.edit(F, 336, 150, ID_C_CONFIRM, false);
-        b.main_button("Start clone", F, 380, 220, ID_C_START);
+        b.main_button("Start clone", F, 340, 220, ID_C_START);
 
         // 4 Partitions
         b.page = Some(4);
         b.label("Disk:", L, 80, 150);
         b.combo(F, 80, 630, ID_P_DISK);
-        b.list(F, 116, 630, 112, ID_P_LIST);
-        b.note(ID_P_FREE, "", F, 230, 630, 44);
+        b.map(200, 112, 790, 42, ID_P_MAP);
+        b.list(200, 158, 790, 78, ID_P_LIST, 0);
+        b.note(ID_P_FREE, "", F, 238, 630, 38);
         b.label("Change:", L, 278, 150);
         b.combo(F, 278, 630, ID_P_ACT);
         b.label("Size (MB):", L, 316, 150);
@@ -1258,19 +1496,61 @@ mod ui {
         b.edit(F, 352, 200, ID_P_LABEL, false);
         b.label("Drive letter:", 584, 352, 90);
         b.edit(676, 352, 50, ID_P_LETTER, false);
-        b.note(ID_P_HELP, "Size: empty = all of the selected unallocated space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize.", F, 388, 630, 42);
-        b.label("Type YES (PROTECTED for system partitions):", L, 440, 330);
-        b.edit(540, 440, 150, ID_P_CONFIRM, false);
-        b.main_button("Apply", 710, 436, 180, ID_P_APPLY);
+        b.note(ID_P_HELP, "Size: empty = all of the selected unallocated space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize. To move a partition or make several changes together, use Plan changes.", F, 386, 630, 60);
+        b.main_button("Apply", 790, 466, 200, ID_P_APPLY);
 
-        // 5 Interrupted jobs
-        b.page = Some(5);
+        // 5 Plan changes
+        b.page = Some(PAGE_PLAN);
+        b.label("Disk:", L, 78, 60);
+        b.combo(270, 78, 720, ID_Q_DISK);
+        b.label("Now:", L, 114, 60);
+        b.map(270, 110, 720, 40, ID_Q_NOW);
+        b.label("After:", L, 158, 60);
+        b.map(270, 154, 720, 40, ID_Q_AFTER);
+        b.list(200, 198, 790, 76, ID_Q_LIST, 0);
+        b.label("Change:", L, 278, 60);
+        b.combo(270, 278, 360, ID_Q_ACT);
+        b.label("Size (MB):", 644, 278, 74);
+        b.edit(722, 278, 90, ID_Q_SIZE, false);
+        b.button("Add to the queue", 830, 277, 160, 30, ID_Q_ADD);
+        b.label("File system:", L, 312, 84);
+        b.combo(290, 312, 100, ID_Q_FS);
+        b.label("Label:", 410, 312, 46);
+        b.edit(460, 312, 170, ID_Q_LABEL, false);
+        b.label("Letter:", 644, 312, 74);
+        b.edit(722, 312, 40, ID_Q_LETTER, false);
+        b.note(ID_Q_HINT, "", L, 344, 786, 20);
+        b.list(200, 366, 790, 58, ID_Q_QUEUE, 0);
+        b.text_box(200, 426, 790, 56, ID_Q_TEXT);
+        b.button("Remove", 200, 488, 90, 32, ID_Q_REMOVE);
+        b.button("Clear", 298, 488, 80, 32, ID_Q_CLEAR);
+        b.main_button("Make the changes", 780, 486, 210, ID_Q_RUN);
+
+        // 6 Recover files
+        b.page = Some(PAGE_FILES);
+        b.label("Deleted from:", L, 80, 90);
+        b.combo(300, 80, 530, ID_F_FROM);
+        b.button("Find deleted files", 840, 79, 150, 30, ID_F_FIND);
+        b.label("Contains:", L, 116, 90);
+        b.edit(300, 116, 230, ID_F_FILTER, false);
+        b.note(ID_F_COUNT, "", 542, 120, 450, 22);
+        // LBS_EXTENDEDSEL: several files can be selected.
+        b.list(200, 152, 790, 226, ID_F_LIST, 0x800);
+        b.label("Save to:", L, 388, 90);
+        b.combo(300, 388, 690, ID_F_TO);
+        b.note(0, "Files go to a new folder in Dewako_Recovered on that volume, with their old names and folders. It must be on another disk. \"good\" means the space was not reused; it does not prove the content is intact. Finds files that were deleted, not those lost by formatting. On SSDs deleted files are often gone for good.", L, 422, 786, 60);
+        b.button("Recover selected", 560, 486, 190, 34, ID_F_SOME);
+        b.main_button("Recover all listed", 770, 486, 220, ID_F_ALL);
+
+        // 7 Interrupted jobs
+        b.page = Some(PAGE_JOBS);
         b.button("Refresh", 200, 80, 120, 32, ID_J_REFRESH);
-        b.list(200, 120, 800, 200, ID_J_LIST);
-        b.note(ID_J_TEXT, "", 200, 326, 800, 60);
+        b.list(200, 120, 790, 200, ID_J_LIST, 0);
+        b.note(ID_J_TEXT, "", 202, 326, 786, 62);
         b.label("Archive password (if encrypted):", 200, 396, 240);
         b.edit(446, 396, 300, ID_J_PW, true);
-        b.main_button("Continue", 760, 392, 180, ID_J_CONTINUE);
+        b.main_button("Continue", 760, 392, 110, ID_J_CONTINUE);
+        b.button("Close record", 878, 392, 112, 36, ID_J_CLOSE);
 
         b.pages
     }
@@ -1283,9 +1563,13 @@ mod ui {
     fn init_fields() {
         combo_fill(ID_B_COMP, &["Zstandard level 3 (recommended)".into(), "LZ4 (fastest, larger)".into(), "None (stored)".into()], 0);
         combo_fill(ID_C_MODE, &["Smart: used space of known file systems (recommended)".into(), "Exact: every sector, same identifiers".into()], 0);
-        combo_fill(ID_P_ACT, &ACTIONS.iter().map(|a| a.1.to_string()).collect::<Vec<_>>(), 0);
+        combo_fill(ID_P_ACT, &ACTIONS.iter().map(|a| a.1.to_string()).collect::<Vec<_>>(), 1);
         combo_fill(ID_P_FS, &["NTFS".into(), "exFAT".into(), "FAT32".into()], 0);
         combo_fill(ID_P_STYLE, &["GPT".into(), "MBR".into()], 0);
+        combo_fill(ID_Q_ACT, &plan::PLANS.iter().map(|a| a.1.to_string()).collect::<Vec<_>>(), 0);
+        combo_fill(ID_Q_FS, &["NTFS".into(), "exFAT".into(), "FAT32".into()], 0);
+        combo_fill(ID_THEME, &["Light".into(), "Dark".into()], usize::from(style::is_dark()));
+        plan::hint();
         set_check(ID_R_VERIFY, true);
         set_check(ID_R_NEWID, true);
         set_check(ID_C_VERIFY, true);
@@ -1300,7 +1584,18 @@ mod ui {
         match msg {
             0x111 => {
                 let (id, code) = ((wp & 0xFFFF) as i32, (wp >> 16) & 0xFFFF);
+                // An owner-drawn button also reports double clicks (5): one click is enough.
+                // For lists, 5 is only the loss of the focus.
+                if code == 5 {
+                    return 0;
+                }
                 match id {
+                    i if (ID_SIDE..ID_SIDE + look::DRIVES as i32).contains(&i) => look::choose_drive((i - ID_SIDE) as usize),
+                    ID_D_CARDS => look::cards_click(),
+                    ID_THEME if code == 1 => {
+                        style::set_dark(combo_sel(ID_THEME) == Some(1));
+                        look::repaint();
+                    }
                     i if (NAV..NAV + PAGES.len() as i32).contains(&i) => show_page((i - NAV) as usize),
                     ID_CANCEL => cancel(),
                     ID_D_REFRESH => refresh_disks(),
@@ -1309,12 +1604,32 @@ mod ui {
                     ID_R_BROWSE => restore_browse(),
                     ID_R_OPEN => restore_open(),
                     ID_R_UNLOCK => restore_unlock(),
-                    ID_R_PLAN => restore_plan(),
+                    ID_R_PLAN => {
+                        if let Some(req) = restore_request() {
+                            restore_plan(req);
+                        }
+                    }
                     ID_R_CHECK => restore_check_archive(),
                     ID_R_START => restore_start(),
                     ID_C_START => clone_start(),
                     ID_P_DISK if code == 1 => fill_partitions(), // CBN_SELCHANGE
+                    ID_P_LIST if code == 1 => redraw(ID_P_MAP), // LBN_SELCHANGE
+                    ID_P_MAP => plan::map_click(ID_P_MAP, ID_P_LIST),
                     ID_P_APPLY => partition_apply(),
+                    ID_Q_DISK if code == 1 && !running() => plan::load(),
+                    ID_Q_LIST if code == 1 => redraw(ID_Q_AFTER),
+                    ID_Q_AFTER => plan::map_click(ID_Q_AFTER, ID_Q_LIST),
+                    ID_Q_ACT if code == 1 => plan::hint(),
+                    ID_Q_ADD => plan::add(),
+                    ID_Q_REMOVE => plan::remove(),
+                    ID_Q_CLEAR => plan::clear(),
+                    ID_Q_RUN => plan::run(),
+                    ID_F_FIND => files::search(),
+                    ID_F_FILTER if code == 0x300 => files::filter(), // EN_CHANGE
+                    ID_F_SOME => files::recover(false),
+                    ID_F_ALL => files::recover(true),
+                    ID_J_LIST if code == 1 => describe_job(),
+                    ID_J_CLOSE => close_job(),
                     ID_J_REFRESH => refresh_jobs(),
                     ID_J_CONTINUE => continue_job(),
                     _ => {}
@@ -1323,6 +1638,30 @@ mod ui {
             }
             0x113 => {
                 tick();
+                0
+            }
+            0x2B => {
+                // SAFETY: WM_DRAWITEM carries a DRAWITEMSTRUCT that outlives the message.
+                look::draw_item(unsafe { &*(lp as *const DrawItem) });
+                1
+            }
+            0x2C => {
+                style::measure_item(lp);
+                1
+            }
+            0x0F => {
+                look::paint_main(h);
+                0
+            }
+            0x14 => 1, // WM_ERASEBKGND: WM_PAINT covers everything
+            // WM_CTLCOLOREDIT, LISTBOX, BTN, STATIC. Labels are muted, as in the app.
+            0x133..=0x135 | 0x138 => {
+                // SAFETY: the control that asks.
+                let id = unsafe { GetDlgCtrlID(lp) };
+                style::control_color(wp as isize, lp, msg == 0x138 && !matches!(id, ID_STATUS | ID_LOG | ID_Q_TEXT), id == ID_DATA)
+            }
+            0x20A if look::PAGE.load(Relaxed) == 0 => {
+                look::scroll(-(i32::from((wp >> 16) as u16 as i16)) * px(60) / 120);
                 0
             }
             0x10 => {
@@ -1344,18 +1683,7 @@ mod ui {
     }
 
     pub fn run() {
-        // The progress bar class lives in comctl32; without it the bar is simply missing.
-        let lib = w("comctl32.dll");
-        // SAFETY: NUL-terminated names; InitCommonControls takes no arguments.
-        unsafe {
-            let m = LoadLibraryW(lib.as_ptr());
-            if m != 0 {
-                let p = GetProcAddress(m, c"InitCommonControls".as_ptr().cast());
-                if !p.is_null() {
-                    std::mem::transmute::<*const c_void, unsafe extern "system" fn()>(p)();
-                }
-            }
-        }
+        let size = style::start();
         let class = w("DewakoRecovery");
         // SAFETY: Win32 window creation with valid, NUL-terminated strings; every handle
         // used belongs to this thread.
@@ -1370,26 +1698,32 @@ mod ui {
                 instance: inst,
                 icon: 0,
                 cursor: LoadCursorW(0, 32512),
-                background: GetSysColorBrush(15),
+                background: 0,
                 menu: std::ptr::null(),
                 class_name: class.as_ptr(),
                 icon_sm: 0,
             };
             RegisterClassExW(&wc);
-            let face = w("Segoe UI");
-            FONT.store(CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()), Relaxed);
-            BOLD.store(CreateFontW(-15, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()), Relaxed);
+            style::set_dark(std::env::var("DEWAKO_THEME").is_ok_and(|t| t == "dark"));
             let title = w(&format!("{} {} – Recovery storage", env::PRODUCT, env::VERSION));
-            let main = CreateWindowExW(0x0001_0000, class.as_ptr(), title.as_ptr(), 0x00CF_0000, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, 1024, 760, 0, 0, inst, std::ptr::null());
+            let main = CreateWindowExW(0x0001_0000, class.as_ptr(), title.as_ptr(), 0x02CA_0000, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, size.0, size.1, 0, 0, inst, std::ptr::null());
             MAIN.store(main, Relaxed);
+            // Shown first: the layout is fitted to the size the window gets.
+            ShowWindow(main, if env::is_winpe() { 3 } else { 1 });
+            let mut r = Rect::default();
+            GetClientRect(main, &mut r);
+            style::fit((r.width(), r.height()), look::BASE, look::SIDE);
             let pages = build(main, inst);
-            *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { pages, disks: vec![], parts: vec![], jobs: vec![], archive: None, active: Active::None, log_seen: 0, last_phase: String::new() });
+            *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { pages, disks: vec![], parts: vec![], jobs: vec![], planning: plan::Planning::default(), found: files::Found::default(), archive: None, active: Active::None, log_seen: 0, last_phase: String::new() });
             init_fields();
             env::log("session-start", json!({ "program": "recovery-gui", "facts": env::session_facts() }));
             show_page(0);
-            ShowWindow(main, if env::is_winpe() { 3 } else { 1 });
             refresh_disks();
             SetTimer(main, 1, 500, std::ptr::null());
+            if ops::operations_open().as_array().is_some_and(|o| !o.is_empty()) {
+                show_page(PAGE_JOBS);
+                message("A partition change was interrupted. Look at Interrupted jobs and finish it before using that disk.", 0x30);
+            }
             let mut m = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, pt: [0, 0], private: 0 };
             while GetMessageW(&mut m, 0, 0, 0) > 0 {
                 if IsDialogMessageW(main, &m) == 0 {

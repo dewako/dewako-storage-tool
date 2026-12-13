@@ -425,6 +425,22 @@ fn apply(request: Request) -> Result<(), String> {
         .into_iter()
         .flatten()
         .find(|p| p["number"].as_u64() == request.partition && p["offset"].as_u64() == request.offset);
+    let text = |p: &Value, name: &str| p[name].as_str().unwrap_or("").to_string();
+    if let Some(p) = part {
+        if matches!(request.action.as_str(), "resize" | "split") && value("P_WINDISK") != "1" && crate::storage::engine::hibernated(&text(p, "volume")) {
+            return Err(crate::storage::planner::HIBERNATED.into());
+        }
+        // Logs and journals must stay on a volume that is not taken away under them.
+        let goes = match request.action.as_str() {
+            "format" | "delete" | "letter" | "unletter" => true,
+            "resize" | "split" => text(p, "fs") == "exFAT",
+            _ => false,
+        };
+        let home = crate::environment::data_dir()?.to_string_lossy().chars().next().map(String::from).unwrap_or_default();
+        if goes && text(p, "letter").eq_ignore_ascii_case(&home) {
+            return Err(format!("Logs and journals are kept on {home}: while this runs. Choose a log folder on another partition first."));
+        }
+    }
     // The Windows disk is changed only through Windows' storage service, below: writing its
     // partition table directly would make Windows take volumes away and back while in use.
     let windisk = value("P_WINDISK") == "1";
@@ -542,6 +558,8 @@ fn chkdsk_summary(letter: &str, code: Option<i32>, output: &str) -> String {
         .split(['\r', '\n'])
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.contains("percent completed") && !l.to_lowercase().contains("shadow cop"))
+        // Progress, timings, and what chkdsk misses in WinPE (no event log, no COM classes).
+        .filter(|l| !["Progress:", "Phase duration", "Total duration", "Class not registered", "Unable to obtain a handle to the event log"].iter().any(|n| l.starts_with(n)))
         .collect();
     let verdict = match code {
         Some(0) => "No problems were found.".to_string(),
@@ -551,6 +569,52 @@ fn chkdsk_summary(letter: &str, code: Option<i32>, output: &str) -> String {
         None => "chkdsk stopped without a result.".to_string(),
     };
     format!("{verdict}\n\n{}", lines.join("\n"))
+}
+
+/// Runs chkdsk on a lettered volume: read-only, or with `repair` to fix what it finds.
+/// For the recovery environment, where Windows' storage cmdlets are not needed for it.
+/// A volume on the recovery media, or with a hibernated Windows on it, is not repaired.
+pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
+    let layout = disk_layout()?;
+    let (disk, part) = layout
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|d| d["partitions"].as_array().into_iter().flatten().find(|p| !letter.is_empty() && p["letter"] == letter).map(|p| (d, p)))
+        .ok_or("That volume is no longer there. Refresh the disks.")?;
+    if repair {
+        crate::environment::data_dir()?;
+        if disk["system"] != false || disk["readonly"] != false {
+            return Err("This disk is protected, so nothing on it is repaired.".into());
+        }
+        if crate::storage::engine::hibernated(part["volume"].as_str().unwrap_or("")) {
+            return Err(crate::storage::planner::HIBERNATED.into());
+        }
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut command = std::process::Command::new(format!(r"{root}\System32\chkdsk.exe"));
+    command.arg(format!("{letter}:")).stdin(std::process::Stdio::null());
+    if repair {
+        command.args(["/f", "/x"]);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = command.output().map_err(|e| format!("Could not run chkdsk: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !repair {
+        return Ok(chkdsk_summary(letter, out.status.code(), &text));
+    }
+    let lines = chkdsk_summary(letter, Some(0), &text);
+    let lines = lines.split_once("\n\n").map_or("", |x| x.1);
+    // 0: nothing wrong; 1: errors found and fixed; 2: cleanup only; 3: could not finish.
+    match out.status.code() {
+        Some(0) => Ok(format!("No problems were found.\n\n{lines}")),
+        Some(1 | 2) => Ok(format!("Problems were found and repaired.\n\n{lines}")),
+        code => Err(format!("chkdsk could not repair {letter}: (exit code {}).\n\n{lines}", code.map_or("none".into(), |c| c.to_string()))),
+    }
 }
 
 #[tauri::command(async)]
