@@ -15,6 +15,8 @@ import {
 
 const CONFIGS = "dewako.backup.configs";
 const BASIC = [0, 5, 6, 8, 9];
+/** The part sizes listed, in MB; 0 is one file. */
+const SPLIT_SIZES = [0, 650, 4000, 4096, 25000];
 
 type Strength = { score: number; label: string };
 type CapRow = { fs: string; cells: [string, string][]; summary: string };
@@ -55,6 +57,9 @@ export default function Backup() {
   const [cfg, setCfg] = useState<Config>(() => defaults(today));
   const set = (p: Partial<Config>) => { setCfg((c) => ({ ...c, ...p })); setStarted(false); };
   const [advanced, setAdvanced] = useState(false);
+  /** "custom…" was chosen, so the size box stays open while a listed size is typed in it. */
+  const [customSplit, setCustomSplit] = useState(false);
+  const splitIsCustom = cfg.splitMb !== 0 && (customSplit || !SPLIT_SIZES.includes(cfg.splitMb));
   const [step, setStep] = useState(0);
   const [disks, setDisks] = useState<Disk[]>([]);
   const [caps, setCaps] = useState<{ capabilities: string[]; rows: CapRow[] } | null>(null);
@@ -480,7 +485,11 @@ export default function Backup() {
             <div className="row">
               <label>Archive name <input value={cfg.name} onChange={(e) => set({ name: e.target.value })} size={36} /></label>
               <label>Split into parts of{" "}
-                <select value={[0, 650, 4000, 4096, 25000].includes(cfg.splitMb) ? cfg.splitMb : -1} onChange={(e) => Number(e.target.value) >= 0 && set({ splitMb: Number(e.target.value) })}>
+                <select value={splitIsCustom ? -1 : cfg.splitMb} onChange={(e) => {
+                  const mb = Number(e.target.value);
+                  setCustomSplit(mb < 0);
+                  set({ splitMb: mb < 0 ? cfg.splitMb || 2000 : mb });
+                }}>
                   <option value={0}>one file</option>
                   <option value={650}>650 MB</option>
                   <option value={4000}>4000 MB (FAT32)</option>
@@ -489,7 +498,13 @@ export default function Backup() {
                   <option value={-1}>custom…</option>
                 </select>
               </label>
-              {advanced && <label>MB <input type="number" min={0} value={cfg.splitMb} onChange={(e) => set({ splitMb: Math.max(0, Number(e.target.value)) })} /></label>}
+              {/* An empty box is -1, not 0: 0 would quietly mean one file. */}
+              {splitIsCustom && (
+                <label>Part size (MB, at least 64){" "}
+                  <input type="number" min={64} step={1} autoFocus value={cfg.splitMb > 0 ? cfg.splitMb : ""}
+                    onChange={(e) => set({ splitMb: Math.floor(Number(e.target.value)) || -1 })} />
+                </label>
+              )}
             </div>
             <label>Description <input value={cfg.description} onChange={(e) => set({ description: e.target.value })} size={60} /></label>
             <label>Tags (comma-separated) <input value={cfg.tags} onChange={(e) => set({ tags: e.target.value })} size={40} /></label>

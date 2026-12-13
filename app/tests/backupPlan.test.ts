@@ -74,6 +74,7 @@ test("destination step: folder, .dsb, characters, split size, engine errors", ()
   assert.ok(stepProblems(6, { ...c, name: "x.zip" }, ok).length > 0);
   assert.ok(stepProblems(6, { ...c, name: "a?b.dsb" }, ok).length > 0);
   assert.ok(stepProblems(6, { ...c, splitMb: 10 }, ok).length > 0);
+  assert.ok(stepProblems(6, { ...c, splitMb: -1 }, ok).length > 0, "custom chosen, box left empty");
   assert.deepEqual(stepProblems(6, { ...c, splitMb: 4000 }, ok), []);
   assert.deepEqual(stepProblems(6, c, { ...ok, destErrors: ["exists"] }), ["exists"]);
 });

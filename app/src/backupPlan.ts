@@ -144,7 +144,7 @@ export function stepProblems(
       if (!c.folder) out.push("Choose the folder for the archive.");
       if (!/\.dsb$/i.test(c.name)) out.push("The archive name must end in .dsb.");
       if (/[<>:"/\\|?*]/.test(c.name)) out.push("The name contains characters Windows does not allow.");
-      if (c.splitMb !== 0 && c.splitMb < 64) out.push("Parts must be at least 64 MB, or 0 for one file.");
+      if (c.splitMb !== 0 && c.splitMb < 64) out.push("Enter a part size of at least 64 MB, or choose one file.");
       out.push(...s.destErrors);
       break;
     case 7:
