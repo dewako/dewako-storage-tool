@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { MIB, firstFit, gaps, mb, share, size, swap, type Span } from "./planMath";
 
@@ -186,6 +187,7 @@ function AnalysisView({ a }: { a: Analysis }) {
 /** Progress of a running plan or recovery, with Pause for moves. */
 export function RunStatus({ s }: { s: Status }) {
   const p = s.progress;
+  const seconds = useElapsed(s.running);
   return (
     <div className="plan-status">
       <b>{s.running ? `Step ${s.step} of ${s.steps}: ${s.summary}` : s.finished ? "Finished and verified." : s.paused ? "Paused." : "Stopped."}</b>
@@ -196,6 +198,8 @@ export function RunStatus({ s }: { s: Status }) {
           <small>
             {p.phase === "verifying" ? "Verifying" : "Copying"} {size(p.done)} of {size(p.total)}
             {p.bytes_per_second > 0 && ` · ${(p.bytes_per_second / MIB).toFixed(0)} MB/s · chunks of ${size(p.chunk)}`}
+            {` · ${clock(seconds)} so far`}
+            {p.bytes_per_second > 0 && p.total > p.done && ` · about ${clock((p.total - p.done) / p.bytes_per_second)} left in this step`}
           </small>
           <button type="button" onClick={() => invoke("plan_pause")}>Pause at the next checked point</button>
         </>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { angleFor, arc, iops, latency, polar, scaleFor, speed, START, SWEEP, ticks } from "./speedMath";
@@ -187,6 +188,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
   const file = target !== RAW;
   const chosen = lettered.find((v) => v.letter === target);
   const live = progress && running && !elsewhere ? progress : null;
+  const testSeconds = useElapsed(!!live);
   // While a test runs: its results so far. Otherwise: the last finished test, kept.
   const shown: Saved | null = live
     ? { when: Date.now(), target: live.target, seconds: startedWith.current, results: live.results, profile: live.profile }
@@ -348,7 +350,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
             {live ? (
               <>
                 <b>{live.phase}</b>
-                {live.tests > 0 && <small>Step {Math.min(live.test + 1, live.tests)} of {live.tests} · {live.target}</small>}
+                {live.tests > 0 && <small>Step {Math.min(live.test + 1, live.tests)} of {live.tests} · {live.target} · {clock(testSeconds)} so far</small>}
                 <div className="bar"><i style={{ width: `${(100 * live.test) / Math.max(1, live.tests)}%`, background: "var(--series)" }} /></div>
                 <Trace samples={live.samples} write={live.write} />
               </>

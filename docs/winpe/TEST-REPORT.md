@@ -262,3 +262,25 @@ record (it falls back), the WinPE window with this build (the engine and `dsb` a
 
 
 ISO 567,646,208 bytes, SHA-256 `fefe035a8ed4411014a82de2ff55a8a6113acdf226f4c5e95c4d6b89937cd5e4` (built from this change; not booted in a VM).
+
+### Wordmark header and times on progress bars
+
+The sidebar/header brand (desktop app, WinPE launcher, WinPE storage window) is now the Dewako wordmark
+in the top-left corner (white letters, `#A974F5` chevron) with "Storage Suite" in larger type beneath it,
+replacing the disk emoji and one-line title. The WinPE windows fill the wordmark themselves from polygons
+(`recovery/make_logo.py` turns the SVG into `winpe/src/logo_data.rs`), anti-aliased, so no image files
+or extra libraries are needed in WinPE.
+
+Every progress display now says how long the task has run, and how long is left where the amount is known
+("6 s so far", "about 2 min left in this step"; at the end "took 12 s"): backup/restore/verify jobs,
+clone and imaging, partition changes and plans, the speed test and the drive self-test (desktop app), and
+the WinPE progress line for all of them.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Unit test: the wordmark fills its box, the chevron is its own colour, the D's hole stays empty | passed |
+| 2 | WinPE launcher and storage window in a VM (this ISO): wordmark top-left, "Storage Suite" beneath, sidebar drives moved down to fit | passed (screenshots) |
+| 3 | A backup in WinPE: progress line "... 100.0% (2.8 GB of 2.8 GB, 481 MB/s) · 6 s so far"; the finished message "... (took 12 s)" | passed |
+| 4 | Desktop header rendered in a browser against the front end alone (no Tauri backend), and `tsc` clean | passed; the desktop times were not exercised against a live job |
+
+ISO 567,603,200 bytes, SHA-256 `778ac6f9969fb824ab43e66f3112230ea12a10e5bc2be5ac8e5ca21fbe005a9e` (the build the screenshots above are from).

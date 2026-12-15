@@ -157,6 +157,11 @@ unsafe extern "system" {
     fn GetProcAddress(m: isize, name: *const u8) -> *const c_void;
 }
 
+#[allow(dead_code)]
+mod logo_data {
+    include!("logo_data.rs");
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -428,6 +433,68 @@ impl Canvas {
         } else {
             self.shape(r, |x, y| 0.5 - dist(x, y), paint);
         }
+    }
+
+    /// Fills closed outlines (even-odd, so holes work) with `color`, anti-aliased: each
+    /// pixel row is sampled 4 times and every span adds the share of a pixel it covers.
+    fn fill_outlines(&mut self, outlines: &[&[(f32, f32)]], origin: (f32, f32), scale: f32, color: u32) {
+        const SUB: usize = 4;
+        let (w, h) = (self.w, self.h);
+        let mut cover = vec![0f32; (w * h) as usize];
+        let pts = |p: &(f32, f32)| (origin.0 + p.0 * scale, origin.1 + p.1 * scale);
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for o in outlines {
+            for p in o.iter() {
+                let (_, y) = pts(p);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+        let (first, last) = ((top.floor() as i32).max(0), (bottom.ceil() as i32).min(h - 1));
+        for row in first..=last {
+            for sub in 0..SUB {
+                let y = row as f32 + (sub as f32 + 0.5) / SUB as f32;
+                let mut xs: Vec<f32> = Vec::new();
+                for o in outlines {
+                    for i in 0..o.len() {
+                        let (a, b) = (pts(&o[i]), pts(&o[(i + 1) % o.len()]));
+                        if (a.1 <= y) != (b.1 <= y) {
+                            xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                        }
+                    }
+                }
+                xs.sort_by(|a, b| a.total_cmp(b));
+                for pair in xs.chunks_exact(2) {
+                    let (from, to) = (pair[0].max(0.0), pair[1].min(w as f32));
+                    let mut x = from.floor() as i32;
+                    while (x as f32) < to {
+                        let share = (to.min(x as f32 + 1.0) - from.max(x as f32)).max(0.0);
+                        cover[(row * w + x) as usize] += share / SUB as f32;
+                        x += 1;
+                    }
+                }
+            }
+        }
+        for row in first..=last {
+            for x in 0..w {
+                let a = cover[(row * w + x) as usize];
+                if a > 0.0 {
+                    self.blend(x, row, color, a.min(1.0));
+                }
+            }
+        }
+    }
+
+    /// The Dewako wordmark with its top-left corner at (x, y), `width` pixels wide.
+    pub fn logo(&mut self, x: i32, y: i32, width: i32, letters: u32, chevron: u32) {
+        let scale = width as f32 / logo_data::LOGO_W;
+        self.fill_outlines(logo_data::LOGO_LETTERS, (x as f32, y as f32), scale, letters);
+        self.fill_outlines(logo_data::LOGO_CHEVRON, (x as f32, y as f32), scale, chevron);
+    }
+
+    /// The wordmark's height at `width` pixels wide.
+    pub fn logo_height(width: i32) -> i32 {
+        (width as f32 * logo_data::LOGO_H / logo_data::LOGO_W).ceil() as i32
     }
 
     pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
@@ -949,6 +1016,33 @@ fn show_window(h: Hwnd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wordmark_is_drawn_inside_its_box_with_a_coloured_chevron() {
+        let (w, h) = (300, 80);
+        let mut c = Canvas::new(w, h, 0x000000);
+        c.logo(20, 10, 200, 0xffffff, 0xa974f5);
+        let height = Canvas::logo_height(200);
+        assert!((37..=41).contains(&height), "{height}");
+        let white = c.count(|p| p & 0xffffff == 0xffffff);
+        let chevron = c.count(|p| p & 0xffffff == 0xa974f5);
+        assert!(white > 2000, "{white}");
+        assert!(chevron > 150, "{chevron}");
+        // Nothing outside the box: the margin left of x = 20 and below the logo stay blank.
+        let all = c.count(|p| p & 0xffffff != 0);
+        let mut inside = Canvas::new(w, h, 0x000000);
+        inside.logo(20, 10, 200, 0xffffff, 0xa974f5);
+        assert_eq!(all, inside.count(|p| p & 0xffffff != 0));
+        c.set_pixels(&vec![0; (w * h) as usize]);
+        c.logo(20, 10, 200, 0xffffff, 0xa974f5);
+        // The "D" has a hole: its middle stays empty.
+        let px_at = |c: &mut Canvas, x: i32, y: i32| c.pixels()[(y * w + x) as usize] & 0xffffff;
+        let scale = 200.0 / 525.5;
+        let (hx, hy) = (20 + (30.0 * scale) as i32, 10 + (50.0 * scale) as i32);
+        assert_eq!(px_at(&mut c, hx, hy), 0, "the hole of the D is filled");
+        let (sx, sy) = (20 + (9.0 * scale) as i32, 10 + (50.0 * scale) as i32);
+        assert_eq!(px_at(&mut c, sx, sy), 0xffffff, "the stem of the D is empty");
+    }
 
     #[test]
     fn colours_mix_and_convert() {

@@ -419,9 +419,48 @@ mod ui {
         if b >= 1_000_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{} MB", b / 1_000_000) }
     }
 
+    /// When the running operation began, when its current step began, and the percent
+    /// last seen (a drop means a new step, such as verifying after restoring).
+    static CLOCK: Mutex<Option<(std::time::Instant, std::time::Instant, f64)>> = Mutex::new(None);
+
+    /// "1 min 05 s", "42 s", "1 h 12 min".
+    fn clock(seconds: u64) -> String {
+        if seconds >= 3600 {
+            format!("{} h {} min", seconds / 3600, seconds % 3600 / 60)
+        } else if seconds >= 60 {
+            format!("{} min {:02} s", seconds / 60, seconds % 60)
+        } else {
+            format!("{seconds} s")
+        }
+    }
+
+    /// " · 2 min 10 s so far · about 5 min left in this step" for the running operation.
+    fn timing(percent: Option<f64>) -> String {
+        let mut guard = CLOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let now = std::time::Instant::now();
+        let (began, step, last) = guard.get_or_insert((now, now, 0.0));
+        if let Some(p) = percent {
+            if p + 1.0 < *last {
+                *step = now;
+            }
+            *last = p;
+        }
+        let mut text = format!(" · {} so far", clock(began.elapsed().as_secs()));
+        if let Some(p) = percent.filter(|p| *p >= 2.0 && *p < 100.0) {
+            let spent = step.elapsed().as_secs_f64();
+            if spent >= 5.0 {
+                text += &format!(" · about {} left in this step", clock((spent * (100.0 - p) / p).round() as u64));
+            }
+        }
+        text
+    }
+
     fn status(line: &str, percent: Option<f64>) {
         // The whole text is in the log; here its first paragraph is enough.
-        set_text(ID_STATUS, line.split("\n\n").next().unwrap_or(line));
+        let line = line.split("\n\n").next().unwrap_or(line);
+        let running = with(|s| s.active != Active::None).unwrap_or(false);
+        let line = if running { format!("{line}{}", timing(percent)) } else { line.to_string() };
+        set_text(ID_STATUS, &line);
         look::set_percent(percent);
     }
 
@@ -633,6 +672,11 @@ mod ui {
     }
 
     fn end(summary: &str, failed: bool) {
+        let took = CLOCK.lock().unwrap_or_else(|p| p.into_inner()).take().map(|(began, _, _)| began.elapsed().as_secs());
+        let summary = &match took {
+            Some(t) if t >= 2 => format!("{summary} (took {})", clock(t)),
+            _ => summary.to_string(),
+        };
         with(|s| s.active = Active::None);
         // SAFETY: our own button.
         unsafe { EnableWindow(item(ID_CANCEL), 0) };
@@ -1395,7 +1439,7 @@ mod ui {
 
         // Sidebar
         for i in 0..look::DRIVES as i32 {
-            b.button("", 8, 76 + i * 66, 164, 60, ID_SIDE + i);
+            b.button("", 8, 100 + i * 66, 164, 60, ID_SIDE + i);
         }
         b.button("Refresh", 8, 620, 164, 32, ID_D_REFRESH);
         b.combo(8, 678, 164, ID_THEME);

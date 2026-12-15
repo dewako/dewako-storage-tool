@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clock, useElapsed } from "./backupShared";
+import dewakoLogo from "./assets/dewako-on-dark.svg";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -101,6 +103,7 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
   const t = reading?.smart?.self_test;
+  const testSeconds = useElapsed(!!t?.running);
   if (!t) {
     return (
       <div className="card">
@@ -139,7 +142,7 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
         </div>
         <div>
           {t.running
-            ? `Running${t.remaining != null ? `, ${t.remaining}% remaining` : ""}.`
+            ? `Running${t.remaining != null ? `, ${t.remaining}% remaining` : ""} · ${clock(testSeconds)} so far.`
             : t.status ? `Last status: ${t.status}.` : "No test is running."}
         </div>
         {t.running && t.remaining != null && (
@@ -675,7 +678,10 @@ export default function App() {
     <div className={tab >= 9 ? "shell still" : "shell"}>
       <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
-        <h1 className="brand"><span aria-hidden="true">💽</span> Dewako Storage Suite</h1>
+        <h1 className="brand" aria-label="Dewako Storage Suite">
+          <img src={dewakoLogo} alt="Dewako" />
+          <span>Storage Suite</span>
+        </h1>
         {ident && <small className="edition" title={ident.data_dir.Ok ? `Logs and journals: ${ident.data_dir.Ok}` : ident.data_dir.Err}>
           v{ident.version} · {ident.winpe ? "Recovery Environment (WinPE)" : "Windows"}
           {ident.winpe && !ident.data_dir.Ok && <b className="sev-error"> · no log folder chosen</b>}

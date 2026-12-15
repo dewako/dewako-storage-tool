@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { clock } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { resizeRange } from "./resize";
 import Planner, { CapabilityTable, ExfatRollback, OperationsRecovery, type Incoming } from "./Planner";
@@ -129,6 +130,7 @@ function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
       </div>
       <small>
         {done ? "100%" : step ? `${step.step}… ${step.seconds} s` : `About ${percent}% (estimated)`}
+        {!done && ` · ${clock(seconds)} so far`}
         {!done && step && step.seconds >= 20 &&
           " — the drive is answering slowly. Keep it plugged in; this can take several minutes."}
       </small>

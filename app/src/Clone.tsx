@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AdminButton } from "./Imaging";
 import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
-import { Warning } from "./backupShared";
+import { Warning, clock, useElapsed } from "./backupShared";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
 type Drive = { id: number; name: string; size: number };
@@ -26,11 +26,6 @@ const MODES: Record<CloneMode, string> = {
   update: "Update an earlier clone: write only what changed",
 };
 const rate = (b: number) => `${(b / 1e6).toFixed(b >= 1e8 ? 0 : 1)} MB/s`;
-const clock = (seconds: number) => {
-  const s = Math.max(0, Math.round(seconds));
-  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
-    : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
-};
 type ImageProgress = {
   running: boolean; source: number; done: number; total: number; bad_bytes: number; output: string; message: string;
 };
@@ -158,6 +153,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   }
   const percent = progress?.total ? (progress.done / progress.total) * 100 : 0;
   const imagePercent = image?.total ? (image.done / image.total) * 100 : 0;
+  const imageSeconds = useElapsed(!!image?.running);
   const [fromText, toText] = (progress?.title ?? "").split(" → ");
   const busy = !!(progress?.running || image?.running);
   const nameOf = (n: number) => disks.find((d) => d.number === n)?.model ?? "";
@@ -383,7 +379,12 @@ export function CloneDrive({ drive }: { drive: Drive }) {
             source={{ label: `Disk ${image.source}`, detail: nameOf(image.source) || "reading" }}
             target={{ label: image.output.split("\\").pop() || "Image file", detail: "image file" }}
             percent={imagePercent} running={image.running} phase="Copying" />
-          <div>{gb(image.done)} of {gb(image.total)} ({imagePercent.toFixed(1)}%)</div>
+          <div>
+            {gb(image.done)} of {gb(image.total)} ({imagePercent.toFixed(1)}%)
+            {image.running && ` · ${clock(imageSeconds)} so far`}
+            {image.running && imageSeconds > 5 && image.done > 0 && image.total > image.done &&
+              ` · about ${clock((imageSeconds * (image.total - image.done)) / image.done)} left`}
+          </div>
           <div>Unreadable: {image.bad_bytes.toLocaleString()} bytes</div>
           <small>{image.output}</small>
           {image.message && <div>{image.message}</div>}

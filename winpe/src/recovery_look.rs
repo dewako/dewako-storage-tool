@@ -52,12 +52,13 @@ pub(super) fn paint_main(h: Hwnd) {
         let side = px(SIDE - 8);
         c.round(&Rect { left: 0, top: 0, right: side, bottom: c.h }, 0, Fill::Solid(t.card), None);
         c.round(&Rect { left: side, top: 0, right: side + 1, bottom: c.h }, 0, Fill::Solid(t.line), None);
-        let brand = place(Rect::new(8, 8, 164, 42));
+        // The wordmark in the corner, "Storage Suite" larger beneath it.
+        let brand = place(Rect::new(8, 8, 164, 64));
         c.round(&brand, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
-        c.text("💽", &Rect { left: brand.left + px(6), right: brand.left + px(26), ..brand }, emoji(13), 0xffffff, LEFT);
-        c.text(env::PRODUCT, &Rect { left: brand.left + px(25), ..brand }, font(12, true), 0xffffff, LEFT);
+        c.logo(brand.left + px(11), brand.top + px(9), px(100), 0xffffff, 0xa974f5);
+        c.text("Storage Suite", &Rect { left: brand.left + px(11), top: brand.top + px(31), bottom: brand.bottom, right: brand.right }, font(17, true), 0xffffff, LEFT);
         let edition = format!("v{} · {}", env::VERSION, if env::is_winpe() { "Recovery Environment" } else { "Windows" });
-        c.text(&edition, &place(Rect::new(10, 53, 166, 18)), font(11, false), t.muted, LEFT);
+        c.text(&edition, &place(Rect::new(10, 77, 166, 18)), font(11, false), t.muted, LEFT);
         c.text("Theme", &place(Rect::new(10, 660, 100, 18)), font(12, false), t.muted, LEFT);
 
         let a = accent();

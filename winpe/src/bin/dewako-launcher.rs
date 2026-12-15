@@ -816,12 +816,13 @@ mod ui {
     fn paint_main(h: Hwnd) {
         let t = theme();
         style::paint(h, t.bg, |c| {
-            let brand = place(Rect::new(12, 10, 984, 58));
+            // The wordmark in the corner, "Storage Suite" larger beneath it.
+            let brand = place(Rect::new(12, 6, 984, 68));
             c.round(&brand, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
-            c.text("💽", &Rect { left: brand.left + px(14), right: brand.left + px(50), ..brand }, style::emoji(24), 0xffffff, LEFT);
-            c.text(env::PRODUCT, &Rect { left: brand.left + px(54), top: brand.top + px(6), bottom: brand.top + px(34), right: brand.right }, style::font(20, true), 0xffffff, LEFT);
+            c.logo(brand.left + px(16), brand.top + px(9), px(122), 0xffffff, 0xa974f5);
+            c.text("Storage Suite", &Rect { left: brand.left + px(16), top: brand.top + px(34), bottom: brand.bottom, right: brand.right }, style::font(19, true), 0xffffff, LEFT);
             let line = format!("v{} · {} · nothing changes on any disk until you choose it and confirm the warning", env::VERSION, env::edition());
-            c.text(&line, &Rect { left: brand.left + px(54), top: brand.top + px(33), bottom: brand.top + px(52), right: brand.right - px(130) }, style::font(12, false), 0xe6e6ff, LEFT);
+            c.text(&line, &Rect { left: brand.left + px(200), top: brand.top, bottom: brand.bottom, right: brand.right - px(130) }, style::font(12, false), 0xe6e6ff, LEFT);
             for (i, (r, title)) in CARDS.iter().enumerate() {
                 let (r, accent) = (place(*r), style::drive_accent(i as u64));
                 c.round(&r, px(12), Fill::Solid(accent), None);

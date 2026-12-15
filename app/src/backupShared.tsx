@@ -56,6 +56,25 @@ export type Bench = { name: string; mb_s: number; ratio: number | null; note: st
 export const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`);
 export const rate = (bps: number) => `${(bps / 1e6).toFixed(bps >= 1e8 ? 0 : 1)} MB/s`;
 export const secs = (ms: number) => (ms >= 60000 ? `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s` : `${(ms / 1000).toFixed(1)} s`);
+/** Seconds since `active` turned true (0 while it is false); ticks twice a second. */
+export function useElapsed(active: boolean) {
+  const [start, setStart] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!active) { setStart(null); return; }
+    setStart((s) => s ?? Date.now());
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [active]);
+  return active && start ? Math.max(0, (now - start) / 1000) : 0;
+}
+
+/** A span for a bar's caption: "42 s", "3 min 05 s", "1 h 12 min". */
+export const clock = (seconds: number) => {
+  const s = Math.max(0, Math.round(seconds));
+  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+    : s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+};
 export const when = (unix: number) => (unix ? new Date(unix * 1000).toLocaleString() : "unknown");
 export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
 
@@ -137,6 +156,8 @@ export function JobPanel({ job, kinds }: { job: Job | null; kinds: string[] }) {
       <small>
         {job.total > 0 && `${mb(job.done)} of ${mb(job.total)}`}
         {job.rate > 0 && ` · ${rate(job.rate)}`}
+        {job.running && job.elapsed_ms > 0 && ` · ${clock(job.elapsed_ms / 1000)} so far`}
+        {job.running && job.rate > 0 && job.total > job.done && ` · about ${clock((job.total - job.done) / job.rate)} left in this step`}
         {!job.running && job.elapsed_ms > 0 && ` · took ${secs(job.elapsed_ms)}`}
       </small>
       {job.error && <p className="sev-error">{job.error}</p>}
