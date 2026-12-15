@@ -97,7 +97,7 @@ so that something always works even when WebView2 or .NET do not:
   write there, then sets `DEWAKO_DATA_DIR` for everything it starts.
 * **This computer** – read-only facts: firmware, Secure Boot, RAM, disks and partitions,
   installed Windows found on them, EFI system partitions.
-* **PC Info** (under Hardware diagnostics) – opens Dewako PC Info (`Tools\DewakoPCInfo.exe`, a separate project) in
+* **PC Info** (first under Hardware diagnostics; **About** is the last) – opens Dewako PC Info (`Tools\DewakoPCInfo.exe`, a separate project) in
   the launcher's theme: processor, memory, graphics, motherboard, drives, PCI and USB devices by
   name, and a report to save. It only reads. It needs neither .NET nor Direct2D. Without graphics
   drivers it cannot show video memory, graphics load or temperature.

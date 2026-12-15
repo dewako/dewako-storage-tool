@@ -34,6 +34,8 @@ mod ui {
     use std::process::Command;
     use std::sync::Mutex;
 
+    #[path = "../../about.rs"]
+    mod about;
     #[path = "../../style.rs"]
     #[allow(dead_code)] // shared with the recovery window
     mod style;
@@ -120,6 +122,7 @@ mod ui {
     const ID_BITLOCKER: i32 = 104;
     const ID_REFRESH: i32 = 105;
     const ID_PCINFO: i32 = 106;
+    const ID_ABOUT: i32 = 107;
     const ID_LOGVOL: i32 = 110;
     const ID_LOGUSE: i32 = 111;
     const ID_LOGTEXT: i32 = 112;
@@ -902,6 +905,7 @@ mod ui {
                     return 0; // a double click on a drawn button: the first click did it
                 }
                 match id {
+                    ID_ABOUT => about::show(h, env::PRODUCT, env::VERSION),
                     ID_THEME => {
                         style::set_dark(!style::is_dark());
                         // SAFETY: the storage window, started later from this thread, follows
@@ -1062,14 +1066,15 @@ mod ui {
             // Hardware diagnostics
             let list = tools();
             for (i, t) in list.iter().enumerate() {
-                let y = 408 + i as i32 * 57;
+                let y = 456 + i as i32 * 48;
                 button(main, t.name, 28, y, 150, 38, ID_TOOL + i as i32);
                 child(main, "STATIC", t.verdict, 0xD, 190, y, 186, 19, ID_TOOLSTATE + i as i32, font);
                 child(main, "STATIC", &hint(t), 0, 192, y + 22, 184, 18, 0, small);
             }
-            // Dewako PC Info: the full hardware details, after the tests.
-            button(main, "PC Info", 28, 408 + 4 * 57, 150, 38, ID_PCINFO);
-            child(main, "STATIC", "Processor, memory, graphics, board, drives, devices", 0, 192, 408 + 4 * 57 + 1, 184, 38, 0, small);
+            // Dewako PC Info first, the tests, then About.
+            button(main, "PC Info", 28, 408, 150, 38, ID_PCINFO);
+            child(main, "STATIC", "Processor, memory, graphics, board, drives, devices", 0, 192, 409, 184, 38, 0, small);
+            button(main, "About", 28, 648, 150, 38, ID_ABOUT);
 
             // Log folder
             let combo = child(main, "COMBOBOX", "", 0x0001_0000 | 3 | 0x10 | 0x200 | 0x0020_0000, 408, 110, 440, 300, ID_LOGVOL, font);

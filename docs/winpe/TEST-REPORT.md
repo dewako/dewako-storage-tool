@@ -166,3 +166,14 @@ ISO 567,343,104 bytes, SHA-256 `a5bdfee30b119f9980b32a7f9cc7f91385561ca52a6d8639
 
 Not covered: the WhatsApp and website lines in WinPE (they copy the number or address; not tried), a real PC.
 
+### Start screen: PC Info first, About last
+
+ISO 567,422,976 bytes, SHA-256 `7df95b783503efa8a806c9a1f9f57012eb22b231dbe10aefb1151cf319335d6e`, with `Tools\Dewako Audio Test.exe` byte-identical to
+`dewako-audio-test\dist` (SHA-256 starting `2bd63a9c`).
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Hardware diagnostics: PC Info first, then Screen, Keyboard, Battery and Sound tests, then About | passed |
+| 2 | About opens the About window (as in the storage window) | passed |
+| 3 | Sound test: warning (DRIVER UNAVAILABLE), then Dewako Audio Test opens and says no sound output was found | passed |
+
