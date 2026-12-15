@@ -212,3 +212,30 @@ on a real disk (same function, unit-tested only); the LITEON fault itself.
 
 ISO 567,762,944 bytes, SHA-256 `e57e7484c68d14841e8ea4b7b013a2ff7f28f543457c7a1807d4e29fa3d7e4a7`: in the VM, Restore and Clone show
 "new identifiers" unticked by default (passed).
+
+### Restore onto a smaller disk
+
+Field report: restoring `backup2.dsb` (a 256 GB Samsung, GPT, about 6.4 GB stored) onto a 128 GB Micron
+C300 was refused: "smaller than the backed-up partitions need (244198 MB)". Now the largest NTFS partition
+is shrunk to fit (in a temporary VHDX next to the archive, by NTFS itself) and the partitions after it
+move up, keeping the disk and partition GUIDs.
+
+Test disk `FitSource.vhdx` (20 GB, GPT): EFI system partition (FAT32, this ISO's boot files from
+`bcdboot /nofirmwaresync`), MSR, NTFS 18,000 MB with WinPE applied and a 2 GB file at about 13.9 GB
+into the partition (six earlier 2 GB files written and deleted, so the shrink has to move it), and a
+Recovery-type NTFS partition of 2.3 GB at the end. Backed up with `dsb backup`.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Engine test: plan for a smaller in-memory disk (NTFS shrinks, FAT32 and exFAT keep their sizes and move to the end), table entries at the new places with the original GUIDs, moved file systems valid with their new starts; a disk too small for the other partitions is refused | passed |
+| 2 | `dsb restore --keep-id` onto an empty 8 GB VHDX (Windows 11 host): plan "partition 3 ... from 18000 MB to 5712 MB", NTFS moved the far file, 3,743 MB copied and read back, Recovery partition moved from 19,100 MB to 5,928 MB, verification passed | passed |
+| 3 | The far 2 GB file on the restored disk: SHA-256 identical; `chkdsk` (read-only) found no problems | passed |
+| 4 | A VM started from the 8 GB copy alone (Dewako start screen from the disk) | passed |
+| 5 | In WinPE (this ISO, the storage window): Restore, archive on the data disk, an empty 8.6 GB disk, Check plan shows the shrink, the warning, Overwrite and restore: "Restored data read back and matched"; the temporary VHDX was deleted from the data disk | passed |
+| 6 | A VM started from the disk restored in WinPE | passed |
+
+Not covered: a full Windows 10/11 restored this way on a real PC (the GUIDs are kept, so its boot
+settings and drive-letter records stay valid; not tried), BitLocker partitions (they cannot be shrunk:
+only NTFS can), MBR backups (refused with the reason), the user's 128 GB disk.
+
+ISO 567,597,056 bytes, SHA-256 `4ab662052c3a2cf2e1d4d1973c0c488f6746452316391a8997dde79ceeab79b8` (the tested build plus the plan's byte count and the Done message naming the shrink).

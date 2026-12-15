@@ -41,6 +41,89 @@ pub struct Write1 {
     pub dest: u64,
 }
 
+/// A whole-disk restore onto a disk smaller than the original: the largest NTFS
+/// partition is shrunk to fit (in a temporary virtual disk first, by NTFS itself), and
+/// the partitions after it move up to end just before the destination's end. The disk
+/// and partition IDs stay, and Windows finds its partitions by those (GPT), so moving
+/// them keeps it starting.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Default)]
+pub struct Fit {
+    /// The partition that shrinks (archive index), its number, place and sizes.
+    pub part: u16,
+    pub number: u32,
+    pub offset: u64,
+    pub old_length: u64,
+    pub new_length: u64,
+    /// Bytes of that partition's data in the archive (what has to fit).
+    pub used: u64,
+    /// Every partition's place: (archive index, original offset, offset on the
+    /// destination, length there).
+    pub places: Vec<(u16, u64, u64, u64)>,
+}
+
+impl Fit {
+    pub fn place(&self, part: u16) -> Option<(u64, u64)> {
+        self.places.iter().find(|p| p.0 == part).map(|p| (p.2, p.3))
+    }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// Plans how the archive's partitions fit a smaller destination, or says why not.
+pub fn fit(m: &Manifest, index: &[IndexEntry], dest_size: u64, sector: u64) -> Result<Fit, String> {
+    let need = last_partition_end(m) + 34 * sector;
+    let too_small = format!("The destination ({} MB) is smaller than the backed-up partition layout ({} MB)", dest_size >> 20, need.div_ceil(MIB));
+    if m.source.style != "GPT" {
+        return Err(format!("{too_small}. Fitting partitions onto a smaller disk is done for GPT disks only; this backup is of an {} disk.", m.source.style));
+    }
+    let mut parts: Vec<_> = m.partitions.iter().collect();
+    parts.sort_by_key(|p| p.offset);
+    let cand = parts
+        .iter()
+        .filter(|p| FsKind::from_name(&p.fs) == FsKind::Ntfs && p.method == Method::UsedSpace)
+        .max_by_key(|p| p.length)
+        .ok_or_else(|| format!("{too_small}, and it has no NTFS partition that could be made smaller."))?;
+    let used: u64 = index.iter().filter(|e| e.prelude.part == cand.index).map(|e| u64::from(e.prelude.length)).sum();
+    // The partitions after it keep their sizes and move to the end, in their order.
+    let end = (dest_size.saturating_sub(34 * sector)) / MIB * MIB;
+    let mut at = end;
+    let mut places = Vec::new();
+    for p in parts.iter().rev().filter(|p| p.offset > cand.offset) {
+        if p.length > at {
+            return Err(format!("{too_small}."));
+        }
+        at = (at - p.length) / MIB * MIB;
+        places.push((p.index, p.offset, at, p.length));
+    }
+    for p in parts.iter().filter(|p| p.offset < cand.offset) {
+        if p.offset + p.length > cand.offset {
+            return Err(format!("{too_small}: its partitions overlap."));
+        }
+        places.push((p.index, p.offset, p.offset, p.length));
+    }
+    let room = at.saturating_sub(cand.offset) / MIB * MIB;
+    // NTFS needs room beyond the data it holds: its file table grows, files move.
+    let wanted = used + (used / 10).max((1u64 << 30).min(cand.length / 4));
+    if room < wanted {
+        let others = parts.iter().filter(|p| p.index != cand.index).map(|p| p.length).sum::<u64>();
+        return Err(format!(
+            "{too_small}. Partition {} (NTFS) holds about {} MB of data and needs at least {} MB; with the other partitions ({} MB) only {} MB is left for it. Use a disk of at least {} MB.",
+            cand.number,
+            used >> 20,
+            wanted.div_ceil(MIB),
+            others >> 20,
+            room >> 20,
+            (cand.offset + wanted + others + 34 * sector + 8 * MIB).div_ceil(MIB)
+        ));
+    }
+    if room >= cand.length {
+        return Err(format!("{too_small}."));
+    }
+    places.push((cand.index, cand.offset, cand.offset, room));
+    places.sort_by_key(|p| p.2);
+    Ok(Fit { part: cand.index, number: cand.number, offset: cand.offset, old_length: cand.length, new_length: room, used, places })
+}
+
 #[derive(Clone, Debug, serde::Serialize, Default)]
 pub struct RestorePlan {
     pub writes: Vec<Write1>,
@@ -54,6 +137,9 @@ pub struct RestorePlan {
     pub patches: Vec<(u16, u64, u64, u64, String)>,
     pub finish_table: bool,
     pub new_identity: bool,
+    /// Set when the destination is smaller than the original layout (see `Fit`): the
+    /// shrinking partition is not in `writes`; the caller copies it in.
+    pub fit: Option<Fit>,
     /// Zeroed before the first write: the destination's old partition table, or the
     /// old boot sector of each target partition. With these gone, and the archive's own
     /// table and boot chunks written last, a restore that stops partway leaves nothing
@@ -98,11 +184,10 @@ pub fn plan(m: &Manifest, index: &[IndexEntry], scope: &Scope, dest_size: u64, d
             }
             let need = last_partition_end(m) + if m.source.style == "GPT" { 34 * dest_sector } else { 0 };
             if dest_size < need {
-                return Err(format!(
-                    "The destination ({} MB) is smaller than the backed-up partitions need ({} MB). This app does not shrink partitions during a restore.",
-                    dest_size >> 20,
-                    need.div_ceil(1 << 20)
-                ));
+                if layout_only {
+                    return Err(format!("The destination ({} MB) is smaller than the backed-up partitions need ({} MB).", dest_size >> 20, need.div_ceil(MIB)));
+                }
+                return plan_fit(m, index, dest_size, dest_sector, *new_identity);
             }
             if dest_size > m.source.size {
                 p.warnings.push(format!(
@@ -223,6 +308,69 @@ pub fn plan(m: &Manifest, index: &[IndexEntry], scope: &Scope, dest_size: u64, d
             vec![(0, table), (dest_size - (33 * dest_sector).min(dest_size), (33 * dest_sector).min(dest_size))]
         }
     };
+    Ok(p)
+}
+
+/// The plan for a restore onto a smaller disk: the areas before the shrinking
+/// partition at their places, every other partition at its place from `fit`.
+fn plan_fit(m: &Manifest, index: &[IndexEntry], dest_size: u64, dest_sector: u64, new_identity: bool) -> Result<RestorePlan, String> {
+    let f = fit(m, index, dest_size, dest_sector)?;
+    let mut p = RestorePlan { finish_table: true, new_identity, ..Default::default() };
+    for e in index {
+        let len = u64::from(e.prelude.length);
+        if e.prelude.part == NO_PART {
+            // The table and the gaps before the shrinking partition; past it, the
+            // partitions are in other places.
+            if e.prelude.source + len <= f.offset {
+                p.bytes += len;
+                p.writes.push(Write1 { entry: *e, dest: e.prelude.source });
+            } else {
+                p.skipped += len;
+            }
+            continue;
+        }
+        if e.prelude.part == f.part {
+            continue;
+        }
+        let part = m.part(e.prelude.part).ok_or("A chunk names a partition the archive does not have.")?;
+        let (to, length) = f.place(part.index).ok_or("A partition has no place on the destination.")?;
+        let rel = e.prelude.source.checked_sub(part.offset).ok_or("A chunk lies before its partition.")?;
+        if rel + len > length {
+            return Err("Partition data would not fit the destination partition.".into());
+        }
+        p.bytes += len;
+        p.writes.push(Write1 { entry: *e, dest: to + rel });
+    }
+    for part in &m.partitions {
+        let (to, _) = f.place(part.index).unwrap_or((part.offset, 0));
+        if part.index != f.part && part.method != Method::Excluded && to != part.offset
+            && matches!(FsKind::from_name(&part.fs), FsKind::Ntfs | FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 | FsKind::ExFat)
+        {
+            p.patches.push((part.index, to, part.offset, part.fs_size.max(1), part.fs.clone()));
+        }
+        if part.method == Method::Excluded {
+            p.warnings.push(format!("Partition {} was not backed up (excluded). Its table entry is restored, but it will hold whatever the destination had there.", part.number));
+        }
+    }
+    p.warnings.push(format!(
+        "The destination is smaller than the original disk ({} MB), so partition {} (NTFS, about {} MB of data) is made smaller: from {} MB to {} MB, by NTFS itself in a temporary virtual disk next to the archive (it needs about {} MB free there; deleted afterwards). {}",
+        m.source.size >> 20,
+        f.number,
+        f.used >> 20,
+        f.old_length >> 20,
+        f.new_length >> 20,
+        (f.used + (1 << 30)) >> 20,
+        if f.places.iter().any(|(_, from, to, _)| from != to) {
+            "The partitions after it move up to fit; the disk and partition IDs stay, so Windows finds them."
+        } else {
+            "No other partition moves."
+        }
+    ));
+    let late = |w: &Write1| w.entry.prelude.part == NO_PART;
+    p.writes.sort_by_key(|w| (late(w), w.entry.at));
+    let table = (34 * dest_sector).min(dest_size);
+    p.clear = vec![(0, table), (dest_size - table, table)];
+    p.fit = Some(f);
     Ok(p)
 }
 
@@ -354,6 +502,11 @@ pub fn execute(
 
     if plan.finish_table {
         let mut rw = DevRw { dev: target, pos: 0 };
+        if let Some(f) = &plan.fit {
+            let sector = target.sector();
+            let moves: Vec<(u64, u64, u64)> = f.places.iter().map(|(_, from, to, len)| (from / sector, to / sector, len / sector)).collect();
+            crate::clone::move_entries(&mut rw, sector, &moves).map_err(|e| format!("Placing the partitions failed: {e}"))?;
+        }
         let before = crate::clone::saved_ids(&mut rw, target.sector());
         let t = crate::clone::finish(&mut rw, target.sector(), target.len(), new_id, None).map_err(|e| format!("Rebuilding the partition table failed: {e}"))?;
         done.table = format!("{t:?}");
@@ -464,15 +617,25 @@ pub fn verify(m: &Manifest, plan: &RestorePlan, target: &dyn Device, scope: &Sco
         let t = crate::storage::table::read_table(target).map_err(|e| e.to_string())?;
         let mut problems: Vec<String> = t.issues.iter().filter(|i| i.severity == crate::storage::Severity::Error).map(|i| i.message.clone()).collect();
         for p in &m.partitions {
-            if !t.entries.iter().any(|e| e.offset == p.offset && e.length == p.length) {
-                problems.push(format!("partition {} is not in the restored table at {} MB", p.number, p.offset >> 20));
+            let (offset, length) = plan.fit.as_ref().and_then(|f| f.place(p.index)).unwrap_or((p.offset, p.length));
+            if !t.entries.iter().any(|e| e.offset == offset && e.length == length) {
+                problems.push(format!("partition {} is not in the restored table at {} MB", p.number, offset >> 20));
             }
         }
         v.table_ok = problems.is_empty() && format!("{:?}", t.style).eq_ignore_ascii_case(&m.source.style);
-        v.table = Some(if problems.is_empty() { format!("{:?} table valid; every partition at its original place", t.style) } else { problems.join("; ") });
+        let places = if plan.fit.is_some() { "every partition at its planned place" } else { "every partition at its original place" };
+        v.table = Some(if problems.is_empty() { format!("{:?} table valid; {places}", t.style) } else { problems.join("; ") });
     }
     let targets: Vec<(u16, u64, u64)> = match scope {
-        Scope::Disk { .. } => m.partitions.iter().filter(|p| p.method != Method::Excluded).map(|p| (p.index, p.offset, p.length)).collect(),
+        Scope::Disk { .. } => m
+            .partitions
+            .iter()
+            .filter(|p| p.method != Method::Excluded)
+            .map(|p| {
+                let (o, l) = plan.fit.as_ref().and_then(|f| f.place(p.index)).unwrap_or((p.offset, p.length));
+                (p.index, o, l)
+            })
+            .collect(),
         Scope::Partitions { map } => map.iter().map(|x| (x.part, x.dest_offset, x.dest_length)).collect(),
         Scope::LayoutOnly { .. } => vec![],
     };

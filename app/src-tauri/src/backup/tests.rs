@@ -281,7 +281,9 @@ fn smaller_destination_and_different_sector_sizes() {
     restore::execute(&mut a, &plan, &dest, 0, Some(crate::clone::random_guid()), &mut |_, _| {}, &mut |_| {}, &AtomicBool::new(false)).unwrap();
     let v = restore::verify(&m, &plan, &dest, &scope, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
     assert!(v.table_ok && v.filesystems.iter().all(|f| f.2), "{v:?}");
-    assert!(restore::plan(&m, &idx, &scope, 81 * MIB, 512).unwrap_err().contains("smaller"));
+    // One MiB less no longer holds the layout as it is: NTFS is planned smaller instead.
+    assert!(restore::plan(&m, &idx, &scope, 81 * MIB, 512).unwrap().fit.is_some());
+    assert!(restore::plan(&m, &idx, &scope, 50 * MIB, 512).unwrap_err().contains("smaller"));
     assert!(restore::plan(&m, &idx, &scope, 200 * MIB, 4096).unwrap_err().contains("sector"));
 
     // A 4K-sector source disk backs up and restores the same way.
@@ -626,4 +628,49 @@ fn sealed_records_are_bound_to_their_place() {
     assert!(crypto::open(&key, &format::aad(&a, format::Kind::Index, 7), &sealed).is_err(), "relabelled");
     assert!(crypto::open(&key, &format::aad(&b, format::Kind::Chunk, 7), &sealed).is_err(), "moved to another archive");
     assert!(crypto::open(&crypto::new_key(), &format::aad(&a, format::Kind::Chunk, 7), &sealed).is_err(), "another key");
+}
+
+#[test]
+fn a_whole_disk_fits_a_smaller_disk_by_shrinking_ntfs_and_moving_the_rest() {
+    let src: Arc<dyn Device> = Arc::new(source_disk(true, 512));
+    let (made, _) = make_archive(src.clone(), true, Choice::Auto, None, 0, Compression::RECOMMENDED);
+    let (mut a, m, idx) = load(&made.path, None);
+    let scope = Scope::Disk { new_identity: false };
+
+    // Far too small: the other partitions alone do not fit.
+    let tiny = restore::plan(&m, &idx, &scope, 50 * MIB, 512).unwrap_err();
+    assert!(tiny.contains("smaller"), "{tiny}");
+
+    let dest = Memory::new(80 * MIB, 512);
+    dest.write_at(0, &vec![0xAA; 80 * MIB as usize]).unwrap();
+    let plan = restore::plan(&m, &idx, &scope, dest.len(), 512).unwrap();
+    let f = plan.fit.clone().expect("a fit plan");
+    assert_eq!((f.offset, f.old_length), (MIB, 24 * MIB));
+    // FAT32 and exFAT keep their sizes and end at the last whole MiB before the backup table.
+    assert_eq!(f.places, vec![(f.part, MIB, MIB, 22 * MIB), (1, 25 * MIB, 23 * MIB, 40 * MIB), (2, 65 * MIB, 63 * MIB, 16 * MIB)]);
+    assert!(plan.writes.iter().all(|w| w.entry.prelude.part != f.part));
+    assert!(plan.warnings.iter().any(|w| w.contains("made smaller")), "{:?}", plan.warnings);
+
+    let done = restore::execute(&mut a, &plan, &dest, 0, None, &mut |_, _| {}, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(done.table, "Gpt");
+    // The table lists every partition at its new place, with the original IDs.
+    let t = table::read_table(&dest).unwrap();
+    assert!(t.backup_ok && !t.has_errors(), "{:?}", t.issues);
+    let t0 = table::read_table(&*src).unwrap();
+    assert_eq!(t.disk_id, t0.disk_id);
+    for (_, from, to, len) in &f.places {
+        let e = t.entries.iter().find(|e| e.offset == *to).expect("moved entry");
+        assert_eq!(e.length, *len);
+        let e0 = t0.entries.iter().find(|e| e.offset == *from).unwrap();
+        assert_eq!(e.unique, e0.unique);
+    }
+    // The moved file systems are whole and know their new starts; the NTFS partition is
+    // copied in by the caller (from the shrunk virtual disk), so it is not checked here.
+    let v = restore::verify(&m, &plan, &dest, &scope, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert!(v.data_mismatches.is_empty() && v.table_ok, "{v:?}");
+    for fs in v.filesystems.iter().filter(|x| x.1 != "NTFS") {
+        assert!(fs.2, "{fs:?}");
+    }
+    let fat = sfs::analyze(&Part { dev: &dest, offset: 23 * MIB, length: 40 * MIB }, false, false);
+    assert_eq!(fat.start_field, 23 * MIB / 512);
 }

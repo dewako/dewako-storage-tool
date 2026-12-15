@@ -83,6 +83,20 @@ volume, timings and unreadable ranges. From there:
    and `\Boot\BCD`) are rewritten to the new disk and partition GUIDs (or MBR signature)
    in place; without that, Windows Boot Manager stops with 0xc000000e (the "Recovery"
    screen). The result lists each store updated.
+
+   **A smaller destination.** When the disk is smaller than the original layout (a 256 GB
+   disk with 16 GB of data onto a 128 GB disk), a GPT whole-disk restore fits it: the
+   largest NTFS partition is restored first into a temporary dynamic VHDX next to the
+   archive (it needs about the partition's data plus 1 GB free there), shrunk there by
+   NTFS itself (`volresize::shrink`, which moves files out of the space it gives up),
+   and its used clusters copied to the destination and read back. The partitions after
+   it keep their sizes and move up to end before the backup table; their boot sectors
+   are updated for their new places. The GPT entries get the new places with the
+   original disk and partition GUIDs, so Windows' boot settings still find Windows. The
+   plan says what shrinks and moves before anything is written; it is refused, with the
+   smallest disk that would do, when the data plus room for NTFS (10%, at least 1 GB)
+   does not fit. MBR backups and layout-only restores still need a disk the original's
+   size. An interrupted restore of this kind is started again rather than continued.
 3. **Destination** — disks that hold Windows, hold the archive, are read-only or not
    responding are listed but cannot be picked. For partitions, each archived partition
    is mapped to a destination partition at least as large as its file system.

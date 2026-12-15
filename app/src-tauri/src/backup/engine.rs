@@ -1709,8 +1709,8 @@ pub fn restore_plan(request: RestoreRequest) -> Result<PlanView, String> {
     let plan = restore::plan(&m, &idx, &request.scope, dev.len(), dev.sector())?;
     warnings.extend(plan.warnings.clone());
     Ok(PlanView {
-        bytes: plan.bytes,
-        chunks: plan.writes.len(),
+        bytes: plan.bytes + plan.fit.as_ref().map_or(0, |f| f.used),
+        chunks: plan.writes.len() + plan.fit.as_ref().map_or(0, |f| idx.iter().filter(|e| e.prelude.part == f.part).count()),
         warnings,
         patches: plan.patches.iter().map(|(_, n, o, _, k)| format!("{k}: start moves from {} MB to {} MB; its boot sector is updated", o >> 20, n >> 20)).collect(),
         finish_table: plan.finish_table,
@@ -1780,6 +1780,18 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
     let probe = crate::storage::engine::open_read(req.target)?;
     let plan = restore::plan(&m, &idx, &req.scope, probe.len(), probe.sector())?;
     drop(probe);
+    if plan.fit.is_some() && resume.is_some() {
+        return Err("A restore onto a smaller disk cannot be continued from where it stopped. Start it again from the Restore page.".into());
+    }
+    // A smaller destination: the shrinking partition is prepared first, before the
+    // destination is touched, so a failure here changes nothing on it.
+    let staged = match &plan.fit {
+        Some(f) => {
+            let folder = Path::new(&req.archive).parent().map(Path::to_path_buf).unwrap_or_else(temp_folder);
+            Some(stage_fit(&mut a, &m, &idx, f, &folder)?)
+        }
+        None => None,
+    };
     let dg = digest(&plan);
     let new_id: Option<[u8; 16]> = match &resume {
         Some(j) => {
@@ -1839,11 +1851,30 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
             note(format!("{first} chunks already on the destination were read back and matched; continuing after them."));
         }
         stage("Restoring");
-        let done = restore::execute(&mut a, &plan, &dev, first, new_id, &mut |b, t| progress(b, t), &mut |n| {
+        let mut done = restore::execute(&mut a, &plan, &dev, first, new_id, &mut |b, t| progress(b, t), &mut |n| {
             jr.chunks_done = n;
             let _ = journal_save(id, &jr);
         }, &CANCEL)?;
         note(format!("{} MB written.", done.written >> 20));
+        if let (Some(st), Some(f)) = (&staged, &plan.fit) {
+            stage(&format!("Smaller disk: copying partition {} ({} MB) to the destination", f.number, f.new_length >> 20));
+            let copied = copy_fit(st, &dev, f, req.verify)?;
+            done.written += copied;
+            done.patched.insert(0, format!(
+                "Partition {} was made smaller to fit, from {} MB to {} MB; the partitions after it moved up.",
+                f.number,
+                f.old_length >> 20,
+                f.new_length >> 20
+            ));
+            note(format!(
+                "Partition {} was made smaller, from {} MB to {} MB, and {} MB of it copied{}.",
+                f.number,
+                f.old_length >> 20,
+                f.new_length >> 20,
+                copied >> 20,
+                if req.verify { " and read back" } else { "" }
+            ));
+        }
         for p in &done.patched {
             note(p.clone());
         }
@@ -1912,6 +1943,113 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
     }
     r["letters"] = json!(letters);
     Ok(r)
+}
+
+/// The shrinking partition of a restore onto a smaller disk, restored into a temporary
+/// virtual disk and made smaller there by NTFS itself, ready to be copied.
+struct Staged {
+    // Dropped in this order: the volume lock, the device, then the virtual disk (deleted).
+    _lock: std::fs::File,
+    dev: crate::storage::device::Disk,
+    _disk: vhd::TempDisk,
+    /// Clusters in use, (first byte, bytes) from the partition start.
+    extents: Vec<(u64, u64)>,
+}
+
+/// Restores the partition that has to shrink into a temporary virtual disk in `folder`
+/// and shrinks its NTFS to the planned size. Nothing on the destination is touched.
+fn stage_fit(a: &mut Archive, m: &Manifest, idx: &[IndexEntry], f: &restore::Fit, folder: &Path) -> Result<Staged, String> {
+    let sector = m.source.logical_sector.max(512);
+    if let Some(free) = free_space(folder) {
+        let need = f.used + (1 << 30);
+        if free < need {
+            return Err(format!(
+                "Fitting onto the smaller disk needs a working copy of about {} in {}, next to the archive; only {} is free there.",
+                size_text(need),
+                folder.display(),
+                size_text(free)
+            ));
+        }
+    }
+    stage("Smaller disk: making a temporary virtual disk next to the archive");
+    let size = MIB + f.old_length.div_ceil(MIB) * MIB + MIB;
+    let mut td = vhd::TempDisk::create(folder, size, sector as u32)?;
+    let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
+    let dev = vhd::open_rw(&phys)?;
+    table::build::try_gpt(&dev, &[(MIB, f.old_length / sector * sector, table::BASIC_DATA)]).map_err(|e| format!("Writing the temporary disk's partition table failed: {e}"))?;
+    let mut rw = restore::DevRw { dev: &dev, pos: 0 };
+    crate::clone::finish(&mut rw, sector, dev.len(), Some(crate::clone::random_guid()), None).map_err(|e| e.to_string())?;
+    let scope = Scope::Partitions { map: vec![Mapping { part: f.part, dest_offset: MIB, dest_length: f.old_length / sector * sector }] };
+    let plan = restore::plan(m, idx, &scope, dev.len(), sector)?;
+    stage(&format!("Smaller disk: restoring partition {} into the virtual disk", f.number));
+    restore::execute(a, &plan, &dev, 0, None, &mut |d, t| progress(d, t), &mut |_| {}, &CANCEL)?;
+    let _ = crate::disks::reread(&dev.file);
+    drop(dev);
+    let v = td.vhd.as_mut().unwrap();
+    v.detach()?;
+    v.attach(false, false)?;
+    let n = v.number()?;
+    let mut volume = String::new();
+    for _ in 0..80 {
+        if let Ok(d) = layout_disk(n) {
+            if let Some(vol) = d["partitions"].as_array().into_iter().flatten().find(|q| q["offset"].as_u64() == Some(MIB)).and_then(|q| q["volume"].as_str()).filter(|s| !s.is_empty()) {
+                volume = vol.to_string();
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if volume.is_empty() {
+        return Err("Windows did not mount the partition in the temporary virtual disk, so it could not be made smaller.".into());
+    }
+    volume_online(&volume);
+    stage(&format!("Smaller disk: shrinking partition {} from {} MB to {} MB (NTFS moves files out of the way)", f.number, f.old_length >> 20, f.new_length >> 20));
+    crate::volresize::shrink(&volume, f.new_length, &|t| stage(&format!("Smaller disk: {t}"))).map_err(|e| format!("Partition {} could not be made small enough: {e}", f.number))?;
+    let (_, extents) = crate::volresize::used_extents(&volume)?;
+    let lock = crate::disks::lock_volume(&volume, true)?;
+    let phys = td.vhd.as_ref().unwrap().physical_path()?;
+    let dev = vhd::open_rw(&phys)?;
+    Ok(Staged { _lock: lock, dev, _disk: td, extents })
+}
+
+/// Copies the shrunk partition from the virtual disk to its place on the destination,
+/// reading each piece back when `verify`, and updates its record of where it starts.
+fn copy_fit(s: &Staged, dest: &dyn crate::storage::device::Device, f: &restore::Fit, verify: bool) -> Result<u64, String> {
+    use crate::storage::device::Device;
+    let piece = 8 * MIB;
+    let mut pieces = Vec::new();
+    // The used clusters, and the partition's last MiB, where NTFS keeps its backup boot sector.
+    let tail = f.new_length.saturating_sub(MIB);
+    for &(at, len) in s.extents.iter().chain(std::iter::once(&(tail, MIB))) {
+        let end = (at + len).min(f.new_length);
+        let mut x = at;
+        while x < end {
+            let n = piece.min(end - x);
+            pieces.push((x, n));
+            x += n;
+        }
+    }
+    let total: u64 = pieces.iter().map(|p| p.1).sum();
+    let mut done = 0;
+    for (at, n) in pieces {
+        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Cancelled. The destination is incomplete.".into());
+        }
+        let data = s.dev.read_vec(MIB + at, n as usize).map_err(|e| format!("Reading the temporary virtual disk failed: {e}"))?;
+        let to = f.offset + at;
+        dest.write_at(to, &data).map_err(|e| format!("Writing the destination at byte {to} ({} MB) failed: {e}.{}", to >> 20, crate::storage::device::hardware_hint(&e)))?;
+        if verify {
+            let back = dest.read_vec(to, n as usize).map_err(|e| format!("Reading the destination back failed: {e}"))?;
+            if back != data {
+                return Err(format!("Partition {} read back differently at byte {to}.", f.number));
+            }
+        }
+        done += n;
+        progress(done, total);
+    }
+    dest.flush().map_err(|e| e.to_string())?;
+    crate::storage::fs::patch_start(dest, f.offset, MIB, f.new_length, FsKind::Ntfs)?;
+    Ok(total)
 }
 
 /// IOCTL_VOLUME_ONLINE on a volume; harmless if it is online already.

@@ -243,6 +243,48 @@ pub(crate) fn saved_ids<T: Read + Seek>(disk: &mut T, sector: u64) -> Saved {
     saved
 }
 
+/// Gives GPT partitions new places in the primary table: each (old first LBA, new first
+/// LBA, sectors) moves the entry that starts at the old LBA. IDs, types and names stay.
+/// The CRCs are recomputed; `finish` then writes the backup table at the disk's end.
+pub(crate) fn move_entries<T: Read + Write + Seek>(disk: &mut T, sector: u64, moves: &[(u64, u64, u64)]) -> std::io::Result<()> {
+    let ss = sector as usize;
+    let mut header = vec![0u8; ss];
+    read_at(disk, sector, &mut header)?;
+    if &header[..8] != GPT_SIGNATURE {
+        return Err(std::io::Error::other("the destination has no GPT partition table"));
+    }
+    let (lba, count, size) = (le64(&header, 72), le32(&header, 80) as usize, le32(&header, 84) as usize);
+    if !(128..=4096).contains(&size) || count == 0 || count > 1024 {
+        return Err(std::io::Error::other("the GPT partition entries are not valid"));
+    }
+    let bytes = count * size;
+    let mut entries = vec![0u8; bytes.div_ceil(ss) * ss];
+    read_at(disk, lba * sector, &mut entries)?;
+    let mut found = 0;
+    for entry in entries[..bytes].chunks_mut(size) {
+        if entry[..16].iter().all(|b| *b == 0) {
+            continue;
+        }
+        let first = le64(entry, 32);
+        if let Some((_, to, sectors)) = moves.iter().find(|m| m.0 == first) {
+            put64(entry, 32, *to);
+            put64(entry, 40, to + sectors - 1);
+            found += 1;
+        }
+    }
+    if found != moves.len() {
+        return Err(std::io::Error::other(format!("{} of {} partitions were found in the table", found, moves.len())));
+    }
+    put32(&mut header, 88, crc32(&entries[..bytes]));
+    let header_size = (le32(&header, 12) as usize).clamp(92, ss);
+    header[16..20].fill(0);
+    let crc = crc32(&header[..header_size]);
+    put32(&mut header, 16, crc);
+    write_at(disk, lba * sector, &entries)?;
+    write_at(disk, sector, &header)?;
+    Ok(())
+}
+
 /// What `finish` did, for the closing message.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Table {

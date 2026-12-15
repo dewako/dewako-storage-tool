@@ -366,6 +366,29 @@ fn extents(file: &File) -> Vec<(u64, u64, u64)> {
     }
 }
 
+/// The clusters in use on a mounted NTFS volume, as (first byte, bytes) from the
+/// volume start, and the cluster size.
+#[cfg(windows)]
+pub fn used_extents(volume: &str) -> Result<(u64, Vec<(u64, u64)>), String> {
+    let v = open(volume)?;
+    let bits = bitmap(&v)?;
+    let used = |c: u64| bits.get((c / 8) as usize).is_some_and(|b| b & (1 << (c % 8)) != 0);
+    let mut out = Vec::new();
+    let mut c = 0;
+    while c < v.total {
+        if used(c) {
+            let start = c;
+            while c < v.total && used(c) {
+                c += 1;
+            }
+            out.push((start * v.cluster, (c - start) * v.cluster));
+        } else {
+            c += 1;
+        }
+    }
+    Ok((v.cluster, out))
+}
+
 /// Shrinks the NTFS file system to `bytes`, moving files out of the space it gives up.
 /// `report` is told how far moving has got.
 #[cfg(windows)]
