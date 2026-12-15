@@ -2,8 +2,8 @@
 //!
 //! WinPE cannot run the WebView2 storage app (see docs/WINPE.md), so this is a plain
 //! Win32 window over the same engine: disks, backup, restore, archive verification,
-//! whole-disk clone, partition changes (one at a time, or planned as a queue with a
-//! preview), file system checks, deleted files and interrupted jobs. Every request goes through
+//! whole-disk clone, partition changes, file system checks, deleted files, interrupted
+//! jobs and About. Every request goes through
 //! the engine's own checks, exactly as in the app and in `dsb`, after a warning that
 //! names the disk and what is lost, with No as its default answer. Nothing starts by itself, and no
 //! disk is written because it was connected.
@@ -114,10 +114,11 @@ mod ui {
 
     // ------------------------------------------------------------ control ids
     const NAV: i32 = 10; // 10..18
-    const PAGES: [&str; 8] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Plan changes", "Recover files", "Interrupted jobs"];
-    const PAGE_PLAN: usize = 5;
-    const PAGE_FILES: usize = 6;
-    const PAGE_JOBS: usize = 7;
+    /// The tabs. About is the page after them, opened from the bottom of the sidebar.
+    const PAGES: [&str; 7] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Recover files", "Interrupted jobs"];
+    const PAGE_FILES: usize = 5;
+    const PAGE_JOBS: usize = 6;
+    const PAGE_ABOUT: usize = 7;
 
     const ID_DATA: i32 = 20;
     const ID_STATUS: i32 = 30;
@@ -186,22 +187,8 @@ mod ui {
     const ID_F_SOME: i32 = 806;
     const ID_F_ALL: i32 = 807;
 
-    const ID_Q_DISK: i32 = 700;
-    const ID_Q_NOW: i32 = 701;
-    const ID_Q_AFTER: i32 = 702;
-    const ID_Q_LIST: i32 = 703;
-    const ID_Q_ACT: i32 = 704;
-    const ID_Q_SIZE: i32 = 705;
-    const ID_Q_FS: i32 = 706;
-    const ID_Q_LABEL: i32 = 707;
-    const ID_Q_LETTER: i32 = 708;
-    const ID_Q_ADD: i32 = 709;
-    const ID_Q_QUEUE: i32 = 710;
-    const ID_Q_TEXT: i32 = 711;
-    const ID_Q_REMOVE: i32 = 712;
-    const ID_Q_CLEAR: i32 = 713;
-    const ID_Q_RUN: i32 = 715;
-    const ID_Q_HINT: i32 = 716;
+    const ID_A_VIEW: i32 = 1000;
+    const ID_ABOUT: i32 = 1001;
 
     const ID_J_REFRESH: i32 = 600;
     const ID_J_LIST: i32 = 601;
@@ -244,7 +231,6 @@ mod ui {
         /// The partitions listed on the Partitions page, in list order.
         parts: Vec<Value>,
         jobs: Vec<Value>,
-        planning: plan::Planning,
         found: files::Found,
         /// The archive opened on the Restore page.
         archive: Option<String>,
@@ -509,16 +495,14 @@ mod ui {
         let disks: Vec<Value> = ops::layout().as_array().cloned().unwrap_or_default();
         let lines: Vec<String> = disks.iter().map(disk_line).collect();
         let keep = |id: i32| combo_sel(id).unwrap_or(0);
-        let (b, r, cs, cd, p, q) = (keep(ID_B_DISK), keep(ID_R_DISK), keep(ID_C_SRC), keep(ID_C_DST), keep(ID_P_DISK), keep(ID_Q_DISK));
+        let (b, r, cs, cd, p) = (keep(ID_B_DISK), keep(ID_R_DISK), keep(ID_C_SRC), keep(ID_C_DST), keep(ID_P_DISK));
         combo_fill(ID_B_DISK, &lines, b);
         combo_fill(ID_R_DISK, &lines, r);
         combo_fill(ID_C_SRC, &lines, cs);
         combo_fill(ID_C_DST, &lines, if lines.len() > 1 && cd == cs { (cs + 1) % lines.len() } else { cd });
         combo_fill(ID_P_DISK, &lines, p);
-        combo_fill(ID_Q_DISK, &lines, q);
         with(|s| s.disks = disks);
         fill_partitions();
-        plan::load();
         files::fill();
         look::disks_changed();
         data_line();
@@ -1390,7 +1374,7 @@ mod ui {
     const F: i32 = 360;
 
     fn build(main: Hwnd, inst: isize) -> Vec<Vec<Hwnd>> {
-        let mut b = Builder { main, inst, page: None, pages: vec![vec![]; PAGES.len()] };
+        let mut b = Builder { main, inst, page: None, pages: vec![vec![]; PAGES.len() + 1] };
         // Tabs, as wide as their names.
         let probe = style::Canvas::new(1, 1, 0);
         let wide: Vec<i32> = PAGES.iter().map(|n| probe.measure(n, style::font(13, true), 2000, style::LEFT).0 * 100 / px(100) + 32).collect();
@@ -1408,6 +1392,7 @@ mod ui {
             b.button("", 8, 76 + i * 66, 164, 60, ID_SIDE + i);
         }
         b.button("Refresh", 8, 478, 164, 32, ID_D_REFRESH);
+        b.button("About", 8, 598, 164, 32, ID_ABOUT);
         b.combo(8, 678, 164, ID_THEME);
 
         // Progress (always shown)
@@ -1496,37 +1481,10 @@ mod ui {
         b.edit(F, 352, 200, ID_P_LABEL, false);
         b.label("Drive letter:", 584, 352, 90);
         b.edit(676, 352, 50, ID_P_LETTER, false);
-        b.note(ID_P_HELP, "Size: empty = all of the selected unallocated space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize. To move a partition or make several changes together, use Plan changes.", F, 386, 630, 60);
+        b.note(ID_P_HELP, "Size: empty = all of the selected unallocated space (Create); the new size (Resize); the new partition's size (Split). File system and label: Create, Format, Split. Style: Initialize.", F, 386, 630, 60);
         b.main_button("Apply", 790, 466, 200, ID_P_APPLY);
 
-        // 5 Plan changes
-        b.page = Some(PAGE_PLAN);
-        b.label("Disk:", L, 78, 60);
-        b.combo(270, 78, 720, ID_Q_DISK);
-        b.label("Now:", L, 114, 60);
-        b.map(270, 110, 720, 40, ID_Q_NOW);
-        b.label("After:", L, 158, 60);
-        b.map(270, 154, 720, 40, ID_Q_AFTER);
-        b.list(200, 198, 790, 76, ID_Q_LIST, 0);
-        b.label("Change:", L, 278, 60);
-        b.combo(270, 278, 360, ID_Q_ACT);
-        b.label("Size (MB):", 644, 278, 74);
-        b.edit(722, 278, 90, ID_Q_SIZE, false);
-        b.button("Add to the queue", 830, 277, 160, 30, ID_Q_ADD);
-        b.label("File system:", L, 312, 84);
-        b.combo(290, 312, 100, ID_Q_FS);
-        b.label("Label:", 410, 312, 46);
-        b.edit(460, 312, 170, ID_Q_LABEL, false);
-        b.label("Letter:", 644, 312, 74);
-        b.edit(722, 312, 40, ID_Q_LETTER, false);
-        b.note(ID_Q_HINT, "", L, 344, 786, 20);
-        b.list(200, 366, 790, 58, ID_Q_QUEUE, 0);
-        b.text_box(200, 426, 790, 56, ID_Q_TEXT);
-        b.button("Remove", 200, 488, 90, 32, ID_Q_REMOVE);
-        b.button("Clear", 298, 488, 80, 32, ID_Q_CLEAR);
-        b.main_button("Make the changes", 780, 486, 210, ID_Q_RUN);
-
-        // 6 Recover files
+        // 5 Recover files
         b.page = Some(PAGE_FILES);
         b.label("Deleted from:", L, 80, 90);
         b.combo(300, 80, 530, ID_F_FROM);
@@ -1542,7 +1500,7 @@ mod ui {
         b.button("Recover selected", 560, 486, 190, 34, ID_F_SOME);
         b.main_button("Recover all listed", 770, 486, 220, ID_F_ALL);
 
-        // 7 Interrupted jobs
+        // 6 Interrupted jobs
         b.page = Some(PAGE_JOBS);
         b.button("Refresh", 200, 80, 120, 32, ID_J_REFRESH);
         b.list(200, 120, 790, 200, ID_J_LIST, 0);
@@ -1551,6 +1509,10 @@ mod ui {
         b.edit(446, 396, 300, ID_J_PW, true);
         b.main_button("Continue", 760, 392, 110, ID_J_CONTINUE);
         b.button("Close record", 878, 392, 112, 36, ID_J_CLOSE);
+
+        // 7 About, from the sidebar
+        b.page = Some(PAGE_ABOUT);
+        b.map(196, 76, 800, 446, ID_A_VIEW);
 
         b.pages
     }
@@ -1566,10 +1528,7 @@ mod ui {
         combo_fill(ID_P_ACT, &ACTIONS.iter().map(|a| a.1.to_string()).collect::<Vec<_>>(), 1);
         combo_fill(ID_P_FS, &["NTFS".into(), "exFAT".into(), "FAT32".into()], 0);
         combo_fill(ID_P_STYLE, &["GPT".into(), "MBR".into()], 0);
-        combo_fill(ID_Q_ACT, &plan::PLANS.iter().map(|a| a.1.to_string()).collect::<Vec<_>>(), 0);
-        combo_fill(ID_Q_FS, &["NTFS".into(), "exFAT".into(), "FAT32".into()], 0);
         combo_fill(ID_THEME, &["Light".into(), "Dark".into()], usize::from(style::is_dark()));
-        plan::hint();
         set_check(ID_R_VERIFY, true);
         set_check(ID_R_NEWID, true);
         set_check(ID_C_VERIFY, true);
@@ -1614,16 +1573,9 @@ mod ui {
                     ID_C_START => clone_start(),
                     ID_P_DISK if code == 1 => fill_partitions(), // CBN_SELCHANGE
                     ID_P_LIST if code == 1 => redraw(ID_P_MAP), // LBN_SELCHANGE
-                    ID_P_MAP => plan::map_click(ID_P_MAP, ID_P_LIST),
+                    ID_P_MAP => plan::map_click(),
                     ID_P_APPLY => partition_apply(),
-                    ID_Q_DISK if code == 1 && !running() => plan::load(),
-                    ID_Q_LIST if code == 1 => redraw(ID_Q_AFTER),
-                    ID_Q_AFTER => plan::map_click(ID_Q_AFTER, ID_Q_LIST),
-                    ID_Q_ACT if code == 1 => plan::hint(),
-                    ID_Q_ADD => plan::add(),
-                    ID_Q_REMOVE => plan::remove(),
-                    ID_Q_CLEAR => plan::clear(),
-                    ID_Q_RUN => plan::run(),
+                    ID_ABOUT => show_page(PAGE_ABOUT),
                     ID_F_FIND => files::search(),
                     ID_F_FILTER if code == 0x300 => files::filter(), // EN_CHANGE
                     ID_F_SOME => files::recover(false),
@@ -1658,7 +1610,7 @@ mod ui {
             0x133..=0x135 | 0x138 => {
                 // SAFETY: the control that asks.
                 let id = unsafe { GetDlgCtrlID(lp) };
-                style::control_color(wp as isize, lp, msg == 0x138 && !matches!(id, ID_STATUS | ID_LOG | ID_Q_TEXT), id == ID_DATA)
+                style::control_color(wp as isize, lp, msg == 0x138 && !matches!(id, ID_STATUS | ID_LOG), id == ID_DATA)
             }
             0x20A if look::PAGE.load(Relaxed) == 0 => {
                 look::scroll(-(i32::from((wp >> 16) as u16 as i16)) * px(60) / 120);
@@ -1714,7 +1666,7 @@ mod ui {
             GetClientRect(main, &mut r);
             style::fit((r.width(), r.height()), look::BASE, look::SIDE);
             let pages = build(main, inst);
-            *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { pages, disks: vec![], parts: vec![], jobs: vec![], planning: plan::Planning::default(), found: files::Found::default(), archive: None, active: Active::None, log_seen: 0, last_phase: String::new() });
+            *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { pages, disks: vec![], parts: vec![], jobs: vec![], found: files::Found::default(), archive: None, active: Active::None, log_seen: 0, last_phase: String::new() });
             init_fields();
             env::log("session-start", json!({ "program": "recovery-gui", "facts": env::session_facts() }));
             show_page(0);

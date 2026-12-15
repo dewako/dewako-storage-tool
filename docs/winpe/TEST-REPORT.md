@@ -109,3 +109,47 @@ mouse and keyboard in the windows. The results were compared on the host.
 Not covered: a power cut in the middle of the copy was tested only on the host
 (`real_crash_during_move`); moving a real Windows installation and starting it; hibernated Windows
 (unit-tested); repairing a damaged file system; a real PC.
+
+## Dewako PC Info added (2026-12-13, later build)
+
+ISO 569,978,880 bytes, SHA-256 `8467a2e9159b150536707e2db469448fd2ba12accac918eab4d970f36b3a2f08`. `DewakoRecovery.exe` and `dsb.exe` are
+byte-identical to the build above; only the launcher changed and `Tools\DewakoPCInfo.exe` is new.
+UEFI VM with Secure Boot on (Generation 2, 4 GB RAM, 1024x768), one 1 GB data disk.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | The disc boots, the launcher starts with the new button "All details (PC Info)" | passed |
+| 2 | PC Info opens from it in the launcher's light and dark theme, launch logged | passed |
+| 3 | Save a report to the data disk, read on the host | passed |
+| 4 | The storage window still opens and lists the disk | passed |
+
+Not covered: BIOS boot of this build (PC Info itself was tested in plain WinPE on BIOS and UEFI), a PC
+with a TPM, a real PC.
+
+### Rebuild of 2026-12-15 (new About window)
+
+ISO 569,708,544 bytes, SHA-256 `4c84ac591fcf945dc01b7676829bb5df99973f2c6200fd2ef22fc5e9e2b17a94`. Only
+`Tools\DewakoPCInfo.exe` changed (About window like Dewako Audio Test's: logo card, WhatsApp and website
+lines, animated logo). UEFI VM, Secure Boot on, 4 GB RAM, 1024x768.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Launcher button "All details (PC Info)" opens PC Info | passed |
+| 2 | About opens in WinPE (software drawing): logo card, address, WhatsApp and website lines, Close | passed |
+| 3 | The logo animates there ("SOLUTIONS" typed letter by letter, the k's stem blinks) | passed |
+
+Not covered: clicking the WhatsApp or website line (WinPE has no browser; the number or address is
+copied instead - not tried), BIOS boot of this build, a real PC.
+
+## Build of 2026-12-15: About page, PC Info under the diagnostics, no planner, no camera test
+
+ISO 567,363,584 bytes, SHA-256 `2fea560e5203c3bbbce637252925f47c23a11d4e079ec704cd85bcc1a90e7c17`. UEFI VM,
+Secure Boot on, 4 GB RAM, 1024x768.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Start screen: Hardware diagnostics lists Screen, Keyboard, Battery and Sound tests and PC Info; no Camera test | passed |
+| 2 | PC Info opens Dewako PC Info | passed |
+| 3 | Storage window: seven tabs, no Plan changes; About button at the bottom of the sidebar opens About with the media's build | passed |
+| 4 | Recover files still lists deleted files | passed |
+

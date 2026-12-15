@@ -733,6 +733,8 @@ struct Popup {
     text: String,
     icon: u32,
     proceed: Option<String>,
+    /// Whether the proceed button erases something (red) or not (the accent colour).
+    danger: bool,
     card: Rect,
     /// The text's place when it fits and is drawn, not scrolled.
     drawn: Option<Rect>,
@@ -773,8 +775,13 @@ unsafe extern "system" fn popup_proc(h: Hwnd, msg: u32, wp: usize, lp: isize) ->
         0x2B => {
             // SAFETY: WM_DRAWITEM carries a DRAWITEMSTRUCT that outlives the message.
             let d = unsafe { &*(lp as *const DrawItem) };
-            let asks = POPUP.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|p| p.proceed.is_some());
-            draw_button(d, if d.id as i32 == YES { Look::Danger } else if asks { Look::Plain } else { Look::Primary }, false);
+            let (asks, danger) = POPUP.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or((false, true), |p| (p.proceed.is_some(), p.danger));
+            let look = match (d.id as i32 == YES, danger, asks) {
+                (true, true, _) => Look::Danger,
+                (true, false, _) | (false, _, false) => Look::Primary,
+                _ => Look::Plain,
+            };
+            draw_button(d, look, false);
             return 1;
         }
         0x133..=0x138 => return control_color(wp as isize, lp, false, false),
@@ -793,6 +800,11 @@ unsafe extern "system" fn popup_proc(h: Hwnd, msg: u32, wp: usize, lp: isize) ->
 /// 0x10 error, 0x30 warning, 0x40 information. With `proceed` it asks: true only for that
 /// red button; Cancel has the focus, and Esc, Enter and Space on it all mean no.
 pub fn popup(owner: Hwnd, kind: u32, title: &str, text: &str, proceed: Option<&str>) -> bool {
+    popup_as(owner, kind, title, text, proceed, true)
+}
+
+/// `popup`, with a proceed button in the accent colour when `danger` is false.
+pub fn popup_as(owner: Hwnd, kind: u32, title: &str, text: &str, proceed: Option<&str>, danger: bool) -> bool {
     if OPEN.load(Relaxed) != 0 {
         return false; // one at a time: a timer may speak while a question is open
     }
@@ -823,7 +835,7 @@ pub fn popup(owner: Hwnd, kind: u32, title: &str, text: &str, proceed: Option<&s
     let body = Rect::new(card.left + pad, card.top + pad + px(38), width - 2 * pad, shown);
     drop(c);
     *POPUP.lock().unwrap_or_else(|p| p.into_inner()) =
-        Some(Popup { title: title.into(), text: text.into(), icon: kind, proceed: proceed.map(String::from), card, drawn: (tall <= room).then_some(body), back, answer: 0 });
+        Some(Popup { title: title.into(), text: text.into(), icon: kind, proceed: proceed.map(String::from), danger, card, drawn: (tall <= room).then_some(body), back, answer: 0 });
 
     static CLASS: AtomicBool = AtomicBool::new(false);
     let class = wide("DewakoPopup");
@@ -858,7 +870,7 @@ pub fn popup(owner: Hwnd, kind: u32, title: &str, text: &str, proceed: Option<&s
             style_button(child("BUTTON", p, 0x1_0000 | 0xB, Rect::new(x, y, wide_as(p), px(34)), YES));
             x += wide_as(p) + px(10);
         }
-        let close = if proceed.is_some() { "Cancel" } else { "OK" };
+        let close = if proceed.is_none() { "OK" } else if danger { "Cancel" } else { "Close" };
         let safe = child("BUTTON", close, 0x1_0000 | 0xB, Rect::new(x, y, wide_as(close), px(34)), NO);
         style_button(safe);
         drop(probe);

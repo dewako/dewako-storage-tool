@@ -12,17 +12,20 @@ FIRST: choose a log folder
   start until a folder is chosen. Passwords and recovery keys are never logged.
 
 Storage
-  Open Dewako Storage Suite   disks, backup, restore, clone, partitions, planned
-                              changes, deleted files, interrupted jobs
+  Open Dewako Storage Suite   disks, backup, restore, clone, partitions, deleted
+                              files, interrupted jobs, About
   Storage console (dsb)       DSB backup, verify and restore from the command line
   Load storage driver         loads an .inf now (drvload), e.g. Intel RST/VMD, RAID
   Unlock BitLocker volume     manage-bde with a recovery password or password
   Command prompt              the WinPE console
 
 Hardware Diagnostics
-  Each tool shows SUPPORTED, NOT SUPPORTED or DRIVER UNAVAILABLE before it starts.
-  NOT SUPPORTED / DRIVER UNAVAILABLE means WinPE lacks what the tool needs (for example
-  the camera or audio stack); it says nothing about the hardware.
+  Screen, Keyboard, Battery and Sound tests. Each shows SUPPORTED, NOT SUPPORTED or
+  DRIVER UNAVAILABLE before it starts; NOT SUPPORTED means WinPE lacks what the tool needs
+  (for example the audio stack), and says nothing about the hardware.
+  PC Info                     processor, memory, graphics, motherboard, drives and every
+                              PCI and USB device, with a report to save. Save it to a real
+                              disk: X: is emptied at every restart.
 
 Restart / Shut down
   Use the buttons, or type "wpeutil reboot" / "wpeutil shutdown".

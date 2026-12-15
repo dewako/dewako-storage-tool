@@ -11,7 +11,7 @@ pub(super) const SIDE: i32 = 188;
 /// Drives shown in the sidebar.
 pub(super) const DRIVES: usize = 6;
 
-const ICONS: [&str; PAGES.len()] = ["💽", "💾", "⏪", "🧬", "🧩", "📐", "♻", "⏳"];
+const ICONS: [&str; PAGES.len()] = ["💽", "💾", "⏪", "🧬", "🧩", "♻", "⏳"];
 
 pub(super) static PAGE: AtomicUsize = AtomicUsize::new(0);
 static DRIVE: AtomicUsize = AtomicUsize::new(0);
@@ -106,9 +106,11 @@ pub(super) fn draw_item(d: &DrawItem) {
         i if (ID_SIDE..ID_SIDE + DRIVES as i32).contains(&i) => side_drive(d, (i - ID_SIDE) as usize),
         ID_BAR => bar(d),
         ID_D_CARDS => cards(d),
-        ID_P_MAP | ID_Q_NOW | ID_Q_AFTER => plan::draw_map(d),
-        ID_B_START | ID_F_ALL | ID_J_CONTINUE | ID_F_FIND | ID_Q_ADD => draw_button(d, Look::Primary, true),
-        ID_R_START | ID_C_START | ID_P_APPLY | ID_Q_RUN => draw_button(d, Look::Danger, true),
+        ID_P_MAP => plan::draw_map(d),
+        ID_A_VIEW => about(d),
+        ID_ABOUT => draw_button(d, if PAGE.load(Relaxed) == PAGE_ABOUT { Look::Primary } else { Look::Plain }, false),
+        ID_B_START | ID_F_ALL | ID_J_CONTINUE | ID_F_FIND => draw_button(d, Look::Primary, true),
+        ID_R_START | ID_C_START | ID_P_APPLY => draw_button(d, Look::Danger, true),
         _ => draw_button(d, Look::Plain, false),
     }
 }
@@ -378,10 +380,6 @@ pub(super) fn choose_drive(i: usize) {
         combo_select(id, i);
     }
     fill_partitions();
-    if combo_sel(ID_Q_DISK) != Some(i) && with(|s| s.planning.ops.is_empty()).unwrap_or(true) {
-        combo_select(ID_Q_DISK, i);
-        plan::load();
-    }
     repaint();
 }
 
@@ -403,4 +401,51 @@ pub(super) fn disks_changed() {
 pub(super) fn repaint() {
     // SAFETY: RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN of our own window.
     unsafe { RedrawWindow(main_hwnd(), std::ptr::null(), 0, 0x85) };
+}
+
+// ---------------------------------------------------------------- about
+
+/// The build information the media was made with (`DewakoSuite\media.id`), if it is here.
+fn build_info() -> Option<Value> {
+    (b'C'..=b'Z')
+        .map(|c| format!("{}:\\", c as char))
+        .find(|r| env::is_recovery_media(r))
+        .and_then(|r| std::fs::read_to_string(std::path::Path::new(&r).join(env::MEDIA_MARKER)).ok())
+        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+}
+
+/// The About page.
+fn about(d: &DrawItem) {
+    let t = theme();
+    let info = build_info();
+    paint_item(d, t.bg, |c, r| {
+        card(c, &r, 0x7a3fd0);
+        let pad = px(22);
+        let head = Rect { left: pad, top: px(22), right: r.right - pad, bottom: px(96) };
+        c.round(&head, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
+        c.text("💽", &Rect { left: head.left + px(16), right: head.left + px(60), ..head }, emoji(26), 0xffffff, LEFT);
+        c.text(env::PRODUCT, &Rect { left: head.left + px(62), top: head.top + px(10), bottom: head.top + px(42), ..head }, font(22, true), 0xffffff, LEFT);
+        let line = format!("Version {}  ·  {}", env::VERSION, env::edition());
+        c.text(&line, &Rect { left: head.left + px(62), top: head.top + px(42), bottom: head.top + px(66), ..head }, font(13, false), 0xe6e6ff, LEFT);
+
+        let mut y = px(112);
+        let mut row = |c: &mut Canvas, name: &str, value: &str| {
+            c.text(name, &Rect::new(pad, y, px(170), px(22)), font(13, true), t.muted, LEFT);
+            let (_, h) = c.measure(value, font(13, false), r.right - pad - px(190) - pad, style::WRAP);
+            c.text(value, &Rect::new(pad + px(180), y + px(2), r.right - pad * 2 - px(180), h.max(px(20))), font(13, false), t.ink, style::WRAP);
+            y += h.max(px(20)) + px(8);
+        };
+        row(c, "Made by", "Shuaib Hunzai");
+        row(c, "What it does", "Backs up, restores and clones whole disks, changes partitions, checks file systems and finds deleted files, from a recovery USB or DVD while Windows is not running. Nothing changes on any disk until you choose it and accept the warning.");
+        if let Some(i) = &info {
+            let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+            let built = s("built").chars().take(16).collect::<String>().replace('T', " ");
+            let commit = if i["git_uncommitted_changes"] == true { format!("{} (with changes not yet committed)", s("git_commit")) } else { s("git_commit") };
+            row(c, "This media", &format!("built {built}, source {commit}, Windows PE {}", s("winpe_addon")));
+        }
+        row(c, "Logs and journals", &env::data_dir().map(|p| p.display().to_string()).unwrap_or_else(|e| e));
+        row(c, "Status", "A prototype, tested in virtual machines, not yet on a physical computer. Keep backups of anything that matters.");
+        row(c, "Windows PE", "Windows PE is Microsoft's, for deploying, troubleshooting and recovering Windows; it may not be used as an everyday operating system.");
+        credit(c, &Rect { left: pad, top: r.bottom - px(38), right: r.right - pad, bottom: r.bottom - px(16) });
+    });
 }

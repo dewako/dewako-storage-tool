@@ -278,7 +278,7 @@ No measurements on a physical disk are given, because no destructive test was ru
 
 - **No boot-time mode.** Operations that need the volume offline, such as moving the Windows volume or any
   volume with open files, are refused in Windows with an explanation; they are not scheduled for a restart.
-  Start the computer from the recovery media to do them ([WINPE.md](WINPE.md), Plan changes).
+  The recovery media's storage window does not offer moves either ([WINPE.md](WINPE.md)).
 - **FAT12/16/32 cannot shrink or grow.** That needs the FAT rebuilt. They can be moved.
 - **exFAT with TexFAT (two FATs) or vendor allocation entries** is refused for resizing, as is a volume
   marked dirty. Check it with Windows first.

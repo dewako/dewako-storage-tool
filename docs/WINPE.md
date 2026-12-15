@@ -1,7 +1,7 @@
 # Dewako Storage Suite – recovery environment (WinPE x64)
 
 A bootable ISO (or USB stick) built from Microsoft Windows PE, carrying the storage app,
-the `dsb` console, a WinPE desktop launcher and the five Dewako hardware diagnostic tools.
+the `dsb` console, a WinPE desktop launcher, and the Dewako hardware diagnostic tools (Screen, Keyboard, Battery, Sound) with Dewako PC Info.
 It is the "offline" side of the suite: it runs from RAM, so the computer's own Windows
 disk is not in use and can be backed up, restored, cloned or repartitioned.
 
@@ -11,8 +11,8 @@ Status and test results: [`docs/winpe/TEST-REPORT.md`](winpe/TEST-REPORT.md). St
 > app's WebView2 window cannot run there: WinPE lacks the graphics components it needs,
 > and even with those DLLs added WebView2's browser process quits at once (exit status
 > 1002, test report 5a). The native window drives the same engine: disks, backup,
-> restore, archive verification, whole-disk clone, partition changes (one at a time or
-> planned), deleted files and interrupted jobs. The `dsb` console remains for scripts.
+> restore, archive verification, whole-disk clone, partition changes, deleted files,
+> interrupted jobs and About. The `dsb` console remains for scripts.
 Baseline before this work: [`docs/winpe/BASELINE.md`](winpe/BASELINE.md).
 
 ## Architecture
@@ -27,7 +27,7 @@ ISO / USB (label DEWAKO_SUITE_X64)
 │       ├── DewakoLauncher.exe       native Win32 desktop (no WebView2, no .NET)
 │       ├── DewakoRecovery.exe       native Win32 storage window over the app's engine
 │       ├── dsb.exe                  DSB command line (backup, verify, restore, resume)
-│       ├── Tools\                   the five diagnostic tools, byte-identical originals
+│       ├── Tools\                   Dewako PC Info and four diagnostic tools, byte-identical originals
 │       ├── Unattend.xml             wpeinit settings (network off by default)
 │       └── README-RECOVERY.txt
 └── DewakoSuite\
@@ -97,6 +97,10 @@ so that something always works even when WebView2 or .NET do not:
   write there, then sets `DEWAKO_DATA_DIR` for everything it starts.
 * **This computer** – read-only facts: firmware, Secure Boot, RAM, disks and partitions,
   installed Windows found on them, EFI system partitions.
+* **PC Info** (under Hardware diagnostics) – opens Dewako PC Info (`Tools\DewakoPCInfo.exe`, a separate project) in
+  the launcher's theme: processor, memory, graphics, motherboard, drives, PCI and USB devices by
+  name, and a report to save. It only reads. It needs neither .NET nor Direct2D. Without graphics
+  drivers it cannot show video memory, graphics load or temperature.
 * **Hardware Diagnostics** – each tool is checked before it starts (below).
 * **Restart / Shut down** (`wpeutil`), each after a confirmation.
 
@@ -121,30 +125,22 @@ the words, as it has no dialogs).
 | Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, or verify the archive | a warning with the plan |
 | Clone | whole disk, Smart (used space) or Exact, verify, new identifiers | a warning |
 | Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID), check a file system (chkdsk, read-only) or check and repair it (`chkdsk /f /x`) | a warning; a stronger one for protected partitions |
-| Plan changes | a queue of changes with the disk drawn now and after: extend (moving the partitions in the way), resize, move, create, format, delete, label, letter. The engine is the desktop planner's ([PARTITION-ENGINE.md](PARTITION-ENGINE.md)) | a warning listing every step |
 | Recover files | lists deleted files that the file table of an NTFS, FAT32 or exFAT volume still names, filters them, and copies them to a volume on another disk. The source is only read; its own disk is refused as a destination | a question |
 | Interrupted jobs | continue a backup or restore from its journal; continue, verify or close an interrupted partition change; an interrupted clone is reported | a question |
+| About (button at the bottom of the sidebar) | product, version, author, what the media was built from (`media.id`), log folder, status, Windows PE terms | – |
 
 Progress, the engine's log lines and Cancel are at the bottom. The window cannot be
 closed while an operation runs. Passwords are read into zeroized memory, cleared from
 the window at once, and never logged. Partition-level clone and restore, the file
-browser, the deep scan by file type (PhotoRec), speed and SMART screens are only in the
-desktop app.
+browser, the partition planner (moving partitions, queued changes), the deep scan by file type
+(PhotoRec), speed and SMART screens are only in the desktop app. The planner was in this window
+from 2026-12-13 to 2026-12-15 and was taken out at the owner's request; its engine stays, and an
+interrupted planned change can still be continued from Interrupted jobs.
 
-**Moving partitions offline.** Windows is not running, so what the desktop app must refuse
-on the Windows disk is possible here: typically, extending C: over the recovery partition
-that follows it. Limits that apply only here:
-
-* A partition holding Windows or its startup files is not moved on an **MBR** disk: its
-  startup record holds the position. On GPT it is found by ID; this was not tested with a
-  real Windows installation.
-* A volume whose Windows is **hibernated or was shut down with Fast Startup** is not
-  resized, moved or repaired.
-* The partition holding the **log folder** cannot be moved, formatted or deleted: the
-  journal must stay readable. It can be another partition of the same disk. A clone or restore
-  onto the disk that holds it is refused.
-* After a **recovery partition** moved, run `reagentc /disable`, then `reagentc /enable` in
-  Windows, which keeps a note of its place. EFI and reserved partitions are not moved.
+**Limits that apply here.** The partition holding the **log folder** cannot be formatted or
+deleted, and a clone or restore onto the disk that holds it is refused: the journal must stay
+readable. A volume whose Windows is **hibernated or was shut down with Fast Startup** is not
+resized or repaired.
 
 ### The look
 
@@ -163,7 +159,7 @@ its Semilight there, and the launcher points message boxes and title bars at it 
 
 ## Hardware Diagnostics in WinPE
 
-The five tools are copied unchanged (hash-checked during the build) from `Desktop Tools\`.
+The tools are copied unchanged (hash-checked during the build) from `Desktop Tools\`.
 The launcher checks each tool's dependencies in the running image first and labels it:
 
 | Tool | Needs | Expected in this WinPE | Label when missing |
@@ -171,7 +167,6 @@ The launcher checks each tool's dependencies in the running image first and labe
 | Screen Test | user32/gdi32 only | works (native x64) | – |
 | Keyboard Test | .NET Framework 4 (WinPE-NetFx) | expected to work | NOT SUPPORTED |
 | Battery Test | .NET 4, WMI (`Win32_Battery`, `root\wmi`) | expected to work on laptops; desktops/VMs report no battery | NOT SUPPORTED |
-| Camera Test | .NET 4, WMI, DirectShow (quartz.dll, devenum.dll), usbvideo.sys | WinPE has no DirectShow or UVC camera driver | NOT SUPPORTED / DRIVER UNAVAILABLE |
 | Sound Test | .NET 4.8, WebView2, Windows audio service (AudioSrv, MMDevAPI) | WinPE has no audio stack | NOT SUPPORTED |
 
 NOT SUPPORTED means the recovery environment lacks the software; it says nothing about the
@@ -258,7 +253,8 @@ boot.wim is loaded into RAM. Measured values are in the test report; plan for at
   manually if needed.
 * BitLocker: locked volumes must be unlocked with manage-bde first; this path is
   documented, not yet tested on a real BitLocker volume.
-* Camera and Sound tests are not supported in WinPE (no DirectShow, no audio stack).
+* The Sound test is not supported in WinPE (no audio stack). The Camera test is not on the
+  media (WinPE has no camera stack); it works on installed Windows.
 * No network by default; no Explorer, no notifications.
 * VSS (live) backups do not exist in WinPE; all backups there are offline.
 * x64 UEFI and BIOS only; no ARM64 image.

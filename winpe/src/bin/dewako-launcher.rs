@@ -2,7 +2,8 @@
 //!
 //! Part of the WinPE build (winpe/), separate from the desktop app. A plain Win32 window,
 //! so it starts even where WebView2 does not. It opens the storage window
-//! (DewakoRecovery.exe), the `dsb` console, a command prompt and the five hardware diagnostic tools,
+//! (DewakoRecovery.exe), the `dsb` console, a command prompt, Dewako PC Info and the five hardware
+//! diagnostic tools,
 //! shows the disks and the Windows installations it finds, and asks for a folder on a
 //! real disk for logs and journals (WinPE's X: is a RAM disk). It never writes to a disk
 //! by itself, except the log folder the user picks.
@@ -118,6 +119,7 @@ mod ui {
     const ID_DRIVER: i32 = 103;
     const ID_BITLOCKER: i32 = 104;
     const ID_REFRESH: i32 = 105;
+    const ID_PCINFO: i32 = 106;
     const ID_LOGVOL: i32 = 110;
     const ID_LOGUSE: i32 = 111;
     const ID_LOGTEXT: i32 = 112;
@@ -163,8 +165,6 @@ mod ui {
     struct Have {
         dotnet: bool,
         wmi: bool,
-        directshow: bool,
-        camera_driver: bool,
         audio: bool,
         webview2: Option<PathBuf>,
         /// What a WebView2 window needs besides the runtime: DXGI, Direct3D 11 and
@@ -180,8 +180,6 @@ mod ui {
         Have {
             dotnet: system_root().join(r"Microsoft.NET\Framework64\v4.0.30319\clr.dll").is_file() && s32.join("mscoree.dll").is_file(),
             wmi: s32.join(r"wbem\WMIsvc.dll").is_file() || s32.join(r"wbem\wmiprvse.exe").is_file(),
-            directshow: s32.join("quartz.dll").is_file() && s32.join("devenum.dll").is_file(),
-            camera_driver: s32.join(r"drivers\usbvideo.sys").is_file(),
             audio: s32.join("AudioSrv.dll").is_file() && s32.join("MMDevAPI.dll").is_file() && s32.join("AudioEng.dll").is_file(),
             webview2: webview2_folder(),
             graphics: ["dxgi.dll", "d3d11.dll", "dcomp.dll"].iter().all(|f| s32.join(f).is_file()),
@@ -223,12 +221,6 @@ mod ui {
         }
         out.push(Tool { name: "Battery Test", file: "DewakoBatteryInfo-1.2.0.exe", verdict: v, why });
         let (v, why) = net(&[
-            (h.wmi, "WMI", "the camera list comes from WMI (WinPE-WMI).", "NOT SUPPORTED"),
-            (h.directshow, "The Windows camera stack (DirectShow)", "WinPE does not include Windows' camera and video components, so no camera can be opened here even if it works.", "NOT SUPPORTED"),
-            (h.camera_driver, "The USB camera driver (usbvideo.sys)", "WinPE does not include it.", "DRIVER UNAVAILABLE"),
-        ]);
-        out.push(Tool { name: "Camera Test", file: "DewakoCameraTest.exe", verdict: v, why });
-        let (v, why) = net(&[
             (h.webview2.is_some(), "The WebView2 runtime", "the Sound test shows its screen through WebView2, which is not in this image.", "NOT SUPPORTED"),
             (h.graphics, "A WebView2 window", WEBVIEW_IN_WINPE, "NOT SUPPORTED"),
             (h.audio, "Windows Audio", "WinPE has no Windows Audio service or audio drivers, so speakers and microphones cannot be opened here even if they work.", "DRIVER UNAVAILABLE"),
@@ -258,7 +250,6 @@ mod ui {
                 }
             }
             (_, "SUPPORTED") => String::new(),
-            ("Camera Test", _) => "No camera stack in WinPE".into(),
             ("Sound Test", _) => "No audio stack in WinPE".into(),
             _ => "Click for the reason".into(),
         }
@@ -561,6 +552,21 @@ mod ui {
         }
     }
 
+    /// The full hardware details, in the theme used here.
+    fn start_pc_info(owner: Hwnd) {
+        const FILE: &str = "DewakoPCInfo.exe";
+        let dir = home().join("Tools");
+        if !dir.join(FILE).is_file() {
+            message(owner, &format!("{FILE} is not in {}. Rebuild the media with diagnostics included.", dir.display()), 0x10);
+            return;
+        }
+        env::log("launch", json!({ "program": "pc-info" }));
+        let theme = if style::is_dark() { "--dark" } else { "--light" };
+        if let Err(e) = Command::new(dir.join(FILE)).arg(theme).current_dir(&dir).spawn() {
+            message(owner, &format!("Dewako PC Info did not start: {e}"), 0x10);
+        }
+    }
+
     /// Loads one storage driver (.inf) now, with WinPE's drvload. Nothing is installed
     /// on any disk.
     fn load_driver(owner: Hwnd) {
@@ -841,7 +847,7 @@ mod ui {
                 c.text(if style::is_dark() { "Light theme" } else { "Dark theme" }, &r, style::font(12, true), 0xffffff, CENTER);
             }),
             // The verdict on a diagnostic tool, as a badge in its colour.
-            i if (ID_TOOLSTATE..ID_TOOLSTATE + 5).contains(&i) => {
+            i if (ID_TOOLSTATE..ID_TOOLSTATE + 4).contains(&i) => {
                 let t = theme();
                 let text = style::button_text(d.hwnd);
                 let color = if text == "SUPPORTED" { t.good } else if text == "MISSING" { t.crit } else { t.warn };
@@ -923,6 +929,7 @@ mod ui {
                     ID_DRIVER => load_driver(h),
                     ID_BITLOCKER => bitlocker(h),
                     ID_REFRESH => refresh(h),
+                    ID_PCINFO => start_pc_info(h),
                     ID_LOGUSE => {
                         // SAFETY: our own combo box.
                         let sel = unsafe { SendMessageW(GetDlgItem(h, ID_LOGVOL), 0x147, 0, 0) }; // CB_GETCURSEL
@@ -944,7 +951,7 @@ mod ui {
                     }
                     ID_RESTART => power(h, true),
                     ID_SHUTDOWN => power(h, false),
-                    i if (ID_TOOL..ID_TOOL + 5).contains(&i) => start_tool(h, (i - ID_TOOL) as usize),
+                    i if (ID_TOOL..ID_TOOL + 4).contains(&i) => start_tool(h, (i - ID_TOOL) as usize),
                     _ => {}
                 }
                 0
@@ -1066,6 +1073,9 @@ mod ui {
                 child(main, "STATIC", t.verdict, 0xD, 190, y, 186, 19, ID_TOOLSTATE + i as i32, font);
                 child(main, "STATIC", &hint(t), 0, 192, y + 22, 184, 18, 0, small);
             }
+            // Dewako PC Info: the full hardware details, after the tests.
+            button(main, "PC Info", 28, 408 + 4 * 57, 150, 38, ID_PCINFO);
+            child(main, "STATIC", "Processor, memory, graphics, board, drives, devices", 0, 192, 408 + 4 * 57 + 1, 184, 38, 0, small);
 
             // Log folder
             let combo = child(main, "COMBOBOX", "", 0x0001_0000 | 3 | 0x10 | 0x200 | 0x0020_0000, 408, 110, 440, 300, ID_LOGVOL, font);

@@ -2,7 +2,7 @@
 .SYNOPSIS
   Builds the Dewako Storage Suite recovery environment: a bootable WinPE (x64) ISO, or a
   bootable USB stick, with the storage app, the dsb console, the WinPE desktop launcher
-  and the five hardware diagnostic tools.
+  Dewako PC Info and the four hardware diagnostic tools.
 
 .DESCRIPTION
   Needs the Windows ADK (Deployment Tools) and its WinPE add-on, both free from
@@ -44,7 +44,7 @@
   goes on the media, not into RAM. Without it the graphical storage app and the Sound test
   do not start in WinPE; the launcher says so and offers the dsb console.
 .PARAMETER NoDiagnostics
-  Leave the five diagnostic tools (and .NET Framework, which only they need) out.
+  Leave Dewako PC Info and the four diagnostic tools out.
 .PARAMETER Network
   Start networking in WinPE. Off by default: the suite needs no network.
 .PARAMETER DebugLog
@@ -170,10 +170,10 @@ foreach ($p in $programs.GetEnumerator()) { if (-not (Test-Path $p.Value)) { Fai
 
 $toolsDir = Join-Path $repo 'Desktop Tools'
 $tools = [ordered]@{
+    'PC Info'       = 'DewakoPCInfo.exe'
     'Screen Test'   = 'DewakoScreenTester.exe'
     'Keyboard Test' = 'Dewako Keyboard Test1.exe'
     'Battery Test'  = 'DewakoBatteryInfo-1.2.0.exe'
-    'Camera Test'   = 'DewakoCameraTest.exe'
     'Sound Test'    = 'DewakoAudioTest.exe'
 }
 if (-not $NoDiagnostics) {
@@ -198,7 +198,7 @@ $drivers = @()
 $components = @()
 try {
     # --- optional components, in dependency order, each with its language pack:
-    #   WMI            BitLocker tools, Battery/Camera tests (WMI queries), storage cmdlets
+    #   WMI            BitLocker tools, Battery test (WMI queries), storage cmdlets
     #   NetFx          the four .NET diagnostic tools; also required by PowerShell
     #   Scripting, PowerShell, StorageWMI
     #                  the storage app's partition creation and volume tools, which use
