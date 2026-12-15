@@ -85,18 +85,30 @@ volume, timings and unreadable ranges. From there:
    screen). The result lists each store updated.
 
    **A smaller destination.** When the disk is smaller than the original layout (a 256 GB
-   disk with 16 GB of data onto a 128 GB disk), a GPT whole-disk restore fits it: the
-   largest NTFS partition is restored first into a temporary dynamic VHDX next to the
-   archive (it needs about the partition's data plus 1 GB free there), shrunk there by
-   NTFS itself (`volresize::shrink`, which moves files out of the space it gives up),
-   and its used clusters copied to the destination and read back. The partitions after
-   it keep their sizes and move up to end before the backup table; their boot sectors
-   are updated for their new places. The GPT entries get the new places with the
-   original disk and partition GUIDs, so Windows' boot settings still find Windows. The
-   plan says what shrinks and moves before anything is written; it is refused, with the
-   smallest disk that would do, when the data plus room for NTFS (10%, at least 1 GB)
-   does not fit. MBR backups and layout-only restores still need a disk the original's
-   size. An interrupted restore of this kind is started again rather than continued.
+   disk with 16 GB of data onto a 128 GB disk), a GPT whole-disk restore fits it by making
+   the largest NTFS partition smaller, the way imaging tools do: while restoring
+   (`backup/ntfsfit.rs`). Before anything is written, the partition's file table and
+   cluster bitmap are read from the archive; every used cluster past the new end gets a
+   free cluster below it, and every file-table record that points at a moved cluster
+   gets new mapping pairs. The archive is then read once, front to back, each piece going
+   to its own or its new place, and last the changed records (and the file table's
+   mirror), the smaller cluster bitmap, the bad-cluster file's length and both boot
+   sectors are written. It takes about as long as a same-size restore.
+   Layouts this does not map with certainty are done the slower way, automatically: the
+   partition is restored into a temporary dynamic VHDX next to the archive (about its data
+   plus 1 GB free needed there), shrunk by NTFS itself (`volresize::shrink`) and its used
+   clusters copied over. That happens for compressed or encrypted files past the new end,
+   a file table spread over several records, a record with no room for its longer
+   mapping pairs, a volume not shut down cleanly, recorded bad clusters, or used clusters
+   no file claims; the job log names the reason.
+   The partitions after it keep their sizes and move up to end before the backup table;
+   their boot sectors are updated for their new places. The GPT entries get the new
+   places with the original disk and partition GUIDs, so Windows' boot settings still
+   find Windows. The plan says what shrinks and moves before anything is written; it is
+   refused, with the smallest disk that would do, when the data plus room for NTFS (10%,
+   at least 1 GB) does not fit. MBR backups and layout-only restores still need a disk
+   the original's size. An interrupted restore of this kind is started again rather than
+   continued.
 3. **Destination** — disks that hold Windows, hold the archive, are read-only or not
    responding are listed but cannot be picked. For partitions, each archived partition
    is mapped to a destination partition at least as large as its file system.

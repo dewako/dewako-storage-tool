@@ -239,3 +239,26 @@ settings and drive-letter records stay valid; not tried), BitLocker partitions (
 only NTFS can), MBR backups (refused with the reason), the user's 128 GB disk.
 
 ISO 567,597,056 bytes, SHA-256 `4ab662052c3a2cf2e1d4d1973c0c488f6746452316391a8997dde79ceeab79b8` (the tested build plus the plan's byte count and the Done message naming the shrink).
+
+### Restore onto a smaller disk in one pass
+
+The restore now makes the NTFS partition smaller while it writes (`backup/ntfsfit.rs`): clusters past
+the new end are mapped into free space below it and the file table, bitmap, bad-cluster file and boot
+sectors are rewritten; the temporary-VHDX shrink above is kept only as the automatic fallback.
+All on virtual disks (Windows 11 host, `dsb restore --keep-id`).
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Engine tests: mapping pairs encode and decode back; clusters past the end follow their moves; a record takes longer mapping pairs, or says it has no room; bitmap ranges | passed |
+| 2 | `FitSource.vhdx` (above) onto an empty 8 GB VHDX: "made smaller while restoring ... 2048 MB moved below the new end", verification passed, 28 s (the temporary-VHDX way took several minutes on the same disks) | passed |
+| 3 | Its far 2 GB file: SHA-256 identical; `chkdsk` (read-only) found no problems | passed |
+| 4 | A VM started from that 8 GB copy alone (Dewako start screen, Windows partition 6.0 GB) | passed |
+| 5 | `FitHard.vhdx` (8 GB, NTFS 6,500 MB): 4,000 small files and two files of 600 interleaved writes (53 fragments) past the new end, onto 4 GB: 395 MB of 4,005 files moved, verification passed, 14 s; all 4,002 files SHA-256 identical; `chkdsk` found no problems | passed |
+| 6 | The same onto 3 GB: refused before writing, "Use a disk of at least 3245 MB" | passed |
+| 7 | One of the far files NTFS-compressed (`compact /c`): the job log says why it cannot be mapped, NTFS shrinks a temporary copy instead; all 4,002 files identical, `chkdsk` clean, the temporary VHDX deleted | passed |
+
+Not covered: a full Windows 10/11 restored this way on a real PC, a file table that has grown past one
+record (it falls back), the WinPE window with this build (the engine and `dsb` are the same code).
+
+
+ISO 567,646,208 bytes, SHA-256 `fefe035a8ed4411014a82de2ff55a8a6113acdf226f4c5e95c4d6b89937cd5e4` (built from this change; not booted in a VM).

@@ -1785,10 +1785,29 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
     }
     // A smaller destination: the shrinking partition is prepared first, before the
     // destination is touched, so a failure here changes nothing on it.
+    // First choice: map the clusters while restoring, in one pass (`ntfsfit`); only a
+    // layout that cannot be mapped with certainty goes through a temporary copy.
+    let mut direct = None;
     let staged = match &plan.fit {
         Some(f) => {
-            let folder = Path::new(&req.archive).parent().map(Path::to_path_buf).unwrap_or_else(temp_folder);
-            Some(stage_fit(&mut a, &m, &idx, f, &folder)?)
+            stage(&format!("Smaller disk: reading partition {}'s file table from the archive", f.number));
+            match super::ntfsfit::analyze(&mut a, &idx, f)? {
+                Ok(r) => {
+                    note(format!(
+                        "Partition {} is made smaller while restoring: {} MB of {} file(s) past the new end move below it.",
+                        f.number,
+                        r.moved_bytes() >> 20,
+                        r.files_moved
+                    ));
+                    direct = Some(r);
+                    None
+                }
+                Err(why) => {
+                    note(format!("Partition {} cannot be made smaller while restoring ({why}); NTFS makes a temporary copy smaller instead.", f.number));
+                    let folder = Path::new(&req.archive).parent().map(Path::to_path_buf).unwrap_or_else(temp_folder);
+                    Some(stage_fit(&mut a, &m, &idx, f, &folder)?)
+                }
+            }
         }
         None => None,
     };
@@ -1856,6 +1875,18 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
             let _ = journal_save(id, &jr);
         }, &CANCEL)?;
         note(format!("{} MB written.", done.written >> 20));
+        if let (Some(r), Some(f)) = (&direct, &plan.fit) {
+            stage(&format!("Restoring partition {} into {} MB", f.number, f.new_length >> 20));
+            let w = super::ntfsfit::write(&mut a, &idx, f, r, &dev, req.verify, &mut |d, t| progress(d, t), &CANCEL)?;
+            done.written += w;
+            done.patched.insert(0, format!(
+                "Partition {} was made smaller while restoring, from {} MB to {} MB ({} MB moved below the new end); the partitions after it moved up.",
+                f.number,
+                f.old_length >> 20,
+                f.new_length >> 20,
+                r.moved_bytes() >> 20
+            ));
+        }
         if let (Some(st), Some(f)) = (&staged, &plan.fit) {
             stage(&format!("Smaller disk: copying partition {} ({} MB) to the destination", f.number, f.new_length >> 20));
             let copied = copy_fit(st, &dev, f, req.verify)?;

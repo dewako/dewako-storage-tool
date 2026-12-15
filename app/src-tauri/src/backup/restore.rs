@@ -353,7 +353,7 @@ fn plan_fit(m: &Manifest, index: &[IndexEntry], dest_size: u64, dest_sector: u64
         }
     }
     p.warnings.push(format!(
-        "The destination is smaller than the original disk ({} MB), so partition {} (NTFS, about {} MB of data) is made smaller: from {} MB to {} MB, by NTFS itself in a temporary virtual disk next to the archive (it needs about {} MB free there; deleted afterwards). {}",
+        "The destination is smaller than the original disk ({} MB), so partition {} (NTFS, about {} MB of data) is made smaller while restoring: from {} MB to {} MB. Data past the new end moves into free space below it and NTFS's records are updated. If its layout cannot be mapped that way, NTFS shrinks a temporary copy next to the archive instead (about {} MB free needed there; deleted afterwards). {}",
         m.source.size >> 20,
         f.number,
         f.used >> 20,

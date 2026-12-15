@@ -23,6 +23,7 @@ pub mod files;
 pub mod format;
 pub mod manifest;
 pub mod restore;
+pub mod ntfsfit;
 pub mod source;
 #[cfg(windows)]
 pub mod vhd;
