@@ -291,13 +291,17 @@ pub fn font(size: i32, bold: bool) -> isize {
 pub fn emoji(size: i32) -> isize {
     make_font(size, 400, true)
 }
+/// Windows' own symbol font (Segoe MDL2 Assets), which WinPE has too.
+pub fn symbol(size: i32) -> isize {
+    make_font(size, 401, true)
+}
 fn make_font(size: i32, weight: i32, emoji: bool) -> isize {
     let key = (px(size), weight, emoji);
     let mut fonts = FONTS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(f) = fonts.iter().find(|f| f.0 == key) {
         return f.1;
     }
-    let face = wide(if emoji { "Segoe UI Emoji" } else if weight >= 600 { "Segoe UI" } else { app_lib::environment::ui_font() });
+    let face = wide(if emoji && weight == 401 { "Segoe MDL2 Assets" } else if emoji { "Segoe UI Emoji" } else if weight >= 600 { "Segoe UI" } else { app_lib::environment::ui_font() });
     // SAFETY: a NUL-terminated face name; fonts live as long as the program.
     let f = unsafe { CreateFontW(-key.0, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) };
     fonts.push((key, f));
@@ -354,6 +358,30 @@ impl Canvas {
             GdiFlush();
             std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize)
         }
+    }
+
+    pub fn pixels_len(&mut self) -> usize {
+        self.pixels().len()
+    }
+    pub fn set_pixels(&mut self, from: &[u32]) {
+        self.pixels().copy_from_slice(from);
+    }
+    /// The picture, darkened by `amount` (0..1), for the ground of a popup.
+    pub fn dimmed(&mut self, amount: f32) -> Vec<u32> {
+        self.pixels().iter().map(|&p| mix(0, p & 0xffffff, amount)).collect()
+    }
+    /// How many pixels `test` holds for.
+    pub fn count(&mut self, test: impl Fn(u32) -> bool) -> usize {
+        self.pixels().iter().filter(|&&p| test(p)).count()
+    }
+    /// Mixes `color` over one pixel, `cover` (0..1) of it.
+    pub fn blend(&mut self, x: i32, y: i32, color: u32, cover: f32) {
+        let (w, h) = (self.w, self.h);
+        if x < 0 || y < 0 || x >= w || y >= h || cover <= 0.0 {
+            return;
+        }
+        let p = &mut self.pixels()[(y * w + x) as usize];
+        *p = if cover >= 1.0 { color } else { mix(color, *p & 0xffffff, cover) };
     }
 
     /// Runs `color` for every pixel of `r` with how much of it (0..1) the shape covers.

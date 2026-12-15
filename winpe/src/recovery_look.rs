@@ -11,7 +11,7 @@ pub(super) const SIDE: i32 = 188;
 /// Drives shown in the sidebar.
 pub(super) const DRIVES: usize = 6;
 
-const ICONS: [&str; PAGES.len()] = ["💽", "💾", "⏪", "🧬", "🧩", "♻", "⏳"];
+const ICONS: [&str; PAGES.len()] = ["💽", "💾", "⏪", "🧬", "🧩", "♻", "⏳", "ℹ"];
 
 pub(super) static PAGE: AtomicUsize = AtomicUsize::new(0);
 static DRIVE: AtomicUsize = AtomicUsize::new(0);
@@ -58,7 +58,6 @@ pub(super) fn paint_main(h: Hwnd) {
         c.text(env::PRODUCT, &Rect { left: brand.left + px(25), ..brand }, font(12, true), 0xffffff, LEFT);
         let edition = format!("v{} · {}", env::VERSION, if env::is_winpe() { "Recovery Environment" } else { "Windows" });
         c.text(&edition, &place(Rect::new(10, 53, 166, 18)), font(11, false), t.muted, LEFT);
-        credit(c, &place(Rect::new(6, 640, 168, 18)));
         c.text("Theme", &place(Rect::new(10, 660, 100, 18)), font(12, false), t.muted, LEFT);
 
         let a = accent();
@@ -74,28 +73,6 @@ pub(super) fn paint_main(h: Hwnd) {
     });
 }
 
-/// The author credit, in the app's run of colours.
-fn credit(c: &mut Canvas, r: &Rect) {
-    const COLORS: [u32; 10] = [0xff3b6b, 0xff7a18, 0xf0a000, 0x9bb800, 0x2ecc71, 0x00b2c1, 0x2f7fe0, 0x6a5cff, 0x9a5ce0, 0xff4fd8];
-    let text = "Dewako Storage Suite by Shuaib Hunzai";
-    let mut size = 10;
-    while size > 7 && c.measure(text, font(size, true), 4000, LEFT).0 > r.width() {
-        size -= 1;
-    }
-    let f = font(size, true);
-    let start = r.left + (r.width() - c.measure(text, f, 4000, LEFT).0).max(0) / 2;
-    let n = text.chars().count();
-    let mut before = String::new();
-    for (i, ch) in text.chars().enumerate() {
-        // Measured with a mark after it: trailing spaces are not counted.
-        let x = start + c.measure(&format!("{before}|"), f, 4000, LEFT).0 - c.measure("|", f, 4000, LEFT).0;
-        let at = i as f32 / n as f32 * (COLORS.len() - 1) as f32;
-        let color = mix(COLORS[(at as usize + 1).min(COLORS.len() - 1)], COLORS[at as usize], at.fract());
-        c.text(&ch.to_string(), &Rect { left: x, right: x + px(30), ..*r }, f, color, LEFT & !0x8000);
-        before.push(ch);
-    }
-}
-
 /// Draws whatever owner-drawn control asks for it.
 pub(super) fn draw_item(d: &DrawItem) {
     if matches!(d.kind, 2 | 3) {
@@ -107,8 +84,6 @@ pub(super) fn draw_item(d: &DrawItem) {
         ID_BAR => bar(d),
         ID_D_CARDS => cards(d),
         ID_P_MAP => plan::draw_map(d),
-        ID_A_VIEW => about(d),
-        ID_ABOUT => draw_button(d, if PAGE.load(Relaxed) == PAGE_ABOUT { Look::Primary } else { Look::Plain }, false),
         ID_B_START | ID_F_ALL | ID_J_CONTINUE | ID_F_FIND => draw_button(d, Look::Primary, true),
         ID_R_START | ID_C_START | ID_P_APPLY => draw_button(d, Look::Danger, true),
         _ => draw_button(d, Look::Plain, false),
@@ -401,51 +376,4 @@ pub(super) fn disks_changed() {
 pub(super) fn repaint() {
     // SAFETY: RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN of our own window.
     unsafe { RedrawWindow(main_hwnd(), std::ptr::null(), 0, 0x85) };
-}
-
-// ---------------------------------------------------------------- about
-
-/// The build information the media was made with (`DewakoSuite\media.id`), if it is here.
-fn build_info() -> Option<Value> {
-    (b'C'..=b'Z')
-        .map(|c| format!("{}:\\", c as char))
-        .find(|r| env::is_recovery_media(r))
-        .and_then(|r| std::fs::read_to_string(std::path::Path::new(&r).join(env::MEDIA_MARKER)).ok())
-        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-}
-
-/// The About page.
-fn about(d: &DrawItem) {
-    let t = theme();
-    let info = build_info();
-    paint_item(d, t.bg, |c, r| {
-        card(c, &r, 0x7a3fd0);
-        let pad = px(22);
-        let head = Rect { left: pad, top: px(22), right: r.right - pad, bottom: px(96) };
-        c.round(&head, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
-        c.text("💽", &Rect { left: head.left + px(16), right: head.left + px(60), ..head }, emoji(26), 0xffffff, LEFT);
-        c.text(env::PRODUCT, &Rect { left: head.left + px(62), top: head.top + px(10), bottom: head.top + px(42), ..head }, font(22, true), 0xffffff, LEFT);
-        let line = format!("Version {}  ·  {}", env::VERSION, env::edition());
-        c.text(&line, &Rect { left: head.left + px(62), top: head.top + px(42), bottom: head.top + px(66), ..head }, font(13, false), 0xe6e6ff, LEFT);
-
-        let mut y = px(112);
-        let mut row = |c: &mut Canvas, name: &str, value: &str| {
-            c.text(name, &Rect::new(pad, y, px(170), px(22)), font(13, true), t.muted, LEFT);
-            let (_, h) = c.measure(value, font(13, false), r.right - pad - px(190) - pad, style::WRAP);
-            c.text(value, &Rect::new(pad + px(180), y + px(2), r.right - pad * 2 - px(180), h.max(px(20))), font(13, false), t.ink, style::WRAP);
-            y += h.max(px(20)) + px(8);
-        };
-        row(c, "Made by", "Shuaib Hunzai");
-        row(c, "What it does", "Backs up, restores and clones whole disks, changes partitions, checks file systems and finds deleted files, from a recovery USB or DVD while Windows is not running. Nothing changes on any disk until you choose it and accept the warning.");
-        if let Some(i) = &info {
-            let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
-            let built = s("built").chars().take(16).collect::<String>().replace('T', " ");
-            let commit = if i["git_uncommitted_changes"] == true { format!("{} (with changes not yet committed)", s("git_commit")) } else { s("git_commit") };
-            row(c, "This media", &format!("built {built}, source {commit}, Windows PE {}", s("winpe_addon")));
-        }
-        row(c, "Logs and journals", &env::data_dir().map(|p| p.display().to_string()).unwrap_or_else(|e| e));
-        row(c, "Status", "A prototype, tested in virtual machines, not yet on a physical computer. Keep backups of anything that matters.");
-        row(c, "Windows PE", "Windows PE is Microsoft's, for deploying, troubleshooting and recovering Windows; it may not be used as an everyday operating system.");
-        credit(c, &Rect { left: pad, top: r.bottom - px(38), right: r.right - pad, bottom: r.bottom - px(16) });
-    });
 }

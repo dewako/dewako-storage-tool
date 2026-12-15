@@ -166,14 +166,8 @@ mod ui {
         dotnet: bool,
         wmi: bool,
         audio: bool,
-        webview2: Option<PathBuf>,
-        /// What a WebView2 window needs besides the runtime: DXGI, Direct3D 11 and
-        /// DirectComposition. Plain WinPE has none of them, and WebView2's browser process
-        /// then exits at once without a window (seen on a WinPE 10.1.28000 VM).
-        graphics: bool,
     }
 
-    const WEBVIEW_IN_WINPE: &str = "WinPE does not include the Windows graphics components (DirectX, DirectComposition) that a WebView2 window needs, so it closes at once without a window.";
 
     fn have() -> Have {
         let s32 = system_root().join("System32");
@@ -181,8 +175,6 @@ mod ui {
             dotnet: system_root().join(r"Microsoft.NET\Framework64\v4.0.30319\clr.dll").is_file() && s32.join("mscoree.dll").is_file(),
             wmi: s32.join(r"wbem\WMIsvc.dll").is_file() || s32.join(r"wbem\wmiprvse.exe").is_file(),
             audio: s32.join("AudioSrv.dll").is_file() && s32.join("MMDevAPI.dll").is_file() && s32.join("AudioEng.dll").is_file(),
-            webview2: webview2_folder(),
-            graphics: ["dxgi.dll", "d3d11.dll", "dcomp.dll"].iter().all(|f| s32.join(f).is_file()),
         }
     }
 
@@ -220,12 +212,14 @@ mod ui {
             why = battery_note();
         }
         out.push(Tool { name: "Battery Test", file: "DewakoBatteryInfo-1.2.0.exe", verdict: v, why });
-        let (v, why) = net(&[
-            (h.webview2.is_some(), "The WebView2 runtime", "the Sound test shows its screen through WebView2, which is not in this image.", "NOT SUPPORTED"),
-            (h.graphics, "A WebView2 window", WEBVIEW_IN_WINPE, "NOT SUPPORTED"),
-            (h.audio, "Windows Audio", "WinPE has no Windows Audio service or audio drivers, so speakers and microphones cannot be opened here even if they work.", "DRIVER UNAVAILABLE"),
-        ]);
-        out.push(Tool { name: "Sound Test", file: "DewakoAudioTest.exe", verdict: v, why });
+        // Dewako Audio Test is a native program: it opens anywhere, but plays only where
+        // Windows Audio and a sound driver are (WinPE from the ADK has neither).
+        let (v, why) = if h.audio {
+            ("SUPPORTED", String::new())
+        } else {
+            ("DRIVER UNAVAILABLE", "This WinPE has no Windows Audio service and no sound driver, so the test opens but cannot play. A WinPE made from Windows Setup's boot.wim has them. This says nothing about the speakers.".to_string())
+        };
+        out.push(Tool { name: "Sound Test", file: "Dewako Audio Test.exe", verdict: v, why });
         for t in &mut out {
             if !dir.join(t.file).is_file() {
                 t.verdict = "MISSING";
@@ -250,7 +244,7 @@ mod ui {
                 }
             }
             (_, "SUPPORTED") => String::new(),
-            ("Sound Test", _) => "No audio stack in WinPE".into(),
+            ("Sound Test", _) => "No sound driver in WinPE".into(),
             _ => "Click for the reason".into(),
         }
     }

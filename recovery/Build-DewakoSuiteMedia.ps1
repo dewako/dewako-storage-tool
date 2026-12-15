@@ -174,7 +174,7 @@ $tools = [ordered]@{
     'Screen Test'   = 'DewakoScreenTester.exe'
     'Keyboard Test' = 'Dewako Keyboard Test1.exe'
     'Battery Test'  = 'DewakoBatteryInfo-1.2.0.exe'
-    'Sound Test'    = 'DewakoAudioTest.exe'
+    'Sound Test'    = 'Dewako Audio Test.exe'
 }
 if (-not $NoDiagnostics) {
     foreach ($t in $tools.GetEnumerator()) { if (-not (Test-Path (Join-Path $toolsDir $t.Value))) { Fail "Desktop Tools\$($t.Value) ($($t.Key)) is missing." } }

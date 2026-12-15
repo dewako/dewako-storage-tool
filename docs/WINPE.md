@@ -127,7 +127,7 @@ the words, as it has no dialogs).
 | Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID), check a file system (chkdsk, read-only) or check and repair it (`chkdsk /f /x`) | a warning; a stronger one for protected partitions |
 | Recover files | lists deleted files that the file table of an NTFS, FAT32 or exFAT volume still names, filters them, and copies them to a volume on another disk. The source is only read; its own disk is refused as a destination | a question |
 | Interrupted jobs | continue a backup or restore from its journal; continue, verify or close an interrupted partition change; an interrupted clone is reported | a question |
-| About (button at the bottom of the sidebar) | product, version, author, what the media was built from (`media.id`), log folder, status, Windows PE terms | – |
+| About (the last tab) | opens About over the dimmed window, as in Dewako PC Info: the animated Dewako IT Solutions logo (drawn from `winpe/assets/logo.svg`, copied from that project), version, maker, address, WhatsApp and website (opened where Windows can, copied to the clipboard in WinPE) | – |
 
 Progress, the engine's log lines and Cancel are at the bottom. The window cannot be
 closed while an operation runs. Passwords are read into zeroized memory, cleared from
@@ -167,7 +167,7 @@ The launcher checks each tool's dependencies in the running image first and labe
 | Screen Test | user32/gdi32 only | works (native x64) | – |
 | Keyboard Test | .NET Framework 4 (WinPE-NetFx) | expected to work | NOT SUPPORTED |
 | Battery Test | .NET 4, WMI (`Win32_Battery`, `root\wmi`) | expected to work on laptops; desktops/VMs report no battery | NOT SUPPORTED |
-| Sound Test | .NET 4.8, WebView2, Windows audio service (AudioSrv, MMDevAPI) | WinPE has no audio stack | NOT SUPPORTED |
+| Sound Test (`Dewako Audio Test.exe`, native) | Windows Audio (AudioSrv, MMDevAPI) and a sound driver | opens, but WinPE from the ADK has no sound driver, so it plays nothing | DRIVER UNAVAILABLE |
 
 NOT SUPPORTED means the recovery environment lacks the software; it says nothing about the
 hardware. The user may still start a tool after a warning. The camera and sound tests

@@ -2,8 +2,8 @@
 //!
 //! WinPE cannot run the WebView2 storage app (see docs/WINPE.md), so this is a plain
 //! Win32 window over the same engine: disks, backup, restore, archive verification,
-//! whole-disk clone, partition changes, file system checks, deleted files, interrupted
-//! jobs and About. Every request goes through
+//! whole-disk clone, partition changes, file system checks, deleted files and interrupted
+//! jobs, and an About window. Every request goes through
 //! the engine's own checks, exactly as in the app and in `dsb`, after a warning that
 //! names the disk and what is lost, with No as its default answer. Nothing starts by itself, and no
 //! disk is written because it was connected.
@@ -41,6 +41,8 @@ mod ui {
     mod files;
     #[path = "../../recovery_look.rs"]
     mod look;
+    #[path = "../../about.rs"]
+    mod about;
     #[path = "../../style.rs"]
     #[allow(dead_code)] // shared with the launcher
     mod style;
@@ -114,11 +116,11 @@ mod ui {
 
     // ------------------------------------------------------------ control ids
     const NAV: i32 = 10; // 10..18
-    /// The tabs. About is the page after them, opened from the bottom of the sidebar.
-    const PAGES: [&str; 7] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Recover files", "Interrupted jobs"];
+    /// The tabs. The last, About, opens the About window instead of a page.
+    const PAGES: [&str; 8] = ["Disks", "Back up", "Restore", "Clone", "Partitions", "Recover files", "Interrupted jobs", "About"];
     const PAGE_FILES: usize = 5;
     const PAGE_JOBS: usize = 6;
-    const PAGE_ABOUT: usize = 7;
+    const TAB_ABOUT: usize = 7;
 
     const ID_DATA: i32 = 20;
     const ID_STATUS: i32 = 30;
@@ -187,8 +189,6 @@ mod ui {
     const ID_F_SOME: i32 = 806;
     const ID_F_ALL: i32 = 807;
 
-    const ID_A_VIEW: i32 = 1000;
-    const ID_ABOUT: i32 = 1001;
 
     const ID_J_REFRESH: i32 = 600;
     const ID_J_LIST: i32 = 601;
@@ -1374,7 +1374,7 @@ mod ui {
     const F: i32 = 360;
 
     fn build(main: Hwnd, inst: isize) -> Vec<Vec<Hwnd>> {
-        let mut b = Builder { main, inst, page: None, pages: vec![vec![]; PAGES.len() + 1] };
+        let mut b = Builder { main, inst, page: None, pages: vec![vec![]; PAGES.len()] };
         // Tabs, as wide as their names.
         let probe = style::Canvas::new(1, 1, 0);
         let wide: Vec<i32> = PAGES.iter().map(|n| probe.measure(n, style::font(13, true), 2000, style::LEFT).0 * 100 / px(100) + 32).collect();
@@ -1391,8 +1391,7 @@ mod ui {
         for i in 0..look::DRIVES as i32 {
             b.button("", 8, 76 + i * 66, 164, 60, ID_SIDE + i);
         }
-        b.button("Refresh", 8, 478, 164, 32, ID_D_REFRESH);
-        b.button("About", 8, 598, 164, 32, ID_ABOUT);
+        b.button("Refresh", 8, 620, 164, 32, ID_D_REFRESH);
         b.combo(8, 678, 164, ID_THEME);
 
         // Progress (always shown)
@@ -1510,10 +1509,6 @@ mod ui {
         b.main_button("Continue", 760, 392, 110, ID_J_CONTINUE);
         b.button("Close record", 878, 392, 112, 36, ID_J_CLOSE);
 
-        // 7 About, from the sidebar
-        b.page = Some(PAGE_ABOUT);
-        b.map(196, 76, 800, 446, ID_A_VIEW);
-
         b.pages
     }
 
@@ -1555,6 +1550,7 @@ mod ui {
                         style::set_dark(combo_sel(ID_THEME) == Some(1));
                         look::repaint();
                     }
+                    i if i == NAV + TAB_ABOUT as i32 => about::show(h, env::PRODUCT, env::VERSION),
                     i if (NAV..NAV + PAGES.len() as i32).contains(&i) => show_page((i - NAV) as usize),
                     ID_CANCEL => cancel(),
                     ID_D_REFRESH => refresh_disks(),
@@ -1575,7 +1571,6 @@ mod ui {
                     ID_P_LIST if code == 1 => redraw(ID_P_MAP), // LBN_SELCHANGE
                     ID_P_MAP => plan::map_click(),
                     ID_P_APPLY => partition_apply(),
-                    ID_ABOUT => show_page(PAGE_ABOUT),
                     ID_F_FIND => files::search(),
                     ID_F_FILTER if code == 0x300 => files::filter(), // EN_CHANGE
                     ID_F_SOME => files::recover(false),

@@ -150,6 +150,19 @@ Secure Boot on, 4 GB RAM, 1024x768.
 |---|---|---|
 | 1 | Start screen: Hardware diagnostics lists Screen, Keyboard, Battery and Sound tests and PC Info; no Camera test | passed |
 | 2 | PC Info opens Dewako PC Info | passed |
-| 3 | Storage window: seven tabs, no Plan changes; About button at the bottom of the sidebar opens About with the media's build | passed |
+| 3 | Storage window: seven tabs, no Plan changes; About (replaced later the same day by the About window, below) | passed |
 | 4 | Recover files still lists deleted files | passed |
+
+### Later the same day: About window, new Sound test
+
+ISO 567,343,104 bytes, SHA-256 `a5bdfee30b119f9980b32a7f9cc7f91385561ca52a6d8639536bd6429bd08101`.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | The last tab, About, opens the About window over the dimmed storage window: logo card, version, Dewako IT Solutions, address, WhatsApp, website, Close | passed |
+| 2 | The logo animates in WinPE ("SOLUTIONS" typed, the k's stem blinks) | passed |
+| 3 | The sidebar ends with Refresh; no credit lines | passed |
+| 4 | The start screen finds the new `Dewako Audio Test.exe` and marks it DRIVER UNAVAILABLE (no sound driver in this WinPE) | passed |
+
+Not covered: the WhatsApp and website lines in WinPE (they copy the number or address; not tried), a real PC.
 
