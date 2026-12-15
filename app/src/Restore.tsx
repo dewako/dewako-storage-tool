@@ -194,7 +194,7 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
             <label className="choice"><input type="radio" checked={scope === "partitions"} onChange={() => setScope("partitions")} /> <b>Partitions into existing partitions</b> — each chosen archived partition overwrites one partition of the destination, which must be large enough. Other partitions are left alone.</label>
             <label className="choice"><input type="radio" checked={scope === "layout-only"} onChange={() => setScope("layout-only")} disabled={m.kind !== "disk"} /> <b>Partition layout only</b> — the partition table and the areas outside partitions, no partition data. The partitions' old contents become unreachable.</label>
             {scope !== "partitions" && (
-              <label className="choice"><input type="checkbox" checked={newIdentity} onChange={(e) => setNewIdentity(e.target.checked)} /> Give the restored disk a new identity (new disk signature or GUID, new partition GUIDs) so it can sit next to the original without Windows taking one offline.</label>
+              <label className="choice"><input type="checkbox" checked={newIdentity} onChange={(e) => setNewIdentity(e.target.checked)} /> Give the restored disk a new identity (new disk signature or GUID, new partition GUIDs) so it can sit next to the original without Windows taking one offline. Windows' boot settings on it are updated to the new IDs. Turn this off when the restored disk replaces the original.</label>
             )}
             <table className="plan-table">
               <thead><tr><th>#</th><th>Partition</th><th>File system</th><th>Size</th><th>In the archive</th></tr></thead>

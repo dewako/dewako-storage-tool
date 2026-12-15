@@ -240,6 +240,9 @@ fn main() {
             engine::restore_start(req, typed).unwrap_or_else(|e| fail(e));
             let r = wait();
             println!("{}", r["verification"]["level"].as_str().unwrap_or("Restored (not verified)."));
+            for p in r["done"]["patched"].as_array().into_iter().flatten() {
+                println!("{}", p.as_str().unwrap_or(""));
+            }
         }
         "backup" => {
             let disk: u32 = value(&args, "--disk").and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());

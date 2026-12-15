@@ -710,7 +710,13 @@ mod ui {
         let Some(r) = r else { return String::new() };
         match kind {
             "backup" => format!("Archive: {}. Verification: {}", r["paths"], r["verification"]["level"].as_str().or(r["verification"].as_str()).unwrap_or("see the log")),
-            "restore" => r["verification"]["level"].as_str().unwrap_or("Restored (not verified).").to_string(),
+            "restore" => {
+                let mut text = r["verification"]["level"].as_str().unwrap_or("Restored (not verified).").to_string();
+                for line in r["done"]["patched"].as_array().into_iter().flatten().chain(r["warnings"].as_array().into_iter().flatten()) {
+                    text += &format!(" {}", line.as_str().unwrap_or(""));
+                }
+                text
+            }
             _ => r["summary"].as_str().or(r["level"].as_str()).unwrap_or("").to_string(),
         }
     }
@@ -1441,7 +1447,7 @@ mod ui {
         b.label("Restore to disk:", L, 222, 150);
         b.combo(F, 222, 630, ID_R_DISK);
         b.check("Read the disk back and verify it after writing", F, 258, 630, ID_R_VERIFY);
-        b.check("Give the restored disk new identifiers (when the original disk stays in this PC)", F, 284, 630, ID_R_NEWID);
+        b.check("Give the restored disk new identifiers (only if the original disk stays in this PC)", F, 284, 630, ID_R_NEWID);
         b.check("Give the restored volumes drive letters", F, 310, 630, ID_R_LETTERS);
         b.button("Check plan", F, 342, 150, 32, ID_R_PLAN);
         b.button("Verify archive", F + 160, 342, 150, 32, ID_R_CHECK);
@@ -1457,7 +1463,7 @@ mod ui {
         b.label("Mode:", L, 160, 150);
         b.combo(F, 160, 630, ID_C_MODE);
         b.check("Read the target back and verify it after copying", F, 200, 630, ID_C_VERIFY);
-        b.check("Give the copy new disk identifiers (recommended when both disks stay in one PC)", F, 226, 630, ID_C_NEWID);
+        b.check("Give the copy new disk identifiers (only if both disks stay in this PC)", F, 226, 630, ID_C_NEWID);
         b.note(0, "Everything on the target disk is replaced. A target that is larger keeps the extra space unallocated; a smaller one works in Smart mode when the partitions fit. The target is taken offline during the copy.", F, 262, 630, 60);
         b.main_button("Start clone", F, 340, 220, ID_C_START);
 
@@ -1525,9 +1531,11 @@ mod ui {
         combo_fill(ID_P_STYLE, &["GPT".into(), "MBR".into()], 0);
         combo_fill(ID_THEME, &["Light".into(), "Dark".into()], usize::from(style::is_dark()));
         set_check(ID_R_VERIFY, true);
-        set_check(ID_R_NEWID, true);
+        // Off: a restore or clone usually replaces the original disk, and keeping its
+        // identifiers is what keeps Windows on it starting.
+        set_check(ID_R_NEWID, false);
         set_check(ID_C_VERIFY, true);
-        set_check(ID_C_NEWID, true);
+        set_check(ID_C_NEWID, false);
     }
 
     fn running() -> bool {

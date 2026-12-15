@@ -23,6 +23,8 @@ The Clone tab copies a whole disk, or one partition, onto another. The engine is
 
 Any other partition is copied whole, every sector. ReFS, APFS, HFS+, XFS, ext2/3/4, F2FS and Btrfs are recognized and named in the result, but copied whole too: the engine does not read their allocation maps. A file system that fails its own consistency checks is also copied whole. The partition table and the gaps between partitions are always copied.
 
+With new IDs, Windows' boot settings (the BCD store on the copy's EFI system partition) are rewritten to the copy's new disk and partition GUIDs, so Windows Boot Manager still finds Windows on the copy.
+
 **Exact** copies every sector, so the copy has the same disk and partition IDs as the original. The app warns that Windows keeps one of two disks with the same IDs offline while both are connected.
 
 **Update** brings a target that already holds an earlier clone of the same source up to date. It reads both disks and writes only the 8 MB pieces that differ. It is allowed only when the app's records show that this target holds that clone: a finished clone with the same source identity, target serial and size, and an unchanged target partition table; or a clone between the two disks that was interrupted. Update keeps the target's own disk and partition IDs. It is offered for whole disks only.

@@ -32,6 +32,26 @@ pub trait Device: Send + Sync {
     }
 }
 
+/// Plain words for the errors Windows gives when a drive stops answering or drops off
+/// its connection in the middle of a job, which is a hardware matter, not the data's.
+pub fn hardware_hint(e: &io::Error) -> &'static str {
+    match e.raw_os_error() {
+        // ERROR_NO_SUCH_DEVICE, ERROR_DEVICE_NOT_CONNECTED, ERROR_DEV_NOT_EXIST, ERROR_NOT_READY
+        Some(433 | 1167 | 55 | 21) => {
+            " The drive stopped answering and Windows removed it, so nothing more could be written. \
+             This comes from the drive or its connection, not from the backup: a drive that fails at the same place again \
+             is likely worn or damaged. Check its health (SMART), try another cable or port, or use another drive. \
+             The job can be continued from Interrupted jobs once the drive answers again (restart the PC first)."
+        }
+        // ERROR_CRC, ERROR_IO_DEVICE, ERROR_DEVICE_HARDWARE_ERROR, ERROR_SECTOR_NOT_FOUND
+        Some(23 | 1117 | 483 | 27) => {
+            " The drive reported a hardware error at this place. It is likely worn or damaged: \
+             check its health (SMART) and use another drive for this job."
+        }
+        _ => "",
+    }
+}
+
 fn out_of_range() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "past the end of the device")
 }

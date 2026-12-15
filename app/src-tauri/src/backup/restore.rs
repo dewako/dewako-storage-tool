@@ -289,7 +289,7 @@ pub fn execute(
     let mut bytes: u64 = plan.writes[..first.min(plan.writes.len())].iter().map(|w| u64::from(w.entry.prelude.length)).sum();
     if first == 0 {
         for (at, len) in &plan.clear {
-            target.write_at(*at, &vec![0u8; *len as usize]).map_err(|e| format!("Clearing the destination's old layout at byte {at} failed: {e}"))?;
+            target.write_at(*at, &vec![0u8; *len as usize]).map_err(|e| format!("Clearing the destination's old layout at byte {at} failed: {e}.{}", crate::storage::device::hardware_hint(&e)))?;
         }
         target.flush().map_err(|e| e.to_string())?;
     }
@@ -327,7 +327,7 @@ pub fn execute(
             };
             let w = &writes[i];
             if let Err(e) = target.write_at(w.dest, &data) {
-                return stopped(target, first, written, &mut *checkpoint, format!("Writing the destination at byte {} failed: {e}", w.dest));
+                return stopped(target, first, written, &mut *checkpoint, format!("Writing the destination at byte {} ({} MB) failed: {e}.{}", w.dest, w.dest >> 20, crate::storage::device::hardware_hint(&e)));
             }
             bytes += data.len() as u64;
             written = i + 1;
@@ -354,10 +354,15 @@ pub fn execute(
 
     if plan.finish_table {
         let mut rw = DevRw { dev: target, pos: 0 };
+        let before = crate::clone::saved_ids(&mut rw, target.sector());
         let t = crate::clone::finish(&mut rw, target.sector(), target.len(), new_id, None).map_err(|e| format!("Rebuilding the partition table failed: {e}"))?;
         done.table = format!("{t:?}");
         if let Some(id) = new_id {
             done.new_id = Some(crate::storage::table::guid(&id));
+            // Windows' boot settings name the disk and its partitions by these IDs.
+            let after = crate::clone::saved_ids(&mut rw, target.sector());
+            let notes = crate::bootfix::retarget(&mut rw, target.sector(), &before, &after).map_err(|e| format!("Updating the boot settings for the new disk IDs failed: {e}"))?;
+            done.patched.extend(notes);
         }
     }
     for (_, new, old, size, kind) in &plan.patches {
@@ -425,6 +430,10 @@ pub fn verify(m: &Manifest, plan: &RestorePlan, target: &dyn Device, scope: &Sco
         changed.push((*new, 64 * 1024)); // boot region (exFAT: 24 sectors of up to 4 KiB)
         changed.push((*new, 0));
     }
+    // A new identity rewrites the IDs inside Windows' boot settings (see `bootfix`).
+    if plan.finish_table && plan.new_identity {
+        changed.extend(crate::bootfix::store_extents(&mut DevRw { dev: target, pos: 0 }, s));
+    }
     let mut done = 0;
     for w in &plan.writes {
         if cancel.load(Relaxed) {
@@ -432,8 +441,6 @@ pub fn verify(m: &Manifest, plan: &RestorePlan, target: &dyn Device, scope: &Sco
         }
         let len = u64::from(w.entry.prelude.length);
         let touched = changed.iter().any(|(o, l)| w.dest < o + l && *o < w.dest + len);
-        let boot_backup = plan.patches.iter().any(|_| true) && !touched;
-        let _ = boot_backup;
         if touched {
             v.data_skipped += len;
             continue;

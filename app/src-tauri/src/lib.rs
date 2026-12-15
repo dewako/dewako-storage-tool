@@ -4,6 +4,7 @@ mod imaging;
 mod speedtest;
 mod pdfreport;
 mod clone;
+mod bootfix;
 mod disks;
 mod native;
 mod fsformat;

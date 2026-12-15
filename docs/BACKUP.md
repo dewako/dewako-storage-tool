@@ -76,8 +76,13 @@ volume, timings and unreadable ranges. From there:
    Archives tab instead.
 2. **What to restore** — the whole disk (table, partitions, boot areas, same offsets),
    partitions into existing partitions of the destination, or the partition layout
-   only. A new disk identity (signature/GUIDs) is the default so the copy can sit next to
-   the original.
+   only. In the desktop app a new disk identity (signature/GUIDs) is the default so the
+   copy can sit next to the original; in WinPE, where a restore usually replaces the
+   original disk, the default keeps the archived identity. With a new identity, Windows'
+   boot settings (the BCD store on the disk's FAT partitions: `\EFI\Microsoft\Boot\BCD`
+   and `\Boot\BCD`) are rewritten to the new disk and partition GUIDs (or MBR signature)
+   in place; without that, Windows Boot Manager stops with 0xc000000e (the "Recovery"
+   screen). The result lists each store updated.
 3. **Destination** — disks that hold Windows, hold the archive, are read-only or not
    responding are listed but cannot be picked. For partitions, each archived partition
    is mapped to a destination partition at least as large as its file system.

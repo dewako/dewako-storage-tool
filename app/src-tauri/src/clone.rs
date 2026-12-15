@@ -208,14 +208,14 @@ pub(crate) fn random_guid() -> [u8; 16] {
 /// A disk's identifiers as they are before an update overwrites its partition table.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Saved {
-    signature: u32,
-    disk: [u8; 16],
+    pub(crate) signature: u32,
+    pub(crate) disk: [u8; 16],
     /// (first LBA, partition GUID) of each GPT partition.
-    parts: Vec<(u64, [u8; 16])>,
+    pub(crate) parts: Vec<(u64, [u8; 16])>,
 }
 
 /// Reads the identifiers of the partition table on `disk`, if it has one.
-fn saved_ids<T: Read + Seek>(disk: &mut T, sector: u64) -> Saved {
+pub(crate) fn saved_ids<T: Read + Seek>(disk: &mut T, sector: u64) -> Saved {
     let ss = sector as usize;
     let mut saved = Saved::default();
     let mut mbr = vec![0u8; ss];
@@ -660,13 +660,20 @@ pub fn start_clone(
                 }
                 None => {
                     let id = new_id.then(random_guid);
-                    match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
+                    let before = saved_ids(&mut dst, pair.sector);
+                    let mut text = match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
                         Table::Gpt if pair.target_size != pair.source_size => {
-                            " The GPT backup table was moved to the end of the target.".into()
+                            " The GPT backup table was moved to the end of the target.".to_string()
                         }
                         Table::Unknown => " No partition table was recognised, so it was copied as is.".into(),
                         _ => String::new(),
+                    };
+                    // New IDs would leave Windows' boot settings pointing at the old ones.
+                    let after = saved_ids(&mut dst, pair.sector);
+                    for n in crate::bootfix::retarget(&mut dst, pair.sector, &before, &after)? {
+                        text += &format!(" {n}");
                     }
+                    text
                 }
             };
             dst.sync_all()?;

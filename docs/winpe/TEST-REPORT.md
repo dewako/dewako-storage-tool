@@ -177,3 +177,38 @@ ISO 567,422,976 bytes, SHA-256 `7df95b783503efa8a806c9a1f9f57012eb22b231dbe10aef
 | 2 | About opens the About window (as in the storage window) | passed |
 | 3 | Sound test: warning (DRIVER UNAVAILABLE), then Dewako Audio Test opens and says no sound output was found | passed |
 
+
+### Restored Windows did not start; restore stopped on a LITEON SSD
+
+Field report (2026-12-15, a Lenovo PC with a Samsung SATA SSD, logs from the Ventoy stick): a whole-disk
+backup and restore in WinPE finished and verified, but Windows then went to the Recovery screen. The log
+showed `"new_identity": true` (the WinPE default then). The cause: with new identifiers every GPT
+partition gets a new GUID, while Windows' boot settings (the BCD store on the EFI system partition) still
+name the old disk and partition GUIDs, so Windows Boot Manager cannot find Windows (0xc000000e).
+A restore onto a LITEON LCH-256V2S then stopped twice at about 3.1 GB with `os error 433` (the drive was
+removed by Windows mid-write, at nearly the same place both times): a drive or connection fault.
+
+Changes: the BCD stores on the disk's FAT partitions are rewritten to the new IDs after a restore or
+clone that gives new identifiers (`bootfix.rs`), the restore check expects those clusters to change,
+WinPE's restore and clone keep the original identifiers by default, and a write error from a drive that
+dropped off now says so in plain words.
+
+Test on virtual disks (Hyper-V, Generation 2, Secure Boot off): `BootTest.vhdx` (GPT: MSR, FAT32 EFI
+partition, NTFS) with this ISO's WinPE applied by DISM and boot files from `bcdboot /nofirmwaresync`,
+backed up with `dsb backup`, restored with `dsb restore` (new identifiers) onto an empty 3 GB VHDX, and a
+VM booted from that copy alone.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Old build (the previous ISO's `dsb.exe`): the copy stops at Windows Boot Manager, 0xc000000e, `\Windows\system32\winload.efi` | reproduced |
+| 2 | New build: restore verified, "Boot settings (\EFI\Microsoft\Boot\BCD) on the partition at 16 MB now point at the new disk and partition IDs (8 references)" | passed |
+| 3 | New build: the copy boots (WinPE from the disk, the Dewako start screen) | passed |
+| 4 | Unit tests: references rewritten in a store spread over two clusters and under a long file name, nothing else changed; same IDs change nothing; small files are left alone | passed |
+
+Not covered: a full Windows 10/11 installation started from a copy with new identifiers (its own
+drive-letter records name the old partition GUIDs, so keeping the identifiers is still the safer
+choice); BitLocker (changed boot settings may make it ask for the recovery key once); the clone path
+on a real disk (same function, unit-tested only); the LITEON fault itself.
+
+ISO 567,762,944 bytes, SHA-256 `e57e7484c68d14841e8ea4b7b013a2ff7f28f543457c7a1807d4e29fa3d7e4a7`: in the VM, Restore and Clone show
+"new identifiers" unticked by default (passed).
