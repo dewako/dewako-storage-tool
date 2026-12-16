@@ -57,11 +57,29 @@ foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
         Remove-Item "${root}Photos" -Recurse
         Write-VolumeCache -DriveLetter $letter
 
+        # Recover with the disk attached read-only, and prove the disk file is the same
+        # before and after: the source is not written to.
+        Dismount-VHD -Path $vhd
+        $before = (Get-FileHash $vhd).Hash
+        $disk = Mount-VHD -Path $vhd -ReadOnly -Passthru | Get-Disk
+        Start-Sleep 3
+        $part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -eq 'Basic'
+        if (-not [char]::IsLetter($part.DriveLetter)) {
+            $part | Add-PartitionAccessPath -AssignDriveLetter
+            Start-Sleep 2
+            $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
+        }
+        $letter = $part.DriveLetter
+        if (-not [char]::IsLetter($letter)) { throw "No drive letter for the read-only $fs volume." }
+
         $out = New-Item -ItemType Directory (Join-Path $Work "$fs-out")
         $env:DEWAKO_CHECK_VOLUME = "$letter"
         $env:DEWAKO_CHECK_OUT = $out.FullName
         cargo test --quiet --locked --manifest-path "$repo\app\src-tauri\Cargo.toml" --lib real_undelete_volume -- --ignored
         if ($LASTEXITCODE) { throw "The recovery run failed on $fs." }
+        Dismount-VHD -Path $vhd
+        if ((Get-FileHash $vhd).Hash -ne $before) { throw "The $fs source disk changed during the recovery." }
+        Write-Host "$fs source disk file unchanged by the recovery (read-only attach)"
 
         $count = @{ Correct = 0; CorrectUnverified = 0; WrongButGood = 0; WrongFlagged = 0 }
         $found = @{}
