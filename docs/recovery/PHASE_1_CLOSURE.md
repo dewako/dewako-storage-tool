@@ -306,6 +306,27 @@ Results at `16cae64`: `app` 240 passed, 34 ignored, plus the timing test (1); `w
 
 **The ISO was not rebuilt.** The one in `recovery\out\phase1-post-merge\` is from `b92e5ea` and still reads "1 files were saved"; the new wording is unit-tested and has not been seen in WinPE. The counts in the confirmation dialog and the search summary ("Recover 1 deleted files?", "1 deleted files are still recorded") are unchanged.
 
+### Remaining wording, fresh ISO and re-verification (supersedes the ISO note above)
+
+* `93c18a5`: the search result, the count line above the list, the question before recovery and the progress texts use the singular for one file. Test `one_file_is_counted_in_the_singular_everywhere` (0, 1, 3).
+* `047a4cd`: when the volume wait times out right after a drive letter was assigned, the message says so (seventh wait test). This was the bot's third comment on the pull request.
+* All three review threads on pull request #2 are replied to and resolved.
+
+Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 22 passed, 1 ignored; Node 32 passed; front-end build passed; 7 of 7 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good".
+
+**New ISO from `93c18a5`** (later commits change only test scripts and this report), SHA-256 `f6873ee8eb998b8fa931f98c8c73ede30aa1ccd424461ae0344495820370d4ca`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only:
+
+| Case | Result |
+|---|---|
+| Exactly one file | "1 deleted file is still recorded", "Recover 1 deleted file?", "Recovering 1 file", "1 file was saved … Open it to check its content."; identical |
+| Duplicate folder entries | warned with both names; 1 file, identical |
+| Partial, full, nothing saved | "Please note" (2 saved, 1 failed); "Done" (3 identical); "That did not work" (nothing left behind) |
+| exFAT without a bitmap | still not selectable in the app; the engine run directly on the same volume gave the expected skip, "unknown" file and matching hash |
+
+The source disk file was byte-identical before and after the VM session.
+
+**Still plural for one:** the engine's warnings ("1 deleted folders have had…", "1 folder entries point at…", "1 file records are damaged" and the like) and the desktop screen's counts.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
