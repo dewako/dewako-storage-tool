@@ -29,6 +29,8 @@ struct Gaps {
     unreadable: u32,
     /// Deleted FAT32 folders of more than one cluster: where the rest was is not recorded.
     guessed: u32,
+    /// Deleted folders whose first cluster now holds something else.
+    reused: u32,
 }
 
 struct Entry {
@@ -187,6 +189,8 @@ impl Fs {
                     break;
                 };
                 if first_only && !matches!(bytes[0], 0x85 | 0x05) {
+                    // An empty folder starts with zero; anything else took its place.
+                    gaps.reused += u32::from(bytes[0] != 0);
                     break;
                 }
                 out.extend(bytes);
@@ -195,6 +199,7 @@ impl Fs {
             // A deleted FAT32 folder has lost its chain: read on until the end marker.
             for c in (e.first..).take(limit as usize) {
                 if !self.valid(c) || self.table[c as usize] != 0 {
+                    gaps.reused += u32::from(c == e.first);
                     break;
                 }
                 let Ok(bytes) = self.read_cluster(source, c) else {
@@ -203,6 +208,7 @@ impl Fs {
                 };
                 // A folder starts with its "." entry; anything else has been reused.
                 if c == e.first && !bytes.starts_with(b".          ") {
+                    gaps.reused += 1;
                     break;
                 }
                 let ended = bytes.chunks_exact(32).any(|entry| entry[0] == 0);
@@ -479,6 +485,12 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     if walk.gaps.unreadable > 0 {
         warnings.push(format!("{} folders could not be read completely, so deleted files may be missing from the list.", walk.gaps.unreadable));
     }
+    if walk.gaps.reused > 0 {
+        warnings.push(format!(
+            "{} deleted folders have had their place used for something else, so the files that were in them are no longer recorded.",
+            walk.gaps.reused
+        ));
+    }
     if walk.gaps.guessed > 0 {
         warnings.push(format!(
             "{} deleted folders were larger than one cluster. FAT32 no longer records where the rest of such a folder was, so some of its files may be missing.",
@@ -636,6 +648,22 @@ mod tests {
         }
         let listing = list(&mut Cursor::new(image)).unwrap();
         assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders were larger")));
+    }
+
+    #[test]
+    fn a_deleted_folder_whose_place_was_reused_is_reported() {
+        // Once taken by a live file (FAT entry set), once overwritten and freed again.
+        for taken in [true, false] {
+            let mut image = fat32();
+            put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+            put(&mut image, 3 * CLUSTER, b"other data");
+            if taken {
+                put(&mut image, CLUSTER + 3 * 4, &0x0FFF_FFFFu32.to_le_bytes());
+            }
+            let listing = list(&mut Cursor::new(image)).unwrap();
+            assert!(listing.files.is_empty());
+            assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
+        }
     }
 
     #[test]
