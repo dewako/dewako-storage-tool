@@ -370,7 +370,9 @@ fn looks_like_fat_entries(raw: &[u8]) -> bool {
                     let c = e[i];
                     c >= 0x20
                         && (!b"\"*+,/:;<=>?[\\]|".contains(&c)
-                            || (b"[\\]|".contains(&c) && e[i - 1] >= 0x80))
+                            || (b"[\\]|".contains(&c)
+                                // 0x05 is how a real first byte of 0xE5 is stored.
+                                && (e[i - 1] >= 0x80 || (i == 1 && e[0] == 0x05))))
                 }))
     })
 }
@@ -1504,6 +1506,7 @@ mod tests {
             put(&mut image, 4 * CLUSTER, &short(name, 0x20, 21, 10));
             assert_eq!(scanned(image).0.len(), 16, "{name:?}");
         }
+        assert!(super::looks_like_fat_entries(&short(b"\x05\x5CBCDEFGBIN", 0x20, 5, 1)));
         // The same characters on their own are not part of a short name.
         assert!(!super::looks_like_fat_entries(&short(b"AB\x5CDEFGHBIN", 0x20, 5, 1)));
     }
