@@ -672,6 +672,13 @@ mod ui {
     }
 
     fn end(summary: &str, failed: bool) {
+        finish(summary, if failed { 0x10 } else { 0x40 });
+    }
+
+    /// Ends the running operation; `kind` is `message`'s: 0x10 failed, 0x30 done with
+    /// something to note, 0x40 done.
+    fn finish(summary: &str, kind: u32) {
+        let failed = kind == 0x10;
         let took = CLOCK.lock().unwrap_or_else(|p| p.into_inner()).take().map(|(began, _, _)| began.elapsed().as_secs());
         let summary = &match took {
             Some(t) if t >= 2 => format!("{summary} (took {})", clock(t)),
@@ -684,7 +691,7 @@ mod ui {
         status(summary, if failed { None } else { Some(100.0) });
         refresh_disks();
         status(summary, if failed { None } else { Some(100.0) });
-        message(summary, if failed { 0x10 } else { 0x40 });
+        message(summary, kind);
     }
 
     /// Called twice a second: shows the running operation's progress.
@@ -1416,6 +1423,10 @@ mod ui {
             let r = self.field(Rect::new(x, y, wd, ht));
             let h = self.put("EDIT", "", 4 | 0x40 | 0x800 | 0x20_0000 | 0x1_0000, r.inset(px(8), px(4)), id, false);
             style::field(h);
+            // An edit box stops taking text at 30,000 characters and says nothing: the
+            // reasons for failed files must all fit. EM_SETLIMITTEXT.
+            // SAFETY: the control just created.
+            unsafe { SendMessageW(h, 0xC5, 4 << 20, 0) };
         }
     }
 

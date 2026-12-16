@@ -97,6 +97,16 @@ impl Fs {
         }
     }
 
+    /// Whether a cluster belongs to something that exists now. FAT32 says so in the
+    /// table, exFAT in its bitmap (a live exFAT file need not have a table entry).
+    fn taken(&self, cluster: u32, bits: &[u8]) -> bool {
+        if !self.exfat {
+            return self.table[cluster as usize] != 0;
+        }
+        let at = (cluster - 2) as usize;
+        bits.get(at / 8).is_some_and(|byte| byte >> (at % 8) & 1 != 0)
+    }
+
     fn valid(&self, cluster: u32) -> bool {
         cluster >= 2 && u64::from(cluster) < self.count + 2
     }
@@ -379,12 +389,48 @@ struct Walk {
     fs: Fs,
     bits: Vec<u8>,
     seen: HashSet<u32>,
+    /// Deleted folders met in live ones, with the path to them. They are searched only
+    /// once every live folder has been, so a live folder that reuses a deleted folder's
+    /// cluster is never mistaken for it, whatever order the entries are in.
+    later: Vec<(Vec<String>, Entry)>,
+    /// The clusters of the live folders, once all of them are known.
+    live: HashSet<u32>,
     files: Vec<Deleted>,
     data: Vec<Data>,
     gaps: Gaps,
 }
 
 impl Walk {
+    /// Searches a folder, once per cluster.
+    fn enter<R: Read + Seek>(
+        &mut self,
+        source: &mut R,
+        e: Entry,
+        path: &mut Vec<String>,
+        deleted: bool,
+    ) {
+        if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
+            let inner = Entry { deleted, ..e };
+            let bytes = self.fs.directory(source, &inner, &mut self.gaps);
+            path.push(inner.name);
+            self.visit(source, &bytes, path, deleted);
+            path.pop();
+        }
+    }
+
+    /// A deleted folder whose place now belongs to something else is gone. The live
+    /// folders are known by then, so this holds even where the allocation map could not
+    /// be read.
+    fn enter_deleted<R: Read + Seek>(&mut self, source: &mut R, e: Entry, path: &mut Vec<String>) {
+        if self.fs.valid(e.first)
+            && (self.live.contains(&e.first) || self.fs.taken(e.first, &self.bits))
+        {
+            self.gaps.reused += 1;
+            return;
+        }
+        self.enter(source, e, path, true);
+    }
+
     fn visit<R: Read + Seek>(
         &mut self,
         source: &mut R,
@@ -400,12 +446,12 @@ impl Walk {
         for e in entries {
             let deleted = e.deleted || inside_deleted;
             if e.directory {
-                if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
-                    let inner = Entry { deleted, ..e };
-                    let bytes = self.fs.directory(source, &inner, &mut self.gaps);
-                    path.push(inner.name);
-                    self.visit(source, &bytes, path, deleted);
-                    path.pop();
+                if !deleted {
+                    self.enter(source, e, path, false);
+                } else if inside_deleted {
+                    self.enter_deleted(source, e, path);
+                } else {
+                    self.later.push((path.clone(), e));
                 }
             } else if deleted {
                 let clusters = e.size.div_ceil(self.fs.cluster);
@@ -476,8 +522,14 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         files: Vec::new(),
         data: Vec::new(),
         gaps,
+        later: Vec::new(),
+        live: HashSet::new(),
     };
     walk.visit(source, &bytes, &mut Vec::new(), false);
+    walk.live = walk.seen.clone();
+    for (mut path, e) in std::mem::take(&mut walk.later) {
+        walk.enter_deleted(source, e, &mut path);
+    }
     let mut warnings = Vec::new();
     if (walk.bits.len() as u64) < walk.fs.count.div_ceil(8) {
         warnings.push("The allocation bitmap could not be read, so reuse of the files' space is not known.".into());
@@ -487,7 +539,7 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     }
     if walk.gaps.reused > 0 {
         warnings.push(format!(
-            "{} deleted folders have had their place used for something else, so the files that were in them are no longer recorded.",
+            "{} deleted folders have had their place used for something else, so files deleted from them are not listed there. A folder that was only moved or renamed is searched under its new place.",
             walk.gaps.reused
         ));
     }
@@ -664,6 +716,63 @@ mod tests {
             assert!(listing.files.is_empty());
             assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
         }
+    }
+
+    #[test]
+    fn a_live_folder_that_took_a_deleted_folders_place_is_still_searched() {
+        // The deleted and the live entry name the same cluster, in either order.
+        for deleted_first in [true, false] {
+            let mut image = fat32();
+            let (old, new) = if deleted_first { (0, 32) } else { (32, 0) };
+            put(&mut image, 2 * CLUSTER + old, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+            put(&mut image, 2 * CLUSTER + new, &short(b"NEW        ", 0x10, 3, 0));
+            put(&mut image, CLUSTER + 3 * 4, &0x0FFF_FFFFu32.to_le_bytes());
+            put(&mut image, 3 * CLUSTER, &short(b"\xE5NE     BIN", 0x20, 9, 10));
+            let listing = list(&mut Cursor::new(image)).unwrap();
+            let found: Vec<_> = listing
+                .files
+                .iter()
+                .map(|f| (f.folder.as_str(), f.name.as_str()))
+                .collect();
+            assert_eq!(found, [("NEW", "_NE.BIN")], "deleted first: {deleted_first}");
+            assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
+        }
+    }
+
+    #[test]
+    fn a_live_looking_entry_in_a_deleted_folder_is_not_read_from_reused_space() {
+        // "Parent" was deleted; the entry for "Child" inside it was never marked. The
+        // child's cluster now belongs to a live file, whose bytes look like a folder.
+        let mut image = exfat();
+        image[2 * CLUSTER] = 0b0001_0000; // the bitmap: cluster 6 is taken
+        set(&mut image, 3 * CLUSTER + 32, "Parent", true, true, 5, 512);
+        set(&mut image, 5 * CLUSTER, "Child", true, true, 6, 512);
+        image[5 * CLUSTER] = 0x85;
+        set(&mut image, 6 * CLUSTER, "ghost.jpg", false, true, 8, 10);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        let names: Vec<_> = listing.files.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.is_empty(), "listed from another file's data: {names:?}");
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
+    }
+
+    #[test]
+    fn without_the_exfat_bitmap_a_live_folder_is_still_not_hidden_by_a_deleted_one() {
+        let mut image = exfat();
+        image[3 * CLUSTER] = 0x01; // no bitmap entry: nothing says which clusters are taken
+        // The deleted entry comes first and names the cluster the live folder uses now.
+        set(&mut image, 3 * CLUSTER + 32, "Old", true, true, 6, 512);
+        set(&mut image, 3 * CLUSTER + 128, "New", true, true, 6, 512);
+        image[3 * CLUSTER + 128] = 0x85;
+        set(&mut image, 6 * CLUSTER, "a.jpg", false, true, 8, 10);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        let found: Vec<_> = listing
+            .files
+            .iter()
+            .map(|f| (f.folder.as_str(), f.name.as_str(), f.condition))
+            .collect();
+        assert_eq!(found, [("New", "a.jpg", "unknown")]);
+        assert!(listing.warnings.iter().any(|w| w.contains("bitmap")));
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
     }
 
     #[test]

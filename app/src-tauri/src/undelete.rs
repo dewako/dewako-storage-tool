@@ -591,6 +591,35 @@ fn create_unique(folder: &Path, name: &str) -> io::Result<(File, PathBuf)> {
     Err(bad("Too many files share this name."))
 }
 
+/// Where a recovered file is written.
+trait Destination: Write {
+    /// Returns only once the drive has confirmed the data is stored.
+    fn persist(&mut self) -> io::Result<()>;
+}
+
+impl Destination for File {
+    fn persist(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
+/// Copies a file's content and has it confirmed. "Saved" must mean on the disk: a
+/// recovery stick is often unplugged or powered off straight afterwards.
+fn write_out<R: Read + Seek, W: Destination>(
+    source: &mut R,
+    volume: Volume,
+    data: &Data,
+    target: &mut W,
+) -> io::Result<()> {
+    copy_data(source, volume, data, target)?;
+    target.persist().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("the destination did not confirm the write: {e}"),
+        )
+    })
+}
+
 /// Copies one deleted file into `output`, keeping its folder path.
 fn restore<R: Read + Seek>(
     source: &mut R,
@@ -608,14 +637,19 @@ fn restore<R: Read + Seek>(
     );
     std::fs::create_dir_all(&folder)?;
     let (mut target, path) = create_unique(&folder, &safe_name(&file.name))?;
-    // "Saved" must mean on the disk: a recovery stick is often unplugged or powered off
-    // straight afterwards.
-    let result = copy_data(source, volume, data, &mut target).and_then(|()| target.sync_all());
-    if result.is_err() {
-        drop(target);
-        let _ = std::fs::remove_file(path);
+    let result = write_out(source, volume, data, &mut target);
+    let Err(e) = result else {
+        return Ok(());
+    };
+    drop(target);
+    // Nothing that was not saved whole stays behind looking like a recovered file.
+    match std::fs::remove_file(&path) {
+        Ok(()) => Err(e),
+        Err(_) => Err(io::Error::new(
+            e.kind(),
+            format!("{e}. An incomplete file may be left at {}", path.display()),
+        )),
     }
-    result
 }
 
 struct Last {
@@ -1017,6 +1051,49 @@ mod tests {
         torn[510] ^= 1;
         let listing = list(&mut Cursor::new(volume_with(vec![(9, torn)]))).unwrap();
         assert!(listing.warnings.iter().any(|w| w.starts_with("1 file records are damaged")));
+    }
+
+    /// Takes every byte, then fails to confirm it, as a drive that was pulled out does.
+    struct Unconfirmed(Vec<u8>);
+    impl Write for Unconfirmed {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Destination for Unconfirmed {
+        fn persist(&mut self) -> io::Result<()> {
+            Err(io::Error::other("the device is gone"))
+        }
+    }
+
+    #[test]
+    fn a_write_the_destination_does_not_confirm_is_a_failure() {
+        let mut source = Cursor::new(image());
+        let listing = list(&mut source).unwrap();
+        let mut target = Unconfirmed(Vec::new());
+        let error = write_out(&mut source, listing.volume, &listing.data[0], &mut target).unwrap_err();
+        assert_eq!(target.0, b"hello");
+        assert_eq!(
+            error.to_string(),
+            "the destination did not confirm the write: the device is gone"
+        );
+    }
+
+    #[test]
+    fn a_file_that_was_not_saved_whole_is_removed() {
+        let mut source = Cursor::new(image());
+        let mut listing = list(&mut source).unwrap();
+        listing.data[0].unreadable = true;
+        let out = std::env::temp_dir().join(format!("dewako unsaved {}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        let result = restore(&mut source, listing.volume, &listing.files[0], &listing.data[0], &out);
+        let left = std::fs::read_dir(out.join("Photos")).unwrap().count();
+        std::fs::remove_dir_all(&out).unwrap();
+        assert!(result.is_err());
+        assert_eq!(left, 0);
     }
 
     #[test]
