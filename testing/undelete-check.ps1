@@ -5,6 +5,7 @@
 param([string]$Work = (Join-Path $env:TEMP "dewako-undelete-check"))
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. "$PSScriptRoot\wait-volume.ps1"
 if (Test-Path $Work) { throw "$Work already exists. Delete it or pass -Work." }
 New-Item -ItemType Directory $Work | Out-Null
 $random = [Random]::new(1)
@@ -63,15 +64,7 @@ foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
         Dismount-VHD -Path $vhd
         $before = (Get-FileHash $vhd).Hash
         $disk = Mount-VHD -Path $vhd -ReadOnly -Passthru | Get-Disk
-        Start-Sleep 3
-        $part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -eq 'Basic'
-        if (-not [char]::IsLetter($part.DriveLetter)) {
-            $part | Add-PartitionAccessPath -AssignDriveLetter
-            Start-Sleep 2
-            $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber
-        }
-        $letter = $part.DriveLetter
-        if (-not [char]::IsLetter($letter)) { throw "No drive letter for the read-only $fs volume." }
+        $letter = Wait-BasicVolume -DiskNumber $disk.Number
 
         $out = New-Item -ItemType Directory (Join-Path $Work "$fs-out")
         $env:DEWAKO_CHECK_VOLUME = "$letter"

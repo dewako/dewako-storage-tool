@@ -27,19 +27,23 @@ const REASONS: usize = 200;
 /// only when some were saved, and only the reasons that are actually listed.
 fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> String {
     let mut text = String::from(if stopped { "Stopped. " } else { "" });
-    if saved == 0 {
-        text += "No files were saved.";
-    } else {
-        text += &format!("{saved} files were saved to {folder}.");
+    match saved {
+        0 => text += "No files were saved.",
+        1 => text += &format!("1 file was saved to {folder}."),
+        _ => text += &format!("{saved} files were saved to {folder}."),
     }
     if failed > REASONS {
         text += &format!(" {failed} could not be recovered (the log gives the reasons for the first {REASONS}).");
     } else if failed > 0 {
         text += &format!(" {failed} could not be recovered (the log says why).");
     }
-    if saved > 0 {
-        text += if failed > 0 { " Open the saved files to check their content." } else { " Open them to check their content." };
-    }
+    text += match (saved, failed) {
+        (0, _) => "",
+        (1, 0) => " Open it to check its content.",
+        (1, _) => " Open the saved file to check its content.",
+        (_, 0) => " Open them to check their content.",
+        _ => " Open the saved files to check their content.",
+    };
     text
 }
 
@@ -269,6 +273,9 @@ mod tests {
             (0, 2, false, 0x10, "No files were saved. 2 could not be recovered (the log says why)."),
             (3, 2, false, 0x30, "3 files were saved to F:\\x. 2 could not be recovered (the log says why). Open the saved files to check their content."),
             (3, 0, false, 0x40, "3 files were saved to F:\\x. Open them to check their content."),
+            (1, 0, false, 0x40, "1 file was saved to F:\\x. Open it to check its content."),
+            (1, 2, false, 0x30, "1 file was saved to F:\\x. 2 could not be recovered (the log says why). Open the saved file to check its content."),
+            (1, 0, true, 0x30, "Stopped. 1 file was saved to F:\\x. Open it to check its content."),
             (0, 0, true, 0x10, "Stopped. No files were saved."),
             (0, 4, true, 0x10, "Stopped. No files were saved. 4 could not be recovered (the log says why)."),
             (3, 0, true, 0x30, "Stopped. 3 files were saved to F:\\x. Open them to check their content."),
