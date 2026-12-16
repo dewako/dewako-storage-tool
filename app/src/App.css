@@ -2,16 +2,18 @@
    Graphite surfaces. Acid green: selection and good health. Golden yellow: actions, amounts and cautions.
    Violet stays with the Dewako chevron and the temperature line.
    --lime and --gold are fills; --good and --warn are the same hues dark enough to read as text. */
-:root{--side:#f4f4f5;--bg:#fafafa;--card:#fff;--raised:#ebebed;--line:rgb(23 23 23/.1);--ink:#171717;--ink2:#525252;--muted:#66666b;
-  --accent:#7a3fd0;--lime:#9bd300;--gold:#f5b400;--on-fill:#1d1500;--good:#4a6b00;--warn:#855c00;--crit:#c62828;--series:var(--good);
-  --speed-read:var(--good);--speed-write:var(--warn);color-scheme:light}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:#0f0f10;--bg:#141415;--card:#19191b;--raised:#232325;--line:rgb(237 237 237/.09);--ink:#ededed;--ink2:#a1a1a6;--muted:#8e8e94;
-  --accent:#a974f5;--lime:#b6f500;--gold:#ffc21a;--good:#b6f500;--warn:#ffc21a;--crit:#e5484d;color-scheme:dark}}
-:root[data-theme=dark]{--side:#0f0f10;--bg:#141415;--card:#19191b;--raised:#232325;--line:rgb(237 237 237/.09);--ink:#ededed;--ink2:#a1a1a6;--muted:#8e8e94;
-  --accent:#a974f5;--lime:#b6f500;--gold:#ffc21a;--good:#b6f500;--warn:#ffc21a;--crit:#e5484d;color-scheme:dark}
+:root{--side:oklch(96.7% .001 286);--bg:oklch(98.5% 0 0);--card:oklch(100% 0 0);--raised:oklch(94% .003 286);--line:oklch(20% 0 0/.1);--ink:oklch(20.5% 0 0);--ink2:oklch(44% 0 0);--muted:oklch(51% .006 286);
+  --accent:oklch(52% .2 300);--lime:oklch(80% .2 125);--gold:oklch(81% .165 80);--on-fill:oklch(22% .04 90);--good:oklch(48% .12 128);--warn:oklch(50% .1 80);--crit:oklch(53% .19 27);--series:var(--good);
+  --bar-track:214,216,226;--bar-glow:150,166,200;--top-light:transparent;--speed-read:var(--good);--speed-write:var(--warn);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:oklch(17% .002 286);--bg:oklch(19.5% .002 286);--card:oklch(22% .003 286);--raised:oklch(26% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(71% .008 286);--muted:oklch(65% .009 286);
+  --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
+  --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}}
+:root[data-theme=dark]{--side:oklch(17% .002 286);--bg:oklch(19.5% .002 286);--card:oklch(22% .003 286);--raised:oklch(26% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(71% .008 286);--muted:oklch(65% .009 286);
+  --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
+  --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}
 *{box-sizing:border-box;margin:0}
 body{font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-.shell{display:flex;height:100vh}
+.shell{display:flex;height:100vh;height:100dvh}
 
 /* Sidebar: the tools, grouped. */
 aside{width:232px;flex:none;overflow:auto;background:var(--side);border-right:1px solid var(--line);padding:16px 12px 12px;display:flex;flex-direction:column}
@@ -31,9 +33,18 @@ aside nav button.on{background:var(--raised);color:var(--ink);box-shadow:inset 3
 aside nav button.on .icon{color:var(--good)}
 aside nav em{margin-left:auto;font-style:normal;font-size:12px;color:var(--warn)}
 .foot{margin-top:auto;padding:16px 8px 0;display:flex;flex-direction:column;gap:8px}
-.foot select{width:100%}
-.foot .credit{border:0;background:none;padding:0;font-size:12px;color:var(--muted)}
-.foot .credit:hover{color:var(--ink)}
+/* The light and dark switch. The sun and moon trade places through a blur. */
+.foot .mode{display:flex;align-items:center;gap:10px;height:32px;padding:0 0;border:0;background:none;color:var(--ink2)}
+.foot .mode:hover:enabled{background:none;color:var(--ink)}
+.swap{display:grid;width:16px;height:16px}
+.swap .icon{grid-area:1/1;transition:opacity .2s,filter .2s,transform .2s}
+.swap .icon:nth-child(1){opacity:1}
+.swap .icon:nth-child(2),.mode[aria-checked=true] .swap .icon:nth-child(1){opacity:0;filter:blur(4px);transform:scale(.6)}
+.mode[aria-checked=true] .swap .icon:nth-child(2){opacity:1;filter:none;transform:none}
+.knob{margin-left:auto;position:relative;width:36px;height:20px;border-radius:10px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);transition:background-color .2s}
+.knob::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:var(--ink2);transition:transform .2s,background-color .2s}
+.mode[aria-checked=true] .knob{background:var(--lime)}
+.mode[aria-checked=true] .knob::after{transform:translateX(16px);background:var(--on-fill)}
 @media (max-height:760px){aside nav button{height:28px}aside h3{padding-top:8px}}
 .icon{width:16px;height:16px;flex:none;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 
@@ -58,7 +69,7 @@ button:hover:enabled{background:color-mix(in srgb,var(--raised) 85%,var(--ink))}
 button:active:enabled{transform:scale(.98)}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button.on{border-color:var(--lime)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;overflow-x:auto;flex:none}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:inset 0 1px 0 var(--top-light);padding:16px 20px;overflow-x:auto;flex:none}
 
 /* Overview: one bright element, the health readout. */
 .health{display:flex;gap:32px;align-items:center;padding:24px}
@@ -78,9 +89,12 @@ button.on{border-color:var(--lime)}
 @media (max-width:1000px){.two{grid-template-columns:1fr}}
 .vol{margin-top:12px}
 .vol small{font-size:12px}
-.vol .bar{margin-top:4px}
+.vol .pixbar{margin-top:4px}
 
-.bar{display:block;height:4px;border-radius:2px;background:var(--raised);margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--gold)}
+/* The pixel progress bar: the canvas reaches above the pill so sparks have somewhere to go. */
+.pixbar{display:block;position:relative;height:10px;margin-top:8px;pointer-events:none}
+.pixbar.task{height:18px;margin:10px 0 6px}
+.pixbar canvas{position:absolute;left:0;top:-24px;width:100%}
 svg{width:100%;height:auto;display:block}svg text{fill:var(--muted);font-size:11px}
 svg.icon{display:inline-block;width:16px;height:16px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left}
@@ -291,3 +305,15 @@ button.link, button.link:hover:enabled { border: 0; padding: 0; background: none
 
 .toast { position: fixed; z-index: 30; right: 16px; bottom: 16px; pointer-events: none; }
 .toast span { display: block; padding: 10px 16px; border-radius: 10px; background: var(--raised); border: 1px solid var(--lime); }
+
+/* Masked edges: scrolling strips fade out where there is more to see. */
+.drives{padding-right:48px;mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+.job-log,.file-list,.tree{padding-bottom:24px;mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
+/* Menus and dialogs: deeper shadow in the dark, inner corners matched to outer ones. */
+.menu{max-height:calc(100dvh - 16px);border-radius:12px;padding:4px;box-shadow:0 12px 32px oklch(0% 0 0/.35),inset 0 1px 0 var(--top-light)}
+.menu button{border-radius:8px}
+dialog.popup{max-height:90dvh;border-radius:16px;box-shadow:0 24px 64px oklch(0% 0 0/.45),inset 0 1px 0 var(--top-light)}
+/* OKLCH gradients, multiplied on light surfaces so the tint keeps its depth. */
+aside nav button.on,.drives button.on{background:linear-gradient(90deg in oklch,color-mix(in oklab,var(--lime) 16%,transparent),transparent),var(--raised)}
+@media (prefers-color-scheme:light){:root:not([data-theme=dark]) :is(aside nav button.on,.drives button.on){background:linear-gradient(90deg in oklch,oklch(80% .2 125/.22),transparent),var(--raised);background-blend-mode:multiply}}
+:root[data-theme=light] :is(aside nav button.on,.drives button.on){background:linear-gradient(90deg in oklch,oklch(80% .2 125/.22),transparent),var(--raised);background-blend-mode:multiply}

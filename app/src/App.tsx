@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import logoDark from "./assets/dewako-on-dark.svg";
@@ -5,7 +6,6 @@ import logoLight from "./assets/dewako-on-light.svg";
 import Icon, { IconName } from "./icons";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { identity, useIdentity } from "./identity";
@@ -146,9 +146,7 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
             ? `Running${t.remaining != null ? `, ${t.remaining}% remaining` : ""} · ${clock(testSeconds)} so far.`
             : t.status ? `Last status: ${t.status}.` : "No test is running."}
         </div>
-        {t.running && t.remaining != null && (
-          <div className="bar"><i style={{ width: `${100 - t.remaining}%` }} /></div>
-        )}
+        {t.running && <PixelBar task live value={t.remaining != null ? 100 - t.remaining : null} label="Self-test" />}
         {message && <small>{message}</small>}
       </div>
       <div className="card">
@@ -238,7 +236,7 @@ function Tile({ label, value, fill }: { label: string; value: string; fill?: num
     <div className="card stat">
       <span>{label}</span>
       <div className="val">{value}</div>
-      {fill !== undefined && <div className="bar"><i style={{ width: `${Math.min(100, fill)}%` }} /></div>}
+      {fill !== undefined && <PixelBar value={fill} label={`${label} used`} />}
     </div>
   );
 }
@@ -414,7 +412,7 @@ function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading;
             <div className="vol" key={v.letter}>
               <span>{v.letter} {v.label}</span>
               <small>{size(v.free)} free of {size(v.size)}</small>
-              <span className="bar"><i style={{ width: `${((v.size - v.free) / v.size) * 100}%` }} /></span>
+              <PixelBar value={((v.size - v.free) / v.size) * 100} label={`${v.letter} used space`} />
             </div>
           )) : <small>No volumes with a drive letter.</small>}
         </div>
@@ -480,13 +478,24 @@ const GROUPS: [string, number[]][] = [["Drive", [0, 1, 2, 3, 8, 7]], ["Protect",
 /** Tabs that work on the chosen drive, so they show the drive strip. The others list disks themselves. */
 const PER_DRIVE = [0, 1, 2, 3, 5, 6, 7, 8];
 
-const AUTHOR_PAGE = "https://www.facebook.com/shuaibquli";
-
-function Credit() {
+/** Light or dark, as one switch. Until it is used, the app follows Windows. */
+function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string) => void }) {
+  const [system, setSystem] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    const query = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => setSystem(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  const dark = theme === "system" ? system : theme === "dark";
   return (
-    <button type="button" className="credit" title="Visit Shuaib Hunzai on Facebook"
-      onClick={() => openUrl(AUTHOR_PAGE).catch(console.error)}>
-      by Shuaib Hunzai
+    <button type="button" role="switch" aria-checked={dark} className="mode" onClick={() => onChange(dark ? "light" : "dark")}>
+      <span className="swap" aria-hidden="true">
+        <Icon name="sun" />
+        <Icon name="moon" />
+      </span>
+      Dark mode
+      <span className="knob" aria-hidden="true" />
     </button>
   );
 }
@@ -656,15 +665,7 @@ export default function App() {
           ))}
         </nav>
         <div className="foot">
-          <label className="theme">
-            Theme
-            <select value={theme} onChange={(e) => setTheme(e.currentTarget.value)}>
-              <option value="system">Same as Windows</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
-          <Credit />
+          <ThemeSwitch theme={theme} onChange={setTheme} />
         </div>
       </aside>
       <div className="page">

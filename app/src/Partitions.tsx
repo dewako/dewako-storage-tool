@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
@@ -125,9 +126,7 @@ function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
   const percent = done ? 100 : Math.floor(95 * (1 - Math.exp(-seconds / 20)));
   return (
     <div>
-      <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-        <i style={{ width: `${percent}%`, background: "var(--series, #4a63d8)" }} />
-      </div>
+      <PixelBar task live={!done} value={percent} label="Partition operation" />
       <small>
         {done ? "100%" : step ? `${step.step}… ${step.seconds} s` : `About ${percent}% (estimated)`}
         {!done && ` · ${clock(seconds)} so far`}
@@ -543,7 +542,7 @@ export default function Partitions() {
                     {used != null && <small>Used {gb(used)} ({share(used, bytes)})</small>}
                     {bytes !== p.size && <small><b>New size: {share(bytes, p.size)} of {gb(p.size)}</b></small>}
                     {used != null && (
-                      <div className="bar"><i style={{ width: share(Math.min(used, bytes), bytes) }} /></div>
+                      <PixelBar value={(100 * Math.min(used, bytes)) / bytes} label="Used space" />
                     )}
                   </button>
                   {resizable && (

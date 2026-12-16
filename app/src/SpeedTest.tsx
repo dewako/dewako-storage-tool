@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
@@ -351,7 +352,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
               <>
                 <b>{live.phase}</b>
                 {live.tests > 0 && <small>Step {Math.min(live.test + 1, live.tests)} of {live.tests} · {live.target} · {clock(testSeconds)} so far</small>}
-                <div className="bar"><i style={{ width: `${(100 * live.test) / Math.max(1, live.tests)}%` }} /></div>
+                <PixelBar task live value={live.tests > 0 ? (100 * live.test) / live.tests : null} label="Speed test" />
                 <Trace samples={live.samples} write={live.write} />
               </>
             ) : saved ? (

@@ -1,7 +1,8 @@
+import PixelBar from "./PixelBar";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
-import { MIB, firstFit, gaps, mb, share, size, swap, type Span } from "./planMath";
+import { MIB, firstFit, gaps, mb, size, swap, type Span } from "./planMath";
 
 // ---- Shapes the backend sends (src-tauri/src/storage). ----
 
@@ -194,7 +195,7 @@ export function RunStatus({ s }: { s: Status }) {
       {s.running && <small>{s.stage}</small>}
       {s.running && p && (
         <>
-          <div className="bar"><i style={{ width: share(p.done, p.total) }} /></div>
+          <PixelBar task live value={p.total > 0 ? (100 * p.done) / p.total : null} label="Plan progress" />
           <small>
             {p.phase === "verifying" ? "Verifying" : "Copying"} {size(p.done)} of {size(p.total)}
             {p.bytes_per_second > 0 && ` · ${(p.bytes_per_second / MIB).toFixed(0)} MB/s · chunks of ${size(p.chunk)}`}

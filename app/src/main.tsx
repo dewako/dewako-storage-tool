@@ -16,10 +16,9 @@ function replay(box: Element) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   // The Partitions tab stays still: no refilling bars or counting numbers there.
   if (box.closest(".shell.still")) return;
-  const timing = { duration: 900, easing: "ease-out" };
-  // Only the starting point is given, so each one ends at its real level.
-  box.querySelectorAll(".bar i").forEach((bar) => bar.animate([{ width: "0%", offset: 0 }], timing));
-  if (box.querySelector(".bar i")) countUp(box, timing.duration);
+  const bars = box.querySelectorAll(".pixbar:not(.task)");
+  bars.forEach((bar) => bar.dispatchEvent(new Event("replay")));
+  if (bars.length) countUp(box, 900);
 }
 
 // The real text of each number being counted, and the last frame written over it.
