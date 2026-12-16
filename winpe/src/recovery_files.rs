@@ -23,14 +23,33 @@ pub(super) struct Found {
 /// Reasons shown for files that were not recovered; the log box cannot take thousands.
 const REASONS: usize = 200;
 
-/// What to say after a recovery. It only promises the reasons that are actually shown.
+/// What to say after a recovery. It only promises what exists: saved files to open
+/// only when some were saved, and only the reasons that are actually listed.
 fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> String {
-    let stopped = if stopped { "Stopped. " } else { "" };
-    let start = format!("{stopped}{saved} files were saved to {folder}.");
-    match failed {
-        0 => format!("{start} Open them to check their content."),
-        n if n <= REASONS => format!("{start} {n} could not be recovered (the lines below say why). Open the saved files to check their content."),
-        n => format!("{start} {n} could not be recovered (the reasons for the first {REASONS} are listed below). Open the saved files to check their content."),
+    let mut text = String::from(if stopped { "Stopped. " } else { "" });
+    if saved == 0 {
+        text += "No files were saved.";
+    } else {
+        text += &format!("{saved} files were saved to {folder}.");
+    }
+    if failed > REASONS {
+        text += &format!(" {failed} could not be recovered (the reasons for the first {REASONS} are listed below).");
+    } else if failed > 0 {
+        text += &format!(" {failed} could not be recovered (the lines below say why).");
+    }
+    if saved > 0 {
+        text += if failed > 0 { " Open the saved files to check their content." } else { " Open them to check their content." };
+    }
+    text
+}
+
+/// How a recovery ended, as `message` shows it: 0x10 nothing was recovered, 0x30 only
+/// part of what was asked, 0x40 all of it.
+fn restored_kind(saved: u64, failed: usize, stopped: bool) -> u32 {
+    match saved {
+        0 => 0x10,
+        _ if failed > 0 || stopped => 0x30,
+        _ => 0x40,
     }
 }
 
@@ -218,8 +237,9 @@ pub(super) fn tick() {
                 log(&format!("  not recovered: {}", f.as_str().unwrap_or("")));
             }
             let saved = r["saved"].as_u64().unwrap_or(0);
-            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), r["stopped"] == true);
-            end(&summary, saved == 0);
+            let stopped = r["stopped"] == true;
+            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), stopped);
+            finish(&summary, restored_kind(saved, failed.len(), stopped));
         }
         Err(e) => end(&format!("It failed: {e}"), true),
     }
@@ -241,13 +261,30 @@ mod tests {
         assert!(v[0].2.contains("free") && v[0].2.contains("Inside"));
     }
 
+    /// (saved, failed, stopped) with the whole summary and the status each must give.
+    #[test]
+    fn every_way_a_recovery_can_end_is_described_and_marked_truthfully() {
+        let cases = [
+            (0, 0, false, 0x10, "No files were saved."),
+            (0, 2, false, 0x10, "No files were saved. 2 could not be recovered (the lines below say why)."),
+            (3, 2, false, 0x30, "3 files were saved to F:\\x. 2 could not be recovered (the lines below say why). Open the saved files to check their content."),
+            (3, 0, false, 0x40, "3 files were saved to F:\\x. Open them to check their content."),
+            (0, 0, true, 0x10, "Stopped. No files were saved."),
+            (0, 4, true, 0x10, "Stopped. No files were saved. 4 could not be recovered (the lines below say why)."),
+            (3, 0, true, 0x30, "Stopped. 3 files were saved to F:\\x. Open them to check their content."),
+        ];
+        for (saved, failed, stopped, kind, text) in cases {
+            assert_eq!(restored_summary(saved, "F:\\x", failed, stopped), text, "{saved} {failed} {stopped}");
+            assert_eq!(restored_kind(saved, failed, stopped), kind, "{saved} {failed} {stopped}");
+        }
+    }
+
     #[test]
     fn the_summary_only_promises_the_reasons_it_shows() {
-        let say = |failed| restored_summary(3, "F:\\x", failed, false);
-        assert!(!say(0).contains("could not"));
-        assert!(say(200).contains("200 could not be recovered (the lines below say why)"));
-        assert!(say(201).contains("201 could not be recovered (the reasons for the first 200 are listed below)"));
-        assert!(restored_summary(0, "F:\\x", 1, true).starts_with("Stopped. 0 files"));
+        let say = |saved, failed| restored_summary(saved, "F:\\x", failed, false);
+        assert!(say(3, 200).contains("200 could not be recovered (the lines below say why)"));
+        assert!(say(3, 201).contains("201 could not be recovered (the reasons for the first 200 are listed below)"));
+        assert!(!say(0, 201).contains("Open"));
     }
 
     #[test]
