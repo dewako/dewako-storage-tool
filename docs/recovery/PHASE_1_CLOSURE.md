@@ -327,6 +327,22 @@ The source disk file was byte-identical before and after the VM session.
 
 **Still plural for one:** the engine's warnings ("1 deleted folders have had…", "1 folder entries point at…", "1 file records are damaged" and the like) and the desktop screen's counts.
 
+### Third review round (supersedes the test results and ISO above)
+
+The review bot's three comments on `20f486e`, fixed in `3a7ff9c`. These corrections are on pull request #2 only; none of them is in pull request #1 or on `main`.
+
+| Finding | Correction |
+|---|---|
+| The line above the list read "1 matches" and "2 match" | "1 match", "0 matches", "2 matches"; unit tests for 0, 1 and several |
+| The wait tests replaced `Test-Path`, so the drive-path check always passed | No replacement: the pretend volume takes a drive letter that exists, or one that does not. New case for a missing path; with the check removed from `wait-volume.ps1`, that case (only) fails |
+| The late-volume case expected exactly 9 polls | It asserts the returned letter, that the volume was waited for, and the time limit |
+
+Local results at `3a7ff9c`: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 22 passed, 1 ignored; Node 32 passed; front-end build passed; 8 of 8 wait tests (still run by hand, not by CI); `testing/undelete-check.ps1` on read-only attached volumes: NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good". No recovery code and no source-volume handling changed.
+
+**ISO from `3a7ff9c`**, SHA-256 `e0f347ed512a9b958c2e2c700beafbddb9e11b8d1fdeb77b2204c66343a3abc3`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: the line above the list read "1 deleted file is still recorded on C:, 1 match.", then on another volume "3 matches", "1 match" (filtered) and "0 matches" (filtered); recovering the three files ended "Done", 3 saved. The source disk file was byte-identical afterwards. The recovered files' contents were **not** compared in this session (the destination disk had no drive letter when reopened and was then deleted), and the other VM cases above were not repeated.
+
+`main` has moved since this branch started (Windows app screens, `app/src` only; no file in common). The figures above are for the branch alone.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
