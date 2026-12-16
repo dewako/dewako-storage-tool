@@ -467,7 +467,7 @@ export default function Partitions() {
       {caps && <CapabilityTable onClose={() => setCaps(false)} />}
       {message && <div className="card">{message}</div>}
       {disks.map((d) => (
-        <div className="card" key={d.number} data-drive={d.number % 5}>
+        <div className="card" key={d.number}>
           <h2>
             Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
             {d.system && " · Windows disk"}
@@ -494,7 +494,7 @@ export default function Partitions() {
           )}
           {d.slow && (
             <small>
-              ⏳ This drive is answering slowly, so this is its last known layout, including changes made here.
+              This drive is answering slowly, so this is its last known layout, including changes made here.
               It is read again every few seconds.
             </small>
           )}
@@ -543,7 +543,7 @@ export default function Partitions() {
                     {used != null && <small>Used {gb(used)} ({share(used, bytes)})</small>}
                     {bytes !== p.size && <small><b>New size: {share(bytes, p.size)} of {gb(p.size)}</b></small>}
                     {used != null && (
-                      <div className="bar"><i style={{ width: share(Math.min(used, bytes), bytes), background: "var(--series)" }} /></div>
+                      <div className="bar"><i style={{ width: share(Math.min(used, bytes), bytes) }} /></div>
                     )}
                   </button>
                   {resizable && (

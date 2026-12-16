@@ -151,7 +151,7 @@ export function JobPanel({ job, kinds }: { job: Job | null; kinds: string[] }) {
       </div>
       <div>{job.stage}{job.running && pct !== null && ` — ${pct.toFixed(1)}%`}</div>
       {job.running && (
-        <span className="bar"><i style={{ width: `${pct ?? 0}%`, background: "var(--series)" }} /></span>
+        <span className="bar"><i style={{ width: `${pct ?? 0}%` }} /></span>
       )}
       <small>
         {job.total > 0 && `${mb(job.done)} of ${mb(job.total)}`}

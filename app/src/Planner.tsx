@@ -85,7 +85,7 @@ function Severity({ issues }: { issues: Issue[] }) {
   return (
     <ul className="issues">
       {issues.map((i, n) => (
-        <li key={n} className={`sev-${i.severity}`}>{i.severity === "error" ? "⛔" : i.severity === "warning" ? "⚠" : "ℹ"} {i.message}</li>
+        <li key={n} className={`sev-${i.severity}`}>{i.severity === "error" ? "✕" : i.severity === "warning" ? "⚠" : "ℹ"} {i.message}</li>
       ))}
     </ul>
   );
@@ -163,7 +163,7 @@ function AnalysisView({ a }: { a: Analysis }) {
         <tbody>
           {[...a.partitions].sort((x, y) => x.entry.offset - y.entry.offset).map((p) => (
             <tr key={p.entry.offset}>
-              <td>{p.letter ? `${p.letter}: ` : ""}{p.label || p.entry.kind}{p.locked ? " 🔒" : ""}</td>
+              <td>{p.letter ? `${p.letter}: ` : ""}{p.label || p.entry.kind}{p.locked ? " (locked)" : ""}</td>
               <td>{Math.round(p.entry.offset / MIB)} MB</td>
               <td>{size(p.entry.length)}</td>
               <td title={p.capabilities.map((c) => `${c.level === "supported" ? "✓" : "✗"} ${c.capability}: ${c.how}`).join("\n")}>
@@ -194,7 +194,7 @@ export function RunStatus({ s }: { s: Status }) {
       {s.running && <small>{s.stage}</small>}
       {s.running && p && (
         <>
-          <div className="bar"><i style={{ width: share(p.done, p.total), background: "var(--series)" }} /></div>
+          <div className="bar"><i style={{ width: share(p.done, p.total) }} /></div>
           <small>
             {p.phase === "verifying" ? "Verifying" : "Copying"} {size(p.done)} of {size(p.total)}
             {p.bytes_per_second > 0 && ` · ${(p.bytes_per_second / MIB).toFixed(0)} MB/s · chunks of ${size(p.chunk)}`}

@@ -1,3 +1,4 @@
+import Icon from "./icons";
 // Archive manager: open a DSB archive, see whether it is complete, unlock it, read its
 // metadata, check it, extract files, browse a partition, export the metadata, and run
 // a restore test. Every action runs in the backup engine.
@@ -266,7 +267,7 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
                 {shown.map((f) => (
                   <tr key={f.n} className={f.skipped ? "sev-warning" : ""}>
                     <td><input type="checkbox" checked={picked.has(f.path)} disabled={!!f.skipped} onChange={() => setPicked(toggle(picked, f.path))} /></td>
-                    <td>{f.dir ? "📁" : "📄"} {f.path}</td>
+                    <td><Icon name={f.dir ? "folder" : "file"} /> {f.path}</td>
                     <td>{f.dir ? "" : mb(f.size)}</td>
                     <td>{f.skipped ? `not in the archive: ${f.skipped}` : when(f.modified)}</td>
                   </tr>
@@ -297,7 +298,7 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
                 {entries.map((e) => (
                   <tr key={e.path}>
                     <td><input type="checkbox" checked={browsePicked.has(e.path)} onChange={() => setBrowsePicked(toggle(browsePicked, e.path))} /></td>
-                    <td>{e.dir && !e.link ? <button className="link" onClick={() => browse(e.path)}>📁 {e.name}</button> : <>{e.link ? "🔗" : "📄"} {e.name}</>}</td>
+                    <td>{e.dir && !e.link ? <button className="link" onClick={() => browse(e.path)}><Icon name="folder" /> {e.name}</button> : <><Icon name={e.link ? "link" : "file"} /> {e.name}</>}</td>
                     <td>{e.dir ? "" : mb(e.size)}</td>
                     <td>{when(e.modified)}</td>
                   </tr>
