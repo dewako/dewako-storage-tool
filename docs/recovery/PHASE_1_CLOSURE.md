@@ -295,6 +295,17 @@ The exFAT volume without a bitmap was then read by the engine directly (the igno
 * The earlier limitations on FAT32 fragmentation, NTFS record reuse, flush testing and memory on damaged volumes still apply; queued folders now share their path.
 * Not tested: physical disks, a real PC, BIOS boot of this build, a PhotoRec run, a volume written by an East Asian-locale Windows, the Stop button in the VM, the desktop screen after these changes (its code is unchanged).
 
+### Two review bot findings on pull request #2, fixed in `16cae64`
+
+| Finding | Correction |
+|---|---|
+| One recovered file read "1 files were saved" | "1 file was saved", and "Open it" / "the saved file"; test cases for 0, 1 and 3 files |
+| `testing/undelete-check.ps1` waited a fixed time for the read-only volume | `testing/wait-volume.ps1` polls until the volume is readable, for up to 60 s, then fails with "Mount readiness:" and what was missing. `testing/wait-volume.tests.ps1` tests it with stand-in storage cmdlets (6 cases: ready, late, letter assigned after failures, and three time-outs). It is run by hand, not by CI |
+
+Results at `16cae64`: `app` 240 passed, 34 ignored, plus the timing test (1); `winpe` 21 passed, 1 ignored; Node 32 passed; front-end build passed; the 6 wait tests passed. `testing/undelete-check.ps1` on read-only attached volumes: NTFS 45 of 45; exFAT 45 of 45; FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed (warned); 0 wrong marked "good". [CI run 49823667689](https://github.com/dewako/dewako-storage-tool/actions/runs/49823667689) on `16cae64`: **success**.
+
+**The ISO was not rebuilt.** The one in `recovery\out\phase1-post-merge\` is from `b92e5ea` and still reads "1 files were saved"; the new wording is unit-tested and has not been seen in WinPE. The counts in the confirmation dialog and the search summary ("Recover 1 deleted files?", "1 deleted files are still recorded") are unchanged.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
