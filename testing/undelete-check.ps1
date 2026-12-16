@@ -57,8 +57,9 @@ foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
         Remove-Item "${root}Photos" -Recurse
         Write-VolumeCache -DriveLetter $letter
 
-        # Recover with the disk attached read-only, and prove the disk file is the same
-        # before and after: the source is not written to.
+        # Recover with the disk attached read-only: this shows recovery needs no write
+        # access. (A read-only disk cannot change, so the hashes only guard the setup;
+        # that the tool only reads is by how it opens the volume.)
         Dismount-VHD -Path $vhd
         $before = (Get-FileHash $vhd).Hash
         $disk = Mount-VHD -Path $vhd -ReadOnly -Passthru | Get-Disk
@@ -79,7 +80,7 @@ foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
         if ($LASTEXITCODE) { throw "The recovery run failed on $fs." }
         Dismount-VHD -Path $vhd
         if ((Get-FileHash $vhd).Hash -ne $before) { throw "The $fs source disk changed during the recovery." }
-        Write-Host "$fs source disk file unchanged by the recovery (read-only attach)"
+        Write-Host "$fs recovered from a read-only disk"
 
         $count = @{ Correct = 0; CorrectUnverified = 0; WrongButGood = 0; WrongFlagged = 0 }
         $found = @{}

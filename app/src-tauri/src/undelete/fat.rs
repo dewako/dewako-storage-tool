@@ -557,6 +557,12 @@ impl Walk {
             }
             return false;
         }
+        // A real exFAT folder has at least one cluster. An entry without a size is
+        // damaged, and must not stand in for another entry at the same cluster.
+        if deleted && self.fs.exfat && e.size == 0 {
+            self.gaps.lost += 1;
+            return false;
+        }
         if let Some(&overwritten) = self.empty.get(&e.first) {
             self.gaps.reused += u32::from(overwritten);
             return false;
@@ -571,6 +577,10 @@ impl Walk {
             }
         };
         if let Some(listed) = self.seen.get(&e.first) {
+            // Cross-linked live folders: what the second one holds is not claimed.
+            if let Some(claims) = self.claims.as_mut().filter(|_| !deleted) {
+                claims.complete = false;
+            }
             self.gaps.shared += 1;
             if self.gaps.shared_names.len() < SHARED_NAMES {
                 let pair = (listed.clone(), shown(path));
@@ -837,7 +847,7 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         warnings.push(format!("{} folders are nested too deeply to be searched.", gaps.deep));
     }
     if gaps.lost > 0 {
-        warnings.push(format!("{} deleted files or folders have no usable start recorded and are not listed.", gaps.lost));
+        warnings.push(format!("{} deleted files or folders record no usable start or size and are not listed.", gaps.lost));
     }
     if gaps.shared > 0 {
         let names: Vec<String> = gaps
@@ -1350,7 +1360,7 @@ mod tests {
         put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5NE     BIN", 0x20, 9000, 10));
         let (files, warnings) = scanned(image);
         assert!(files.is_empty());
-        assert!(warned(&warnings, "2 deleted files or folders have no usable start"), "{warnings:?}");
+        assert!(warned(&warnings, "2 deleted files or folders record no usable start"), "{warnings:?}");
     }
 
     #[test]
@@ -1374,10 +1384,106 @@ mod tests {
         assert_eq!(files.len(), 15);
         assert!(files.iter().all(|f| f.1 != "_HOST.BIN"), "{files:?}");
         assert!(!warned(&warnings, "no usable start"), "{warnings:?}");
+        assert!(!warned(&warnings, "nested too"), "{warnings:?}");
         // Real entries in the next cluster are still found.
         image[4 * CLUSTER..5 * CLUSTER].fill(0);
         put(&mut image, 4 * CLUSTER, &short(b"\xE5HOST   BIN", 0x20, 21, 10));
         assert_eq!(scanned(image).0.len(), 16);
+    }
+
+    #[test]
+    fn a_sizeless_folder_entry_does_not_hide_a_good_one() {
+        let mut image = exfat();
+        set(&mut image, 3 * CLUSTER + 32, "Stale", true, true, 6, 0);
+        set(&mut image, 3 * CLUSTER + 128, "Real", true, true, 6, 512);
+        set(&mut image, 6 * CLUSTER, "a.jpg", false, true, 8, 10);
+        let (files, warnings) = scanned(image);
+        assert_eq!(files, [at("Real", "a.jpg", "good")]);
+        assert!(warned(&warnings, "1 deleted files or folders record no usable"), "{warnings:?}");
+    }
+
+    #[test]
+    fn cross_linked_live_folders_leave_nothing_proven() {
+        let mut image = exfat_without_bitmap();
+        // Two live folders on cluster 20; only the longer one would reach cluster 21,
+        // where a live file claims the deleted folder's cluster.
+        set(&mut image, 3 * CLUSTER + 128, "A", true, true, 20, 512);
+        image[3 * CLUSTER + 128] = 0x85;
+        set(&mut image, 3 * CLUSTER + 224, "B", true, true, 20, 1024);
+        image[3 * CLUSTER + 224] = 0x85;
+        for slot in (0..CLUSTER).step_by(32) {
+            image[20 * CLUSTER + slot] = 0x01;
+        }
+        set(&mut image, 21 * CLUSTER, "live.bin", false, true, 6, 512);
+        image[21 * CLUSTER] = 0x85;
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(warned(&warnings, "1 deleted folders were not read"), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_unusable_folder_inside_a_deleted_folder_is_counted() {
+        let mut image = fat32_with_a_deleted_folder();
+        put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5HOTOS     ", 0x10, 5, 0));
+        put(&mut image, 5 * CLUSTER + 64, &short(b"\xE5UB        ", 0x10, 0, 0));
+        let (_, warnings) = scanned(image);
+        assert!(warned(&warnings, "1 deleted files or folders record no usable"), "{warnings:?}");
+    }
+
+    #[test]
+    fn long_paths_in_a_warning_keep_the_end_that_tells_them_apart() {
+        let mut image = fat32_with_a_deleted_folder();
+        let long_name = format!("{}-END", "n".repeat(150));
+        let units: Vec<u16> = long_name.encode_utf16().chain([0]).collect();
+        let name = b"LONGNA~1   ";
+        // Long-name entries, last piece first, each with the 8.3 name's checksum.
+        let pieces: Vec<&[u16]> = units.chunks(13).collect();
+        let mut slot = 2 * CLUSTER + 32;
+        for (i, piece) in pieces.iter().enumerate().rev() {
+            let mut e = [0u8; 32];
+            e[0] = i as u8 + 1;
+            e[11] = 0x0F;
+            e[13] = super::short_checksum(name);
+            let mut padded = piece.to_vec();
+            padded.resize(13, 0xFFFF);
+            for (at, unit) in (1..11).chain(14..26).chain(28..32).step_by(2).zip(padded) {
+                put(&mut e, at, &unit.to_le_bytes());
+            }
+            put(&mut image, slot, &e);
+            slot += 32;
+        }
+        put(&mut image, slot, &short(name, 0x10, 4, 0));
+        let (_, warnings) = scanned(image);
+        assert!(warned(&warnings, "-END\""), "{warnings:?}");
+        assert!(warned(&warnings, "also recorded as \"..."), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_root_longer_than_what_is_read_leaves_nothing_proven() {
+        // A root chain of 32,769 clusters: one more than the 16 MiB that is read.
+        let (clusters, first_data) = (40_000u32, 600usize);
+        let mut image = vec![0u8; (first_data + clusters as usize) * CLUSTER];
+        put(&mut image, 3, b"EXFAT   ");
+        put(&mut image, 80, &1u32.to_le_bytes());
+        put(&mut image, 88, &(first_data as u32).to_le_bytes());
+        put(&mut image, 92, &clusters.to_le_bytes());
+        put(&mut image, 96, &3u32.to_le_bytes());
+        image[108] = 9;
+        let root_end = 3 + 32_769;
+        for c in 3..root_end {
+            let next = if c + 1 == root_end { super::EXFAT_END } else { c + 1 };
+            put(&mut image, CLUSTER + c as usize * 4, &next.to_le_bytes());
+        }
+        let root = (first_data + 1) * CLUSTER;
+        set(&mut image, root, "Old", true, true, 35_000, 512);
+        // Unused entries up to the end, so reading does not stop early.
+        for slot in (root + 96..root + 32_769 * CLUSTER).step_by(32) {
+            image[slot] = 0x01;
+        }
+        set(&mut image, (first_data + 35_000 - 2) * CLUSTER, "a.jpg", false, true, 36_000, 10);
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(warned(&warnings, "were not read"), "{warnings:?}");
     }
 
     #[test]
