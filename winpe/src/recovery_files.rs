@@ -57,6 +57,37 @@ fn restored_kind(saved: u64, failed: usize, stopped: bool) -> u32 {
     }
 }
 
+/// "1 file", "0 files", "3 files".
+fn file_count(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+/// "1 deleted file is", "0 deleted files are".
+fn deleted_are(n: usize) -> String {
+    if n == 1 { "1 deleted file is".into() } else { format!("{n} deleted files are") }
+}
+
+/// What a finished search says.
+fn found_summary(n: usize) -> String {
+    if n == 0 {
+        return "No deleted files are still recorded on this volume.".into();
+    }
+    format!("{} still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.", deleted_are(n))
+}
+
+/// The line above the list: how many are recorded and how many the filter leaves.
+fn count_line(all: usize, total: usize, letter: &str) -> String {
+    let matching = if total == 1 { "matches" } else { "match" };
+    let rest = if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() };
+    format!("{} still recorded on {letter}:, {total} {matching}{rest}", deleted_are(all))
+}
+
+/// The question before a recovery.
+fn recover_question(n: usize, size: &str, from: &str, to: &str) -> String {
+    let (what, copied) = if n == 1 { ("1 deleted file".to_string(), "is") } else { (format!("{n} deleted files"), "are") };
+    format!("Recover {what}?\n\nUp to {size} from {from}: {copied} copied to {to}:\\Dewako_Recovered. {from}: is only read.")
+}
+
 pub(super) enum Outcome {
     Listed(Vec<Value>, Vec<String>, (u64, String)),
     Restored(Value),
@@ -144,9 +175,7 @@ pub(super) fn filter() {
         ID_F_COUNT,
         &match from {
             None => "Nothing searched yet.".into(),
-            Some((_, l)) => {
-                format!("{all} deleted files are still recorded on {l}:, {total} match{}", if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() })
-            }
+            Some((_, l)) => count_line(all, total, &l),
         },
     );
 }
@@ -202,10 +231,10 @@ pub(super) fn recover(all: bool) {
         return error("Save to a volume on ANOTHER disk: writing to the disk the files were deleted from can destroy them. Connect a USB drive, then press Refresh on the Disks page.");
     }
     let bytes: u64 = files.iter().map(|f| f.1).sum();
-    if !warn(&format!("Recover {} deleted files?\n\nUp to {} from {}: are copied to {letter}:\\Dewako_Recovered. {}: is only read.", files.len(), gb_or_kb(bytes), from.1, from.1), "Recover") {
+    if !warn(&recover_question(files.len(), &gb_or_kb(bytes), &from.1, &letter), "Recover") {
         return;
     }
-    begin(Active::Files, &format!("Recovering {} files from {}:", files.len(), from.1));
+    begin(Active::Files, &format!("Recovering {} from {}:", file_count(files.len()), from.1));
     *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     std::thread::spawn(move || {
         let ids = files.into_iter().map(|f| f.0).collect();
@@ -218,7 +247,7 @@ pub(super) fn tick() {
     let Some(r) = RESULT.lock().unwrap_or_else(|p| p.into_inner()).take() else {
         let (done, total) = ops::undelete_progress();
         return if total > 0 {
-            status(&format!("Recovering: {done} of {total} files"), Some(f64::from(done) * 100.0 / f64::from(total)));
+            status(&format!("Recovering: {done} of {}", file_count(total as usize)), Some(f64::from(done) * 100.0 / f64::from(total)));
         } else {
             status("Reading the file table. This can take a few minutes.", None);
         };
@@ -230,7 +259,7 @@ pub(super) fn tick() {
             for w in &warnings {
                 log(&format!("  warning: {w}"));
             }
-            let found = if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.") };
+            let found = found_summary(n);
             let warned = if warnings.is_empty() { String::new() } else { format!("INCOMPLETE OR UNCHECKED: {} ", warnings.join(" ")) };
             // A search that worked but is incomplete is a warning, not a failure.
             finish(&format!("{warned}{found}"), if warnings.is_empty() { 0x40 } else { 0x30 });
@@ -292,6 +321,24 @@ mod tests {
         assert!(say(3, 200).contains("200 could not be recovered (the log says why)"));
         assert!(say(3, 201).contains("201 could not be recovered (the log gives the reasons for the first 200)"));
         assert!(!say(0, 201).contains("Open"));
+    }
+
+    #[test]
+    fn one_file_is_counted_in_the_singular_everywhere() {
+        assert_eq!([0, 1, 3].map(file_count), ["0 files", "1 file", "3 files"]);
+        assert_eq!(found_summary(0), "No deleted files are still recorded on this volume.");
+        assert!(found_summary(1).starts_with("1 deleted file is still recorded. "));
+        assert!(found_summary(3).starts_with("3 deleted files are still recorded. "));
+        assert_eq!(count_line(0, 0, "E"), "0 deleted files are still recorded on E:, 0 match.");
+        assert_eq!(count_line(1, 1, "E"), "1 deleted file is still recorded on E:, 1 matches.");
+        assert_eq!(count_line(3, 1, "E"), "3 deleted files are still recorded on E:, 1 matches.");
+        assert_eq!(count_line(3, 2, "E"), "3 deleted files are still recorded on E:, 2 match.");
+        assert!(count_line(5000, 5000, "E").ends_with("5000 match; the first 3000 are shown."));
+        assert_eq!(recover_question(1, "1 KB", "E", "H"), "Recover 1 deleted file?\n\nUp to 1 KB from E: is copied to H:\\Dewako_Recovered. E: is only read.");
+        for n in [0, 3] {
+            assert!(recover_question(n, "1 KB", "E", "H").starts_with(&format!("Recover {n} deleted files?\n\n")));
+            assert!(recover_question(n, "1 KB", "E", "H").contains("from E: are copied"));
+        }
     }
 
     #[test]
