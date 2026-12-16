@@ -1,8 +1,10 @@
 # Phase 1 closure report
 
-> **Status: CLOSED. Merged into `main` as `5b0c076` on 2026-12-16** ([pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1)). CI passed on the merge commit ([run 49801523616](https://github.com/dewako/dewako-storage-tool/actions/runs/49801523616)). Phase 2 has not been started and needs the owner's separate approval.
+> **Current status (2026-12-16): Phase 1 is merged but not yet closed.** [Pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1) is **merged** into `main` as `5b0c076843fd078ef7b264a7dabe162297af3b79`; the post-merge CI [run 49801523616](https://github.com/dewako/dewako-storage-tool/actions/runs/49801523616) passed. The post-merge review found further defects. Their corrections are on branch `phase1-post-merge-fixes` (see [Post-merge corrections](#post-merge-corrections)) and await the owner's review and merge.
 >
-> The sections below were written in order as the work went on; where they differ, the later one and the closure status at the end are right.
+> **Phase 2 has not started and is not authorized. No physical-disk testing has been performed.**
+>
+> Everything between here and "Post-merge corrections" is the **historical record**, written in order as the work went on. Statements there that the pull request is open or unmerged, that the branch is not merged, or that Phase 1 is closed are out of date.
 
 2026-12-16. Phase 2 has **not** been started. Sections 1 to 5 describe the state before the pull request; the last sections give the final results.
 
@@ -121,7 +123,7 @@ Hyper-V generation 2, Secure Boot on (Microsoft Windows template; the launcher r
 
 No file marked "good" differed from its original.
 
-## Pull request and CI
+## Pull request and CI (historical)
 
 [Pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1), `phase1-closure` into `main`. Open, **not merged**.
 
@@ -187,7 +189,7 @@ The message says it lists the first 200 (`the_summary_only_promises_the_reasons_
 
 Deleted folder entries are now queued with their path before their start cluster is checked. A deliberately damaged volume with very many such entries, deeply nested, would use much more memory than before. Ordinary volumes have few deleted folders.
 
-## Closure status
+## Closure status (historical)
 
 | Item | Result |
 |---|---|
@@ -224,3 +226,75 @@ Deleted folder entries are now queued with their path before their start cluster
 * The flush was power-cut tested only with an NTFS destination on a virtual disk; a real flush failure was never provoked.
 * Not tested: physical disks, BIOS boot of the last builds, a real PC, a PhotoRec run, FAT32 or exFAT destinations under power loss.
 * The ISO in `recovery\out` itself predates Phase 1; the current one is in `recovery\out\phase1-closure\`.
+
+## Post-merge corrections
+
+Branch `phase1-post-merge-fixes`. Code verified: **`b92e5ea`** (later commits change only this report).
+
+### What was wrong and what changed
+
+| Defect | Correction |
+|---|---|
+| The WinPE summary said to open saved files when none were saved | It only invites opening files when some were saved; every ending has its own wording |
+| Partial recovery was shown as plain success | 0x10 nothing recovered, 0x30 partial or stopped, 0x40 all recovered |
+| A second folder entry for an already searched cluster was dropped silently | Searched once; both names are given in a warning |
+| Without a complete exFAT bitmap, unknown was treated as free | The entries of live files and folders are the evidence. A folder they claim is not read; if the evidence is itself incomplete the folder is not read; a folder read anyway has everything in it marked "unknown" |
+| Only a deleted exFAT folder's first cluster was checked for reuse | Every cluster read is checked |
+| Bytes of files after a large deleted FAT32 folder were counted as deleted entries (seen on a Windows-written volume) | A guessed cluster must look like directory entries; East Asian short names are accepted |
+| Deleted entries with no usable start or size were dropped silently | Counted and reported |
+| "The lines below say why" (the reasons are above, in the log) | "The log says why" |
+
+### Independent review
+
+A separate AI agent, which did not write the code, reviewed the diff adversarially and ran its own experiments in a copy.
+
+1. First pass: **request changes**, 10 findings (none critical, 5 important): the exFAT correction was incomplete in several ways (depth limit, broken or looping chains, data after an end marker, later unknown clusters), and absurd entries could stall the scan. All corrected.
+2. Second pass: **approve**, 5 minor findings. All corrected.
+3. Third pass: **request changes**, 1 important: the new FAT32 check rejected genuine East Asian short names. Corrected, confirmed, and its one narrow leftover corrected in `b92e5ea`. That last one-line change was tested but not sent back to the reviewer.
+
+### Test results
+
+| Suite, at `b92e5ea` | Result |
+|---|---|
+| `app` crate | 240 passed, 34 ignored, plus the timing test (1 passed) |
+| `winpe` crate | 21 passed, 1 ignored |
+| Node | 32 passed |
+| Front-end build | passed (built at `1e80b93`; no front-end file changed) |
+| `testing/undelete-check.ps1` (Windows-written volumes, read-only attach) | NTFS 45 of 45; exFAT 45 of 45; FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed (warned); **0 wrong marked "good"** |
+
+Of the new tests for the four reported defects, those that exercise a defect fail on `5b0c076`; one (duplicates of a live folder's cluster) guards behaviour that was already right.
+
+### WinPE, Secure Boot VM, virtual disks only
+
+ISO built from `b92e5ea`, SHA-256 `b42f5998af67adf2d379d8f7bdfd90982a9fb8ccf2ec33d145f3947ae6791e0d` (`recovery\out\phase1-post-merge\`).
+
+| Case | Result |
+|---|---|
+| Live folder reusing a deleted folder's cluster | listed, recovered identical; "Please note" warning |
+| Two deleted entries for one cluster | listed once; warning names `Photos` and `HOLDER\Copies`; recovered identical |
+| Partial recovery (nearly full destination) | "2 saved, 1 could not be recovered", "Please note" |
+| Full success (same files, empty destination) | 3 of 3 saved and identical, "Done" |
+| Nothing saved | "No files were saved. 3 could not be recovered", "That did not work", nothing left behind |
+| exFAT with its bitmap disabled | **not reachable in the app**: Windows does not mount such a volume, so it is not in the drive list ("G: is no longer on the chosen drive") |
+
+The source disk file was byte-identical before and after the whole VM session.
+
+The exFAT volume without a bitmap was then read by the engine directly (the ignored real-volume test, on the same Windows-made virtual disk): the folder whose cluster a live file had taken was not read and was reported; the untouched folder was read with a warning; its file was marked "unknown" and matched the original hash.
+
+### What can and cannot be reconstructed
+
+* **Two folder entries for one cluster:** the content is listed once, under the entry met first (live folders are walked before deleted ones found in them are searched). **That name can be the wrong one**: in the VM case the file had been in `HOLDER\Copies` and is listed under `Photos`. The warning names both. The folder's ".." entry could often settle it; that is not implemented.
+* **exFAT without a complete bitmap:** a cluster claimed by a live entry is not read. An unclaimed one is read only if every live entry could be followed, and nothing in it is better than "unknown". Data written by a file that was later deleted cannot be detected at all.
+* **FAT32 folders over one cluster:** the rest of the folder is guessed to follow on; files in parts stored elsewhere are not found (warned). A guessed cluster that does not look like directory entries is not read; file data that happens to look like entries would be.
+
+### Remaining limitations and untested
+
+* A volume Windows cannot mount cannot be chosen in either screen, and the message given is misleading (predates this work).
+* Backup jobs that end with caveats still show "Done" (predates Phase 1, outside recovery).
+* The reasons for more than 200 failures are not all listed (the message says so).
+* The earlier limitations on FAT32 fragmentation, NTFS record reuse, flush testing and memory on damaged volumes still apply; queued folders now share their path.
+* Not tested: physical disks, a real PC, BIOS boot of this build, a PhotoRec run, a volume written by an East Asian-locale Windows, the Stop button in the VM, the desktop screen after these changes (its code is unchanged).
+
+## Decision for the owner
+
+Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
