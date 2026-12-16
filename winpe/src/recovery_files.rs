@@ -33,9 +33,9 @@ fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> S
         text += &format!("{saved} files were saved to {folder}.");
     }
     if failed > REASONS {
-        text += &format!(" {failed} could not be recovered (the reasons for the first {REASONS} are listed below).");
+        text += &format!(" {failed} could not be recovered (the log gives the reasons for the first {REASONS}).");
     } else if failed > 0 {
-        text += &format!(" {failed} could not be recovered (the lines below say why).");
+        text += &format!(" {failed} could not be recovered (the log says why).");
     }
     if saved > 0 {
         text += if failed > 0 { " Open the saved files to check their content." } else { " Open them to check their content." };
@@ -266,11 +266,11 @@ mod tests {
     fn every_way_a_recovery_can_end_is_described_and_marked_truthfully() {
         let cases = [
             (0, 0, false, 0x10, "No files were saved."),
-            (0, 2, false, 0x10, "No files were saved. 2 could not be recovered (the lines below say why)."),
-            (3, 2, false, 0x30, "3 files were saved to F:\\x. 2 could not be recovered (the lines below say why). Open the saved files to check their content."),
+            (0, 2, false, 0x10, "No files were saved. 2 could not be recovered (the log says why)."),
+            (3, 2, false, 0x30, "3 files were saved to F:\\x. 2 could not be recovered (the log says why). Open the saved files to check their content."),
             (3, 0, false, 0x40, "3 files were saved to F:\\x. Open them to check their content."),
             (0, 0, true, 0x10, "Stopped. No files were saved."),
-            (0, 4, true, 0x10, "Stopped. No files were saved. 4 could not be recovered (the lines below say why)."),
+            (0, 4, true, 0x10, "Stopped. No files were saved. 4 could not be recovered (the log says why)."),
             (3, 0, true, 0x30, "Stopped. 3 files were saved to F:\\x. Open them to check their content."),
         ];
         for (saved, failed, stopped, kind, text) in cases {
@@ -282,8 +282,8 @@ mod tests {
     #[test]
     fn the_summary_only_promises_the_reasons_it_shows() {
         let say = |saved, failed| restored_summary(saved, "F:\\x", failed, false);
-        assert!(say(3, 200).contains("200 could not be recovered (the lines below say why)"));
-        assert!(say(3, 201).contains("201 could not be recovered (the reasons for the first 200 are listed below)"));
+        assert!(say(3, 200).contains("200 could not be recovered (the log says why)"));
+        assert!(say(3, 201).contains("201 could not be recovered (the log gives the reasons for the first 200)"));
         assert!(!say(0, 201).contains("Open"));
     }
 

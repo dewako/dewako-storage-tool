@@ -2,6 +2,7 @@
 //! with its start cluster and size, but the cluster chain is usually gone, so a deleted
 //! file is assumed to have been stored in one unbroken stretch.
 use super::{Data, Deleted, Listing, Run, Volume, bad, condition, read_at, u16_at, u32_at, u64_at};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek};
 use std::rc::Rc;
@@ -40,6 +41,8 @@ struct Gaps {
     unproven: u32,
     /// Folders nested deeper than is searched.
     deep: u32,
+    /// Deleted files and folders whose entry records no usable start.
+    lost: u32,
     /// Folder entries pointing at space already searched under another name.
     shared: u32,
     /// The first few of those: (the path it is listed under, the other recorded path).
@@ -84,20 +87,28 @@ impl Claims {
             self.complete = false;
             return;
         }
-        let clusters: Vec<u32> = if contiguous {
-            (first..).take(n as usize).collect()
-        } else {
-            fs.chain(first, n)
-        };
-        self.complete &= clusters.len() as u64 == n;
-        for c in clusters {
-            if !fs.valid(c) {
+        if contiguous {
+            // A run that leaves the volume is refused before any work is spent on it.
+            if u64::from(first) + n > fs.count + 2 {
                 self.complete = false;
-                break;
+                return;
             }
-            self.marked += 1;
-            self.bits[c as usize / 64] |= 1 << (c % 64);
+            for c in first..first + n as u32 {
+                self.mark(c);
+            }
+        } else {
+            // What can be followed still counts against reuse, but only a whole chain
+            // (right length, no repeat, end marker) says where the file ends.
+            self.complete &= fs.intact_chain(first, n).is_some();
+            for c in fs.chain(first, n) {
+                self.mark(c);
+            }
         }
+    }
+
+    fn mark(&mut self, c: u32) {
+        self.marked += 1;
+        self.bits[c as usize / 64] |= 1 << (c % 64);
     }
 }
 
@@ -463,6 +474,9 @@ struct Walk {
     bits: Vec<u8>,
     /// Folder clusters searched, with the path each was listed under.
     seen: HashMap<u32, String>,
+    /// Clusters of deleted folders that turned out to hold nothing to list, and whether
+    /// that was because something else had been written there.
+    empty: HashMap<u32, bool>,
     /// Deleted folders met in live ones, with the path to them. They are searched only
     /// once every live folder has been, so a live folder that reuses a deleted folder's
     /// cluster is never mistaken for it, whatever order the entries are in.
@@ -512,17 +526,32 @@ impl Walk {
         path: &mut Vec<String>,
         deleted: bool,
         unsure: bool,
+        unsure_here: bool,
     ) -> bool {
         if !self.fs.valid(e.first) {
+            self.gaps.lost += u32::from(deleted);
             return false;
         }
         if path.len() >= MAX_DEPTH {
             self.gaps.deep += 1;
+            // What lies below a live folder left unsearched is not claimed.
+            if let Some(claims) = self.claims.as_mut().filter(|_| !deleted) {
+                claims.complete = false;
+            }
             return false;
         }
+        if let Some(&overwritten) = self.empty.get(&e.first) {
+            self.gaps.reused += u32::from(overwritten);
+            return false;
+        }
+        // The end of the path, which is what tells two long ones apart.
         let shown = |path: &[String]| -> String {
             let joined = path.iter().map(String::as_str).chain([e.name.as_str()]);
-            joined.collect::<Vec<_>>().join("\\").chars().take(120).collect()
+            let full = joined.collect::<Vec<_>>().join("\\");
+            match full.char_indices().rev().nth(119) {
+                Some((at, _)) if at > 0 => format!("...{}", &full[at..]),
+                _ => full,
+            }
         };
         if let Some(listed) = self.seen.get(&e.first) {
             self.gaps.shared += 1;
@@ -535,23 +564,50 @@ impl Walk {
         self.seen.insert(e.first, shown(path));
         let inner = Entry { deleted, ..e };
         let (fs, bits, claims, live) = (&self.fs, &self.bits, self.claims.as_ref(), &self.live);
+        // Set if any cluster read is one the bitmap says nothing about.
+        let guessed = Cell::new(false);
         let blocked = |c: u32| {
             live.contains(&c)
                 || match cluster_use(fs, bits, claims, c) {
                     Use::Taken => true,
                     Use::Free => false,
-                    Use::Unknown => !claims.is_some_and(|c| c.complete),
+                    Use::Unknown if claims.is_some_and(|c| c.complete) => {
+                        guessed.set(true);
+                        false
+                    }
+                    Use::Unknown => true,
                 }
         };
-        let bytes = fs.directory(source, &inner, &mut self.gaps, &blocked);
-        // Unconfirmed space must at least still begin like an exFAT folder.
-        if unsure && !matches!(bytes.first(), Some(0x85 | 0x05 | 0)) {
+        let reused = self.gaps.reused;
+        let mut bytes = fs.directory(source, &inner, &mut self.gaps, &blocked);
+        // A folder whose very start is unconfirmed must at least still begin like an
+        // exFAT folder.
+        let from_start = unsure || unsure_here;
+        if from_start && bytes.first().is_some_and(|b| !matches!(b, 0x85 | 0x05 | 0)) {
             self.gaps.reused += 1;
+            bytes.clear();
+        }
+        let own = unsure_here || guessed.get();
+        let unsure = unsure || own;
+        if unsure {
+            // Nothing after the end marker of unconfirmed space is part of the folder.
+            if let Some(end) = bytes.chunks(32).position(|entry| entry[0] == 0) {
+                bytes.truncate(end * 32);
+            }
+        }
+        if deleted && bytes.is_empty() {
+            // Nothing is listed under this name, so another entry for the same place
+            // is not a second name for listed files.
+            self.seen.remove(&inner.first);
+            self.empty.insert(inner.first, self.gaps.reused > reused);
             return false;
         }
         path.push(inner.name);
         self.visit(source, &bytes, path, deleted, unsure);
         path.pop();
+        if own {
+            self.gaps.unconfirmed += 1;
+        }
         true
     }
 
@@ -566,6 +622,7 @@ impl Walk {
         unsure: bool,
     ) {
         if !self.fs.valid(e.first) {
+            self.gaps.lost += 1;
             return;
         }
         if self.live.contains(&e.first) {
@@ -575,12 +632,10 @@ impl Walk {
         match self.state(e.first) {
             Use::Taken => self.gaps.reused += 1,
             Use::Free => {
-                self.enter(source, e, path, true, unsure);
+                self.enter(source, e, path, true, unsure, false);
             }
             Use::Unknown if self.claims.as_ref().is_some_and(|c| c.complete) => {
-                if self.enter(source, e, path, true, true) {
-                    self.gaps.unconfirmed += 1;
-                }
+                self.enter(source, e, path, true, unsure, true);
             }
             Use::Unknown => self.gaps.unproven += 1,
         }
@@ -613,12 +668,14 @@ impl Walk {
                     if e.size > MAX_DIR && let Some(claims) = self.claims.as_mut() {
                         claims.complete = false;
                     }
-                    self.enter(source, e, path, false, false);
+                    self.enter(source, e, path, false, false, false);
                 } else if inside_deleted {
                     self.enter_deleted(source, e, path, unsure);
                 } else if self.fs.valid(e.first) {
                     let shared = here.get_or_insert_with(|| Rc::new(path.clone()));
                     self.later.push((shared.clone(), e));
+                } else {
+                    self.gaps.lost += 1;
                 }
             } else if !deleted {
                 self.claim(&e);
@@ -626,6 +683,7 @@ impl Walk {
                 let clusters = e.size.div_ceil(self.fs.cluster);
                 // Nothing to copy from if the start is gone.
                 if e.size > 0 && (!self.fs.valid(e.first) || clusters > self.fs.count) {
+                    self.gaps.lost += 1;
                     continue;
                 }
                 // Where the pieces were. exFAT may still have the chain; a file marked
@@ -701,6 +759,8 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         // The root folder, and the bitmap and case table it names.
         let root_length = fs.chain(fs.root, fs.count).len() as u64 * fs.cluster;
         claims.add(&fs, fs.root, root_length, false);
+        // Only as much of the root as was read can have its entries claimed.
+        claims.complete &= root_length > 0 && root_length <= MAX_DIR;
         for e in bytes.chunks_exact(32).filter(|e| matches!(e[0], 0x81 | 0x82)) {
             claims.add(&fs, u32_at(e, 20), u64_at(e, 24), false);
         }
@@ -709,6 +769,7 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     let mut walk = Walk {
         claims,
         seen: HashMap::from([(fs.root, "(top folder)".to_string())]),
+        empty: HashMap::new(),
         fs,
         bits,
         files: Vec::new(),
@@ -757,6 +818,9 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     }
     if gaps.deep > 0 {
         warnings.push(format!("{} folders are nested too deeply to be searched.", gaps.deep));
+    }
+    if gaps.lost > 0 {
+        warnings.push(format!("{} deleted files or folders have no usable start recorded and are not listed.", gaps.lost));
     }
     if gaps.shared > 0 {
         let names: Vec<String> = gaps
@@ -1161,6 +1225,118 @@ mod tests {
     }
 
     #[test]
+    fn a_live_folder_too_deep_to_search_leaves_nothing_proven() {
+        let mut image = exfat_without_bitmap();
+        // 70 live folders inside one another, at clusters 10 and up.
+        set(&mut image, 3 * CLUSTER + 128, "d", true, true, 10, 512);
+        image[3 * CLUSTER + 128] = 0x85;
+        image.resize(128 * CLUSTER, 0);
+        put(&mut image, 92, &100u32.to_le_bytes());
+        for c in 10..80u32 {
+            let at = c as usize * CLUSTER;
+            set(&mut image, at, "d", true, true, c + 1, 512);
+            image[at] = 0x85;
+        }
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(warned(&warnings, "nested too deeply"), "{warnings:?}");
+        assert!(warned(&warnings, "1 deleted folders were not read"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_broken_or_looping_chain_proves_nothing() {
+        // A live file whose two-cluster chain points back at itself.
+        let mut image = exfat_without_bitmap();
+        live_file(&mut image, false, 20, 1024);
+        put(&mut image, CLUSTER + 20 * 4, &20u32.to_le_bytes());
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(warned(&warnings, "were not read"), "{warnings:?}");
+        // A root whose chain has no end marker.
+        let mut image = exfat_without_bitmap();
+        put(&mut image, CLUSTER + 3 * 4, &0u32.to_le_bytes());
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        assert!(warned(&warnings, "were not read"), "{warnings:?}");
+    }
+
+    #[test]
+    fn nothing_after_the_end_of_unconfirmed_space_is_listed() {
+        let mut image = exfat_without_bitmap();
+        image[6 * CLUSTER..7 * CLUSTER].fill(0);
+        set(&mut image, 6 * CLUSTER + 64, "phantom.jpg", false, true, 8, 10);
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty(), "{files:?}");
+        // An empty folder is not reported as overwritten, with or without a chain.
+        assert!(!warned(&warnings, "had their place used"), "{warnings:?}");
+        let mut image = exfat_without_bitmap();
+        image[3 * CLUSTER + 65] = 1; // "Old" was stored through the FAT
+        image[6 * CLUSTER..7 * CLUSTER].fill(0);
+        let (_, warnings) = scanned(image);
+        assert!(!warned(&warnings, "had their place used"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_later_cluster_the_bitmap_does_not_reach_makes_the_folder_unconfirmed() {
+        let mut image = exfat();
+        put(&mut image, 3 * CLUSTER + 24, &1u64.to_le_bytes()); // clusters 2 to 9
+        set(&mut image, 3 * CLUSTER + 32, "Old", true, true, 9, 1024);
+        for slot in (0..CLUSTER).step_by(32) {
+            image[9 * CLUSTER + slot] = 0x01;
+        }
+        set(&mut image, 10 * CLUSTER, "cont.jpg", false, true, 8, 10);
+        let (files, warnings) = scanned(image);
+        assert_eq!(files, [at("Old", "cont.jpg", "unknown")]);
+        assert!(warned(&warnings, "1 deleted folders were read although"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_run_that_leaves_the_volume_is_refused_before_any_work() {
+        let fs = super::Fs {
+            exfat: true,
+            cluster: 512,
+            heap: 0,
+            count: 1 << 22,
+            root: 2,
+            table: Vec::new(),
+        };
+        let mut claims = super::Claims {
+            bits: vec![0; (1 << 22) / 64 + 1],
+            complete: true,
+            marked: 0,
+        };
+        // Starts on the last cluster and claims as many as the volume has.
+        claims.add(&fs, (1 << 22) + 1, (1u64 << 22) * 512, true);
+        assert!(!claims.complete);
+        assert_eq!(claims.marked, 0);
+        // A run that fits is still claimed.
+        claims.add(&fs, 10, 1024, true);
+        assert!(claims.contains(10) && claims.contains(11) && !claims.contains(12));
+    }
+
+    #[test]
+    fn an_overwritten_folder_named_twice_is_not_said_to_be_listed() {
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 5, 0));
+        put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5OPIES     ", 0x10, 5, 0));
+        put(&mut image, 5 * CLUSTER, b"other data");
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty());
+        assert!(warned(&warnings, "2 deleted folders have had their place used"), "{warnings:?}");
+        assert!(!warned(&warnings, "already searched"), "{warnings:?}");
+    }
+
+    #[test]
+    fn entries_with_no_usable_start_are_counted() {
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 0, 0));
+        put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5NE     BIN", 0x20, 9000, 10));
+        let (files, warnings) = scanned(image);
+        assert!(files.is_empty());
+        assert!(warned(&warnings, "2 deleted files or folders have no usable start"), "{warnings:?}");
+    }
+
+    #[test]
     fn a_long_name_of_another_file_is_not_used() {
         let mut image = fat32();
         put(&mut image, 2 * CLUSTER, &long("old.jpg", b"OLD     JPG"));
@@ -1183,7 +1359,8 @@ mod tests {
         put(&mut image, 92, &32u32.to_le_bytes());
         put(&mut image, 96, &3u32.to_le_bytes());
         image[108] = 9;
-        put(&mut image, CLUSTER + 12, &super::EXFAT_END.to_le_bytes());
+        put(&mut image, CLUSTER + 8, &super::EXFAT_END.to_le_bytes()); // bitmap
+        put(&mut image, CLUSTER + 12, &super::EXFAT_END.to_le_bytes()); // root
         image[3 * CLUSTER] = 0x81;
         put(&mut image, 3 * CLUSTER + 20, &2u32.to_le_bytes());
         put(&mut image, 3 * CLUSTER + 24, &4u64.to_le_bytes());
