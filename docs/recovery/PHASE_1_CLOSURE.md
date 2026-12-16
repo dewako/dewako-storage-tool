@@ -97,10 +97,41 @@ Limits: the power-cut test used an NTFS destination on a virtual disk only. A re
 
 `app` crate 216 passed, 34 ignored, plus the timing test; `winpe` 19 passed, 1 ignored; Node 32 passed. `testing/undelete-check.ps1` gave the same figures as before: NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed (warned), **0 wrong marked "good"**.
 
-The WinPE ISO was **not** rebuilt with the closure changes, and they were not run in WinPE.
+The closure changes were then verified in a fresh WinPE ISO (below).
+
+## Final verification: fresh ISO from `bf421da`, Secure Boot
+
+Built by `recovery/Build-DewakoSuiteMedia.ps1` from a clean checkout of `bf421da` (no tracked changes; the build records "uncommitted changes" only because the untracked `Desktop Tools` programs were copied in). Output: `recovery\out\phase1-closure\`, not committed.
+
+ISO SHA-256 `16bbad8c1796b64c6fa506ae235506d86e4e9fd0161e64aa46acef6773ffe845` (567,615,488 bytes).
+
+Hyper-V generation 2, Secure Boot on (Microsoft Windows template; the launcher reports "Secure Boot: on"), 4 GB, no network. Virtual disks only: five source volumes and an empty NTFS destination. FAT32 scenarios were set up with Windows itself and their directory entries checked on the raw disk before booting.
+
+| Volume | Situation | Result in WinPE |
+|---|---|---|
+| FAT32 "FATLIVE" | a live folder reuses the deleted folder's cluster; the deleted entry comes first | the live folder's deleted file listed, recovered, identical; overwritten-folder warning shown (hidden before the fix) |
+| FAT32 "FATEMPTY" | a file grew over the deleted folder's cluster | "No deleted files are still recorded" with the warning |
+| FAT32 "FATOK" | deleted folder, three files | listed under their folders (1 "good", 2 "unverified"); 3 of 3 identical |
+| NTFS | deleted folder, three files | listed; the "good" one identical; the "overwritten" and "partly overwritten" ones differ |
+| exFAT | deleted folder, three files | 3 of 3 "good" and identical |
+
+No file marked "good" differed from its original.
+
+## Pull request and CI
+
+**Not done yet.** No signed-in GitHub session was available (`gh` is not signed in and neither is the built-in browser). The workflow runs only on pushes to `main` and on pull requests, so **no CI has run on `bf421da`**. To open the pull request: <https://github.com/dewako/dewako-storage-tool/compare/main...phase1-closure>. Local runs of the CI commands on the same code passed (above).
+
+## Limitations
+
+* WinPE shows the "incomplete" warning in a dialog titled "That did not work" with a red cross, although the search succeeded. Cosmetic; not changed, so that the verified build matches `bf421da`.
+* After a fully successful recovery WinPE still says "0 could not be recovered (the lines below say why)".
+* The overwritten NTFS files were not re-examined on the raw disk in this run. The same pattern in an earlier run was checked there: the file records pointed to the right place and some clusters had been overwritten.
+* FAT32 cannot rebuild fragmented files, and a deleted FAT32 folder over one cluster may list only part of its files (warned).
+* On NTFS, once Windows reuses the records of deleted files, nothing remains to say they existed.
+* Not tested: physical disks, BIOS boot, a real PC, a PhotoRec run, FAT32 or exFAT destinations under power loss.
 
 ## Decisions for the owner
 
-1. Merge `phase1-closure` into `main`? Opening a pull request first would run CI on it.
-2. Accept Phase 1, and authorize Phase 2 on a new feature branch with the scope you listed.
-3. The ISO in `recovery\out` predates Phase 1; it needs rebuilding after the merge.
+1. Open the pull request (or sign in to GitHub so it can be opened), then let CI finish.
+2. Merge `phase1-closure` into `main` once CI passes.
+3. Accept Phase 1 and authorize Phase 2 on a new feature branch.
