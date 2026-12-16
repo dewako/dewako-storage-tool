@@ -77,7 +77,7 @@ fn found_summary(n: usize) -> String {
 
 /// The line above the list: how many are recorded and how many the filter leaves.
 fn count_line(all: usize, total: usize, letter: &str) -> String {
-    let matching = if total == 1 { "matches" } else { "match" };
+    let matching = if total == 1 { "match" } else { "matches" };
     let rest = if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() };
     format!("{} still recorded on {letter}:, {total} {matching}{rest}", deleted_are(all))
 }
@@ -329,11 +329,11 @@ mod tests {
         assert_eq!(found_summary(0), "No deleted files are still recorded on this volume.");
         assert!(found_summary(1).starts_with("1 deleted file is still recorded. "));
         assert!(found_summary(3).starts_with("3 deleted files are still recorded. "));
-        assert_eq!(count_line(0, 0, "E"), "0 deleted files are still recorded on E:, 0 match.");
-        assert_eq!(count_line(1, 1, "E"), "1 deleted file is still recorded on E:, 1 matches.");
-        assert_eq!(count_line(3, 1, "E"), "3 deleted files are still recorded on E:, 1 matches.");
-        assert_eq!(count_line(3, 2, "E"), "3 deleted files are still recorded on E:, 2 match.");
-        assert!(count_line(5000, 5000, "E").ends_with("5000 match; the first 3000 are shown."));
+        assert_eq!(count_line(0, 0, "E"), "0 deleted files are still recorded on E:, 0 matches.");
+        assert_eq!(count_line(1, 1, "E"), "1 deleted file is still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 1, "E"), "3 deleted files are still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 2, "E"), "3 deleted files are still recorded on E:, 2 matches.");
+        assert!(count_line(5000, 5000, "E").ends_with("5000 matches; the first 3000 are shown."));
         assert_eq!(recover_question(1, "1 KB", "E", "H"), "Recover 1 deleted file?\n\nUp to 1 KB from E: is copied to H:\\Dewako_Recovered. E: is only read.");
         for n in [0, 3] {
             assert!(recover_question(n, "1 KB", "E", "H").starts_with(&format!("Recover {n} deleted files?\n\n")));
