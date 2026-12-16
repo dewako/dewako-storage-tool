@@ -1,6 +1,6 @@
 # Phase 1 closure report
 
-2026-12-16. Phase 2 has **not** been started.
+2026-12-16. Phase 2 has **not** been started. Sections 1 to 5 describe the state before the pull request; the last sections give the final results.
 
 ## 1. CI results for `765a7bd`
 
@@ -119,7 +119,11 @@ No file marked "good" differed from its original.
 
 ## Pull request and CI
 
-**Not done yet.** No signed-in GitHub session was available (`gh` is not signed in and neither is the built-in browser). The workflow runs only on pushes to `main` and on pull requests, so **no CI has run on `bf421da`**. To open the pull request: <https://github.com/dewako/dewako-storage-tool/compare/main...phase1-closure>. Local runs of the CI commands on the same code passed (above).
+[Pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1), `phase1-closure` into `main`. Open, **not merged**.
+
+[CI run 49767738716](https://github.com/dewako/dewako-storage-tool/actions/runs/49767738716) (`pull_request`, head `7fce033`): **success**, 09:47:47 to 09:53:32 UTC. All steps of the `test` job passed: front-end build, Node tests, `app` crate tests, the timing test and the `winpe` crate tests.
+
+`7fce033` is `bf421da` plus a change to this report only, so the code tested by CI, by the local runs and in the VM is the same. Commits after `7fce033` also change only this report.
 
 ## Limitations
 
@@ -132,6 +136,5 @@ No file marked "good" differed from its original.
 
 ## Decisions for the owner
 
-1. Open the pull request (or sign in to GitHub so it can be opened), then let CI finish.
-2. Merge `phase1-closure` into `main` once CI passes.
-3. Accept Phase 1 and authorize Phase 2 on a new feature branch.
+1. Approve merging pull request #1.
+2. Accept Phase 1 and authorize Phase 2 on a new feature branch.
