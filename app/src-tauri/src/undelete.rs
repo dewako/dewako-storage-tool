@@ -608,7 +608,9 @@ fn restore<R: Read + Seek>(
     );
     std::fs::create_dir_all(&folder)?;
     let (mut target, path) = create_unique(&folder, &safe_name(&file.name))?;
-    let result = copy_data(source, volume, data, &mut target);
+    // "Saved" must mean on the disk: a recovery stick is often unplugged or powered off
+    // straight afterwards.
+    let result = copy_data(source, volume, data, &mut target).and_then(|()| target.sync_all());
     if result.is_err() {
         drop(target);
         let _ = std::fs::remove_file(path);
