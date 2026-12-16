@@ -17,7 +17,7 @@ function Add-PartitionAccessPath {
     process {
         $script:world.assignments++
         if ($script:world.assignments -le $script:world.assignFailures) { throw 'the disk is busy' }
-        $script:world.letter = [char]'Q'
+        if (-not $script:world.letterNeverShows) { $script:world.letter = [char]'Q' }
     }
 }
 function Get-Volume {
@@ -30,7 +30,7 @@ function Test-Path { param($Path) $true }
 
 function Start-World($changes) {
     $script:world = @{ lookups = 0; partitionAfter = 0; letter = [char]'Q'; assignments = 0; assignFailures = 0
-        volumeLookups = 0; volumeAfter = 0; fileSystem = 'NTFS' }
+        volumeLookups = 0; volumeAfter = 0; fileSystem = 'NTFS'; letterNeverShows = $false }
     foreach ($k in $changes.Keys) { $script:world[$k] = $changes[$k] }
 }
 $script:failed = 0
@@ -59,7 +59,8 @@ Test-Case 'a missing drive letter is assigned, retrying after a failure' {
 foreach ($case in @(
         @{ name = 'no partition'; world = @{ partitionAfter = 1000000 }; says = 'no basic partition yet' },
         @{ name = 'no drive letter'; world = @{ letter = [char]0; assignFailures = 1000000 }; says = 'the disk is busy' },
-        @{ name = 'no file system'; world = @{ fileSystem = '' }; says = 'drive Q: is not readable yet' })) {
+        @{ name = 'no file system'; world = @{ fileSystem = '' }; says = 'drive Q: is not readable yet' },
+        @{ name = 'an assigned letter that never shows'; world = @{ letter = [char]0; letterNeverShows = $true }; says = 'a drive letter was assigned but does not show yet' })) {
     Test-Case "$($case.name) ends in a mount-readiness failure within the time limit" {
         Start-World $case.world
         $watch = [Diagnostics.Stopwatch]::StartNew()
