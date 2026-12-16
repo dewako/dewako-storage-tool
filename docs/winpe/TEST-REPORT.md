@@ -284,3 +284,21 @@ the WinPE progress line for all of them.
 | 4 | Desktop header rendered in a browser against the front end alone (no Tauri backend), and `tsc` clean | passed; the desktop times were not exercised against a live job |
 
 ISO 567,603,200 bytes, SHA-256 `778ac6f9969fb824ab43e66f3112230ea12a10e5bc2be5ac8e5ca21fbe005a9e` (the build the screenshots above are from).
+
+## Build of 2026-12-16: undelete fixes
+
+ISO from commit `7f5f7f5`, SHA-256 `d38836acada0aed055724ce50e2133db2756d1fcdb42e836c07aa6b67cdb9fbb`, built into a temporary
+folder (not `recovery\out`). UEFI VM with Secure Boot, 4 GB, virtual disks only: a source with NTFS,
+FAT32 and exFAT volumes, three files deleted on each, and an empty NTFS destination. Files compared on
+the host by SHA-256.
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Boot, launcher, storage window, Recover files | passed |
+| 2 | NTFS (previous build of the same day) | the file marked "good" identical; the 2 marked overwritten / partly overwritten differ (5 of 150 and 13 of 768 clusters had been overwritten before the VM started) |
+| 3 | FAT32 (previous build) | 3 of 3 identical (1 "good", 2 "unverified") |
+| 4 | exFAT, then power cut about 6 s after "saved" | before the flush fix: a 300-byte file was zeros. With this ISO: 3 of 3 identical |
+| 5 | FAT32 folder overwritten by Windows before boot (earlier source disk) | nothing listed and no explanation; a warning was added and unit-tested, not seen on screen |
+
+Tests 2 and 3 used the ISO from `5ed5dcc`, which differs from this one only by the flush. Not covered:
+BIOS boot, a real PC.

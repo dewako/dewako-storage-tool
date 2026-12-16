@@ -6,9 +6,9 @@ State on 2026-12-16. Labels are defined in [01_PRODUCT_OVERVIEW.md](01_PRODUCT_O
 
 | | Detect | Undelete | Lost-volume / damaged recovery |
 |---|---|---|---|
-| NTFS | TESTED | TESTED, VERIFIED on a small WinPE set; defects open | PLANNED |
-| FAT32 | TESTED | TESTED (synthetic); defects open | PLANNED |
-| exFAT | TESTED | TESTED (synthetic); defects open | PLANNED |
+| NTFS | TESTED | VERIFIED on a small set | PLANNED |
+| FAT32 | TESTED | VERIFIED on a small set; fragmented files cannot be rebuilt | PLANNED |
+| exFAT | TESTED | VERIFIED on a small set | PLANNED |
 | FAT12/16 | TESTED | PLANNED | PLANNED |
 | BitLocker (locked) | TESTED | UNSUPPORTED until unlocked | – |
 | ReFS, ext2/3/4, HFS+, APFS, XFS, Btrfs, ZFS | by name at most | PLANNED, not supported | PLANNED |

@@ -20,7 +20,7 @@ A drive is a long row of numbered blocks. A file system keeps two things apart: 
 1. Open the Recovery tab (or "Recover files" in the WinPE storage window).
 2. Choose the source drive and a destination on a **different physical drive**.
 3. List deleted files, tick what you want, recover.
-4. **Open every recovered file.** "good" only means Windows has not given its space to another file. It can still be wrong ([why](00_EXISTING_IMPLEMENTATION_AUDIT.md#defects-reproduced-on-synthetic-images)), especially for large files on memory cards.
+4. **Open every recovered file.** "good" only means its space has not been given to another file. "unverified" means the drive no longer says where the pieces were, which is common for large files on FAT32 memory cards. "unknown" means reuse could not be checked. Read any warning shown with the list: it says when the list is incomplete.
 
 ## Two ways of finding files
 

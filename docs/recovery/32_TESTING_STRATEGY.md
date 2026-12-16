@@ -4,7 +4,7 @@ Compiling proves nothing about recovery. A feature counts when recovered bytes a
 
 ## Today
 
-Unit tests on hand-built images (undelete), mocked inputs (PhotoRec wrapper) and a faulty-reader double (imaging); one manual WinPE VM check for NTFS. CI runs the `app` tests, not the `winpe` ones. Hand-built images share the code author's assumptions, which is how defects R5, R7 and R8 passed.
+Unit tests on hand-built images (undelete), mocked inputs (PhotoRec wrapper) and a faulty-reader double (imaging); manual WinPE VM checks. CI runs the `app` and `winpe` tests. [`testing/undelete-check.ps1`](../../testing/undelete-check.ps1) compares undelete results with known hashes on NTFS, FAT32 and exFAT volumes written by Windows on a temporary virtual disk (administrator, run by hand). Hand-built images share the code author's assumptions, which is how defects R5, R7 and R8 first passed.
 
 ## Test layers (PLANNED)
 

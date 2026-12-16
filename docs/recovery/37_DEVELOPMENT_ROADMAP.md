@@ -5,7 +5,7 @@ Phases are gates: a phase is done when its exit test passes, not when its code e
 | Phase | Work | Exit test | Status |
 |---|---|---|---|
 | 0 | Audit | this document set | done 2026-12-16 |
-| 1 | Approve architecture; fix defects R1–R8 in the current undelete, each with a regression test; stop the automatic PhotoRec start; run `winpe` tests in CI | all eight probes fail to reproduce; VM check repeated | PLANNED |
+| 1 | Approve architecture; fix defects R1–R8 in the current undelete, each with a regression test; stop the automatic PhotoRec start; run `winpe` tests in CI | all eight probes fail to reproduce; VM check repeated | done 2026-12-16 |
 | 2 | `recovery-core`: `ReadSource`, image files as sources, partitions, detection, result model, jobs (progress, cancel), recovery logging, minimal verified imaging; Windows-made fixtures | fixtures scan from image and VHDX with identical results | PLANNED |
 | 3 | Basic: NTFS (`$ATTRIBUTE_LIST`, timestamps, folders, ADS), FAT32/exFAT chains, Recycle Bin, preview, report | ≥ fixture manifest recovered; zero "wrong" results presented as good | PLANNED |
 | 4 | Medium: whole-device scan, lost partitions, orphan records, carver + first handlers (JPEG, PNG, PDF, ZIP/Office, MP4) | carving corpus with measured false positives | PLANNED |

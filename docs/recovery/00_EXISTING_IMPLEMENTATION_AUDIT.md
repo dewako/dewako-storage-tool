@@ -1,6 +1,8 @@
 # Audit of the existing recovery implementation
 
-Audit date: 2026-12-16. Code audited: `main` at `7fc9db4`. No program code was changed.
+Audit date: 2026-12-16. Code audited: `main` at `7fc9db4`; the sections below describe that code.
+
+> **Update, same day (Phase 1, commits `fa2b955`–`7f5f7f5`).** Defects R1–R8 are fixed, the automatic PhotoRec start is gone and CI runs the `winpe` tests. See [what changed](#phase-1-fixes).
 
 How to read the evidence labels used here:
 
@@ -111,11 +113,33 @@ The two undelete source files were copied unchanged (except the Tauri attributes
 | R7 | High | exFAT `visit` | fragmented file with its FAT chain still on disk: chain ignored, wrong second cluster, "good" | recoverable file returned wrong |
 | R8 | Medium | `Fs::directory` | deleted exFAT folder stored through the FAT (NoFatChain = 0) → nothing listed (it is tested for a "." entry, which exFAT folders do not have) | whole folders missed |
 
+### Phase 1 fixes
+
+| ID | Now | Regression test |
+|---|---|---|
+| R1 | condition "unknown" when the bitmap cannot be read; a warning says so | `without_a_bitmap_no_file_is_called_good` |
+| R2 | extensions joined only with the matching sequence number; a missing piece stops the copy | `only_extensions_of_the_deleted_file_itself_are_joined`, `a_missing_middle_piece_stops_the_copy` |
+| R3 | a record claiming more than the volume holds is "damaged" and nothing is written | `a_record_claiming_more_than_the_volume_holds_writes_nothing` |
+| R4 | unreadable records are retried one by one, counted and shown as a warning; so are damaged records and a partly located MFT | `unreadable_and_damaged_file_records_are_reported` |
+| R5 | a FAT32 deleted file of several clusters is "unverified", never "good" (the content still cannot be proven) | `a_deleted_fat32_file_of_several_clusters_is_never_called_good` |
+| R6 | long names are used only when the checksum fits the short entry | `a_long_name_of_another_file_is_not_used` |
+| R7 | a complete chain left in the FAT is followed; without one, "unverified" | `a_fragmented_exfat_file_follows_the_chain_left_in_the_fat` |
+| R8 | deleted exFAT folders are read through their chain, or their first cluster | `a_deleted_exfat_folder_is_read_with_or_without_a_chain` |
+
+New limits these fixes bring: a sparse file whose recorded size is larger than the volume is refused; a FAT32 file that was in one piece is also "unverified"; an exFAT chain left on disk is trusted when it is complete and its clusters are free, which cannot show that another file used and freed them in between.
+
+**Found during Phase 1 and fixed:**
+
+* A deleted folder whose cluster had been reused (seen in the WinPE check: Windows wrote its own file there) gave an empty list with no explanation. There is now a warning (`a_deleted_folder_whose_place_was_reused_is_reported`).
+* Recovered files were not flushed, so a power cut right after "saved" left a 300-byte file as zeros. Each file is now flushed; the same cut then left all files identical.
+
+**Found during Phase 1, not fixable:** a deleted FAT32 folder larger than one cluster loses the location of the rest of its entries, so some files are not listed. The program warns about it.
+
 ## Further problems found by reading (not yet reproduced)
 
 * The MFT's own `$ATTRIBUTE_LIST` is not followed, so a heavily fragmented MFT is scanned only in part.
 * Extension records' base reference and sequence are not checked for directories either; names held in extension records are ignored, so such files are skipped.
-* A corrupt MFT size makes `list` loop over unreadable chunks with no way to cancel.
+* A corrupt MFT size made `list` loop over unreadable chunks (Phase 1: the walk is now limited to the volume; scans still cannot be cancelled).
 * `check_destination` compares drive letters; a destination folder that is a mount point of a volume on the source drive is not detected.
 * Network destinations are refused (`check_destination`), although recovery to a network share is a goal.
 * `LAST` is keyed by disk number and letter; a different card in the same reader keeps the old list.

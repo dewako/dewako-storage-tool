@@ -8,7 +8,7 @@ One tested Rust recovery core used by two programs: the Windows app and the WinP
 
 | You can | Status |
 |---|---|
-| List deleted files with names and folders on NTFS, FAT32, exFAT and copy them elsewhere | IMPLEMENTED, with [known defects](00_EXISTING_IMPLEMENTATION_AUDIT.md#defects-reproduced-on-synthetic-images) |
+| List deleted files with names and folders on NTFS, FAT32, exFAT and copy them elsewhere | VERIFIED on small sets, [with limits](06_RECOVERY_MODES.md) |
 | Run PhotoRec (by file type) or TestDisk from the Windows app, if you supply them | IMPLEMENTED (external programs) |
 | Make a raw image of a drive | IMPLEMENTED (basic) |
 | Everything else in this document set | PLANNED |

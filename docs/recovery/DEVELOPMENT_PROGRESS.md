@@ -35,3 +35,29 @@ Not run: the ignored tests, the ISO build, any VM boot, PhotoRec/TestDisk (no co
 4. Whether TestDisk/PhotoRec stay as optional external tools (recommended), and whether they should ever go on the WinPE media (GPL obligations).
 
 **Next steps (after approval):** Phase 1 of the roadmap.
+
+## 2026-12-16 – Phase 1: undelete defects fixed
+
+The owner approved Phase 1.
+
+**Implemented:** R1–R8 fixed; "unverified", "unknown" and "damaged" conditions; warnings for anything unread or incomplete; flush after each recovered file; PhotoRec only on request; `winpe` tests in CI; `testing/undelete-check.ps1`.
+
+**Files changed:** `app/src-tauri/src/undelete.rs`, `undelete/fat.rs`, `lib.rs`, `app/src/Undelete.tsx`, `winpe/src/recovery_files.rs`, `.github/workflows/test.yml`, `testing/undelete-check.ps1`, these documents, `docs/winpe/TEST-REPORT.md`.
+
+**Algorithms changed:** extension-record joining, run-list gap handling, condition analysis, FAT long-name matching, exFAT chain following and deleted-folder reading.
+
+**Existing tests changed:** the NTFS test volume now states its size and the FAT32 long-name entry carries its checksum, as real volumes do; one expectation changed from "good" to "unverified" (a two-cluster FAT32 file).
+
+**Tests run:** `app` crate 213 passed, 34 ignored (before the flush change; the 19 undelete tests were rerun after it), plus the timing test; `winpe` 19 passed, 1 ignored; Node 32 passed; the eight audit probes no longer show the defects; front end type-checks and builds.
+
+| Volume written by Windows (virtual disk) | Deleted | Right, "good" | Right, "unverified" | Wrong, flagged | Wrong, "good" | Not listed |
+|---|---|---|---|---|---|---|
+| NTFS (large file in 4 pieces) | 45 | 45 | 0 | 0 | 0 | 0 |
+| FAT32 (large file in 65 pieces) | 45 | 40 | 2 | 1 | 0 | 2 (warned) |
+| exFAT (large file in 65 pieces) | 45 | 45 | 0 | 0 | 0 | 0 |
+
+WinPE: see the [test report](../winpe/TEST-REPORT.md).
+
+**Not done:** the desktop screen was not clicked through (built and type-checked only); no physical disk; no BIOS boot; PhotoRec not available on this PC.
+
+**Next step:** Phase 2 (`recovery-core`).

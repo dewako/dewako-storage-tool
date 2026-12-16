@@ -10,7 +10,7 @@ sequenceDiagram
   participant D as destination
   UI->>E: undelete_scan(disk, letter, folder)
   E->>S: boot sector, MFT or directories, bitmap
-  E-->>UI: [{id, folder, name, size, condition}]
+  E-->>UI: files [{id, folder, name, size, condition}] and warnings
   Note over E: run lists kept in memory (LAST)
   UI->>E: undelete_recover(ids, destination)
   E->>E: recovery::destination – other physical disk?
@@ -19,7 +19,7 @@ sequenceDiagram
   E-->>UI: saved, failed, stopped
 ```
 
-The desktop screen then starts PhotoRec on the same volume with the types of the listed files.
+The desktop screen offers, as a separate button, a PhotoRec search for the types of the listed files.
 
 ## Today: imaging (IMPLEMENTED)
 
