@@ -359,14 +359,19 @@ fn belongs(long: &[u16], checksum: u8, short: &[u8]) -> bool {
 }
 
 /// Whether every entry up to the end marker could have been written by a FAT driver:
-/// no reserved attribute bits, and only characters a short name may hold.
+/// no reserved attribute bits, and only bytes a short name may hold. In the East Asian
+/// code pages `[`, `\\`, `]` and `|` can be the second half of a character, so those are
+/// allowed after a byte of 0x80 or more (deletion turns only the first byte into 0xE5).
 fn looks_like_fat_entries(raw: &[u8]) -> bool {
     raw.chunks_exact(32).take_while(|e| e[0] != 0).all(|e| {
         e[11] == 0x0F
             || (e[11] & 0xC0 == 0
-                && e[1..11]
-                    .iter()
-                    .all(|&c| c >= 0x20 && !b"\"*+,/:;<=>?[\\]|".contains(&c)))
+                && (1..11).all(|i| {
+                    let c = e[i];
+                    c >= 0x20
+                        && (!b"\"*+,/:;<=>?[\\]|".contains(&c)
+                            || (b"[\\]|".contains(&c) && e[i - 1] >= 0x80))
+                }))
     })
 }
 
@@ -1484,6 +1489,23 @@ mod tests {
         let (files, warnings) = scanned(image);
         assert!(files.is_empty(), "{files:?}");
         assert!(warned(&warnings, "were not read"), "{warnings:?}");
+    }
+
+    #[test]
+    fn east_asian_short_names_do_not_end_a_large_deleted_folder() {
+        // Trail bytes 5C, 5B, 5D and 7C after a lead byte; E5 stands in for a deleted one.
+        for name in [b"\xE5\x5CBCDEFGBIN", b"\xE5A\x95\x5CDEFGBIN", b"\xE5A\x83\x7CDEFGBIN", b"\xE5A\x81\x5B\x81\x5DGHBIN"] {
+            let mut image = fat32();
+            put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+            put(&mut image, 3 * CLUSTER, &short(b".          ", 0x10, 3, 0));
+            for i in 1..16 {
+                put(&mut image, 3 * CLUSTER + i * 32, &short(b"\xE5ILE    BIN", 0x20, 20, 10));
+            }
+            put(&mut image, 4 * CLUSTER, &short(name, 0x20, 21, 10));
+            assert_eq!(scanned(image).0.len(), 16, "{name:?}");
+        }
+        // The same characters on their own are not part of a short name.
+        assert!(!super::looks_like_fat_entries(&short(b"AB\x5CDEFGHBIN", 0x20, 5, 1)));
     }
 
     #[test]
