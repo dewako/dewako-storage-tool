@@ -305,6 +305,11 @@ impl Fs {
                     gaps.reused += 1;
                     break;
                 }
+                // Later clusters are only guessed to follow. File data there must not
+                // be listed as deleted files.
+                if c != e.first && !looks_like_fat_entries(&bytes) {
+                    break;
+                }
                 let ended = bytes.chunks_exact(32).any(|entry| entry[0] == 0);
                 gaps.guessed += u32::from(c == e.first && !ended);
                 out.extend(bytes);
@@ -351,6 +356,18 @@ fn belongs(long: &[u16], checksum: u8, short: &[u8]) -> bool {
                 b == b'_' || b >= 0x80 || b == 0x05
             }
         })
+}
+
+/// Whether every entry up to the end marker could have been written by a FAT driver:
+/// no reserved attribute bits, and only characters a short name may hold.
+fn looks_like_fat_entries(raw: &[u8]) -> bool {
+    raw.chunks_exact(32).take_while(|e| e[0] != 0).all(|e| {
+        e[11] == 0x0F
+            || (e[11] & 0xC0 == 0
+                && e[1..11]
+                    .iter()
+                    .all(|&c| c >= 0x20 && !b"\"*+,/:;<=>?[\\]|".contains(&c)))
+    })
 }
 
 /// FAT32: 8.3 entries, each preceded by the pieces of its long name, last piece first.
@@ -1334,6 +1351,33 @@ mod tests {
         let (files, warnings) = scanned(image);
         assert!(files.is_empty());
         assert!(warned(&warnings, "2 deleted files or folders have no usable start"), "{warnings:?}");
+    }
+
+    #[test]
+    fn file_data_after_a_large_deleted_folder_is_not_read_as_entries() {
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+        let full = |image: &mut [u8]| {
+            put(image, 3 * CLUSTER, &short(b".          ", 0x10, 3, 0));
+            for i in 1..16 {
+                put(image, 3 * CLUSTER + i * 32, &short(b"\xE5ILE    BIN", 0x20, 20, 10));
+            }
+        };
+        full(&mut image);
+        // The next cluster holds a file's bytes, one stretch of which would pass for a
+        // deleted entry on its own.
+        for (i, byte) in image[4 * CLUSTER..5 * CLUSTER].iter_mut().enumerate() {
+            *byte = (i * 37 + 11) as u8;
+        }
+        put(&mut image, 4 * CLUSTER, &short(b"\xE5HOST   BIN", 0x20, 21, 10));
+        let (files, warnings) = scanned(image.clone());
+        assert_eq!(files.len(), 15);
+        assert!(files.iter().all(|f| f.1 != "_HOST.BIN"), "{files:?}");
+        assert!(!warned(&warnings, "no usable start"), "{warnings:?}");
+        // Real entries in the next cluster are still found.
+        image[4 * CLUSTER..5 * CLUSTER].fill(0);
+        put(&mut image, 4 * CLUSTER, &short(b"\xE5HOST   BIN", 0x20, 21, 10));
+        assert_eq!(scanned(image).0.len(), 16);
     }
 
     #[test]
