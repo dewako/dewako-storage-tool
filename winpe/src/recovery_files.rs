@@ -21,7 +21,7 @@ pub(super) struct Found {
 }
 
 pub(super) enum Outcome {
-    Listed(Vec<Value>, (u64, String)),
+    Listed(Vec<Value>, Vec<String>, (u64, String)),
     Restored(Value),
 }
 
@@ -131,7 +131,11 @@ pub(super) fn search() {
     begin(Active::Files, &format!("Looking for deleted files on {letter}:"));
     *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     std::thread::spawn(move || {
-        let r = ops::undelete_scan(disk as u32, &letter).map(|f| Outcome::Listed(f, (disk, letter)));
+        let r = ops::undelete_scan(disk as u32, &letter).map(|mut found| {
+            let warnings = found["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(String::from)).collect();
+            let files = found["files"].as_array_mut().map(std::mem::take).unwrap_or_default();
+            Outcome::Listed(files, warnings, (disk, letter))
+        });
         *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
     });
 }
@@ -183,10 +187,15 @@ pub(super) fn tick() {
         };
     };
     match r {
-        Ok(Outcome::Listed(files, from)) => {
+        Ok(Outcome::Listed(files, warnings, from)) => {
             let n = files.len();
             with(|s| (s.found.files, s.found.from) = (files, Some(from)));
-            end(&if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact.") }, false);
+            for w in &warnings {
+                log(&format!("  warning: {w}"));
+            }
+            let found = if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.") };
+            let warned = if warnings.is_empty() { String::new() } else { format!("INCOMPLETE OR UNCHECKED: {} ", warnings.join(" ")) };
+            end(&format!("{warned}{found}"), !warnings.is_empty());
         }
         Ok(Outcome::Restored(r)) => {
             let failed = r["failed"].as_array().cloned().unwrap_or_default();

@@ -136,10 +136,10 @@ pub mod ops {
         crate::storage::engine::operation_recover(id, action)
     }
 
-    /// Deleted files the file table of volume `letter` still names: {id, folder, name,
-    /// size, condition}. Only reads.
-    pub fn undelete_scan(disk: u32, letter: &str) -> Result<Vec<Value>, String> {
-        crate::undelete::undelete_scan(disk, format!("{letter}:"), String::new())?.iter().map(|f| serde_json::to_value(f).map_err(|e| e.to_string())).collect()
+    /// Deleted files the file table of volume `letter` still names: {files: [{id, folder,
+    /// name, size, condition}], warnings: [text]}. Only reads.
+    pub fn undelete_scan(disk: u32, letter: &str) -> Result<Value, String> {
+        serde_json::to_value(crate::undelete::undelete_scan(disk, format!("{letter}:"), String::new())?).map_err(|e| e.to_string())
     }
 
     /// Copies files of the last scan to `Dewako_Recovered` on volume `to`, which must be

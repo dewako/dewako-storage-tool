@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FolderField } from "./Recovery";
 
 type Deleted = { id: number; folder: string; name: string; size: number; condition: string };
+type Scanned = { files: Deleted[]; warnings: string[] };
 type Restored = { folder: string; saved: number; failed: string[] };
 type Node = { name: string; folders: Map<string, Node>; files: Deleted[]; ids: number[] };
 
@@ -96,11 +97,12 @@ export default function Undelete({ source, volumes, folder }: Props) {
   const typed = /^[a-z]:/i.exec(only.trim())?.[0].toUpperCase();
   const letter = typed ?? (listable.includes(chosen) ? chosen : (listable[0] ?? ""));
   const within = only.trim().slice(typed ? 2 : 0);
-  const reset = () => { setFiles(null); setPicked(new Set()); setMessage(""); };
+  const reset = () => { setFiles(null); setPicked(new Set()); setMessage(""); setWarnings([]); };
   const [files, setFiles] = useState<Deleted[] | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const root = useMemo(() => (files ? tree(files) : null), [files]);
 
@@ -130,25 +132,26 @@ export default function Undelete({ source, volumes, folder }: Props) {
   const list = () => run("Reading the file table. This can take a few minutes.", async () => {
     setFiles(null);
     setPicked(new Set());
-    if (!folder.trim()) throw "Choose where to save at the top first. PhotoRec writes what it finds there.";
+    setWarnings([]);
     if (!listable.includes(letter)) throw `${letter} is not an NTFS, FAT32 or exFAT volume on the drive selected on the left.`;
-    const found = await invoke<Deleted[]>("undelete_scan", { source, letter, within });
+    const { files: found, warnings } = await invoke<Scanned>("undelete_scan", { source, letter, within });
     setFiles(found);
+    setWarnings(warnings);
     // A scan of one folder starts with everything ticked, ready to recover.
     if (within) setPicked(new Set(found.map((file) => file.id)));
-    const types = families(found);
-    const listed = found.length
+    setMessage(found.length
       ? `${found.length.toLocaleString()} deleted files are recorded with their names.`
-      : `No deleted files are still recorded in ${only.trim() || letter}.`;
-    try {
-      await invoke("start_recovery", {
-        method: "photorec", source, folder: folder.trim(), types, volume: letter,
-      });
-      setMessage(`${listed} PhotoRec is now scanning ${letter} for ${types.join(", ") || "every file type"}. `
-        + "Its results appear under Deep scan activity.");
-    } catch (e) {
-      setMessage(`${listed} PhotoRec did not start: ${e}`);
-    }
+      : `No deleted files are still recorded in ${only.trim() || letter}.`);
+  });
+
+  const types = files ? families(files) : [];
+
+  // Asked for, never automatic: PhotoRec reads the whole volume and writes what it finds.
+  const deep = () => run("Starting PhotoRec…", async () => {
+    await invoke("start_recovery", {
+      method: "photorec", source, folder: folder.trim(), types, volume: letter,
+    });
+    setMessage(`PhotoRec is scanning ${letter} for ${types.join(", ")}. Its results appear under Deep scan activity.`);
   });
 
   const recover = () => run("Recovering. Keep the app open.", async () => {
@@ -164,8 +167,9 @@ export default function Undelete({ source, volumes, folder }: Props) {
       <h2>Recover deleted files by folder (NTFS, FAT32, exFAT)</h2>
       <small>
         Keeps names and folders, and only reads the source drive. "good" means the space has not been reused;
-        it does not prove the content is intact. Open the files to check them. On FAT32 and exFAT (memory cards,
-        USB sticks) fragmented files may come back damaged.
+        it does not prove the content is intact. Open the files to check them. "unverified" (memory cards, USB
+        sticks) means the drive no longer records where the pieces were: the file was taken as one unbroken run
+        and may come back damaged. "unknown" means reuse could not be checked.
       </small>
       {!listable.length ? <div>This drive has no NTFS, FAT32 or exFAT volume with a drive letter. Use the deep scan below.</div> : (
         <>
@@ -174,10 +178,6 @@ export default function Undelete({ source, volumes, folder }: Props) {
             onChange={(f) => { setOnly(f); reset(); }} />
           <button disabled={busy} onClick={list}>{only.trim() ? "Scan this folder" : "Scan whole volume"}</button>
         </div>
-        <small>
-          Scanning also starts PhotoRec on the whole volume. PhotoRec cannot limit itself to a folder and loses
-          file names; it searches for the file types recorded as deleted in your folder.
-        </small>
         <small>If the folder itself was deleted, choose the folder that held it, or type its old path.</small>
         <div className="row">
           <label>
@@ -190,11 +190,21 @@ export default function Undelete({ source, volumes, folder }: Props) {
           <button disabled={busy || !picked.size || !folder.trim()} onClick={recover}>
             Recover {picked.size.toLocaleString()} selected
           </button>
+          <button disabled={busy || !types.length || !folder.trim()} onClick={deep}>
+            Also search by file type (PhotoRec)
+          </button>
         </div>
+        {types.length > 0 && (
+          <small>
+            PhotoRec searches the whole volume for {types.join(", ")}. It cannot limit itself to a folder and
+            loses file names.
+          </small>
+        )}
         </>
       )}
       {picked.size > 0 && !folder.trim() && <div>! Choose where to save at the top first.</div>}
       {message && <div role="status">{message}</div>}
+      {warnings.map((w) => <div key={w} role="alert">! {w}</div>)}
       {failed.length > 0 && <pre>{failed.slice(0, 50).join("\n")}</pre>}
       {root && root.ids.length > 0 && (
         <ul className="tree"><Folder at={root} picked={picked} pick={pick} start /></ul>

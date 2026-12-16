@@ -28,3 +28,5 @@ jobs:
       # its own, not beside the CPU-heavy backup tests.
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip auto_keeps_threads_unless_overlapped_is_clearly_faster
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib auto_keeps_threads_unless_overlapped_is_clearly_faster
+      # The recovery environment's programs are a package of their own.
+      - run: cargo test --locked --manifest-path ../winpe/Cargo.toml

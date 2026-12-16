@@ -99,10 +99,20 @@ struct Data {
 }
 
 impl Data {
+    /// The runs in file order, up to the first piece that is missing or overlaps: what
+    /// follows a gap has no known place in the file.
     fn runs(&self) -> Vec<Run> {
         let mut pieces = self.pieces.clone();
         pieces.sort_by_key(|p| p.0);
-        pieces.into_iter().flat_map(|p| p.1).collect()
+        let (mut out, mut next) = (Vec::new(), 0u64);
+        for (first, list) in pieces {
+            if first != next {
+                break;
+            }
+            next = list.iter().fold(next, |at, r| at.saturating_add(r.clusters));
+            out.extend(list);
+        }
+        out
     }
 }
 
@@ -111,6 +121,8 @@ struct Record {
     directory: bool,
     sequence: u16,
     base: u64,
+    /// For an extension record, the sequence number its base had.
+    base_sequence: u16,
     /// (parent record, parent sequence, name)
     name: Option<(u64, u16, String)>,
     data: Option<Data>,
@@ -142,6 +154,7 @@ fn parse_record(record: &mut [u8]) -> Option<Record> {
         directory: flags & 2 != 0,
         sequence: u16_at(record, 0x10),
         base: u64_at(record, 0x20) & 0xFFFF_FFFF_FFFF,
+        base_sequence: (u64_at(record, 0x20) >> 48) as u16,
         name: None,
         data: None,
     };
@@ -206,6 +219,8 @@ fn parse_record(record: &mut [u8]) -> Option<Record> {
 #[derive(Clone, Copy)]
 struct Volume {
     cluster: u64,
+    /// Clusters on the volume; nothing a record says may reach past them.
+    clusters: u64,
     /// Byte offset of cluster 0 as used in run lists.
     base: u64,
     record: usize,
@@ -235,8 +250,13 @@ fn boot<R: Read + Seek>(source: &mut R) -> io::Result<Volume> {
     if !(512..=2 << 20).contains(&cluster) || !(512..=65536).contains(&record) {
         return Err(bad("The NTFS boot sector is damaged."));
     }
+    let clusters = u64_at(&b, 0x28).checked_mul(sector).unwrap_or(0) / cluster;
+    if clusters == 0 || clusters.checked_mul(cluster).is_none() {
+        return Err(bad("The NTFS boot sector is damaged."));
+    }
     Ok(Volume {
         cluster,
+        clusters,
         base: 0,
         record: record as usize,
         mft: u64_at(&b, 0x30),
@@ -252,6 +272,9 @@ fn copy_data<R: Read + Seek, W: Write>(
 ) -> io::Result<()> {
     if data.unreadable {
         return Err(bad("Compressed or encrypted files are not supported."));
+    }
+    if impossible(data, volume) {
+        return Err(bad("The record is damaged: it describes more than the volume can hold."));
     }
     if let Some(bytes) = &data.resident {
         return target.write_all(bytes);
@@ -287,29 +310,52 @@ fn copy_data<R: Read + Seek, W: Write>(
     Ok(())
 }
 
-/// Share of a deleted file's clusters that now belong to something else.
-fn condition(data: &Data, bitmap: &[u8]) -> &'static str {
+/// Whether a record claims a size or clusters that do not fit on the volume. Copying
+/// such a record could fill the destination with invented data.
+fn impossible(data: &Data, volume: Volume) -> bool {
+    if data.resident.is_some() {
+        return false;
+    }
+    let mut stored = 0u64;
+    let outside = data.runs().iter().any(|run| {
+        let Some(lcn) = run.lcn else { return false };
+        stored = stored.saturating_add(run.clusters);
+        lcn.saturating_add(run.clusters) > volume.clusters
+    });
+    outside || stored > volume.clusters || data.size > volume.clusters * volume.cluster
+}
+
+/// Share of a deleted file's clusters that now belong to something else. "good" is only
+/// said when every cluster of the file was found in the bitmap and is free.
+fn condition(data: &Data, volume: Volume, bitmap: &[u8]) -> &'static str {
     if data.unreadable {
         return "unsupported";
     }
     if data.resident.is_some() || data.size == 0 {
         return "good";
     }
-    let (mut total, mut used) = (0u64, 0u64);
+    if impossible(data, volume) {
+        return "damaged";
+    }
+    let (mut total, mut used, mut covered, mut unchecked) = (0u64, 0u64, 0u64, false);
     for run in data.runs() {
+        covered = covered.saturating_add(run.clusters);
         let Some(lcn) = run.lcn else { continue };
-        // Cap the walk, so a corrupt record cannot stall the scan.
-        for c in lcn..lcn.saturating_add(run.clusters.min(1 << 26)) {
+        for c in lcn..lcn + run.clusters {
             let Some(byte) = bitmap.get((c / 8) as usize) else {
+                unchecked = true;
                 break;
             };
             total += 1;
             used += u64::from(byte >> (c % 8) & 1);
         }
     }
+    // Part of the file's location is missing from the records.
+    unchecked |= covered < data.size.div_ceil(volume.cluster);
     match used {
+        0 if unchecked => "unknown",
         0 => "good",
-        n if n < total => "partly overwritten",
+        n if n < total || unchecked => "partly overwritten",
         _ => "overwritten",
     }
 }
@@ -327,6 +373,8 @@ struct Listing {
     volume: Volume,
     files: Vec<Deleted>,
     data: Vec<Data>,
+    /// What could not be read, so an incomplete list is never mistaken for a full one.
+    warnings: Vec<String>,
 }
 
 /// Builds the folder path of a record. A parent that has since been reused is "lost".
@@ -374,26 +422,36 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
 
     let mut dirs: HashMap<u64, Record> = HashMap::new();
     let mut deleted: HashMap<u64, Record> = HashMap::new();
-    let mut extensions: Vec<(u64, Data)> = Vec::new();
+    let mut extensions: Vec<(u64, u16, Data)> = Vec::new();
+    let (mut unreadable, mut damaged) = (0u64, 0u64);
+    let mut warnings = Vec::new();
     let mut bitmap_data = None;
     let mut index = 0u64;
     let mut chunk = vec![0u8; (1 << 20) / volume.record * volume.record];
     let mut left = mft.size;
     for run in mft.runs() {
-        let Some(lcn) = run.lcn else { continue };
-        let mut at = lcn.saturating_mul(volume.cluster);
-        let mut length = run.clusters.saturating_mul(volume.cluster).min(left);
+        let Some(lcn) = run.lcn.filter(|l| *l < volume.clusters) else { continue };
+        let mut at = lcn * volume.cluster;
+        let mut length = (run.clusters.min(volume.clusters - lcn) * volume.cluster).min(left);
         left -= length;
         while length > 0 {
             let n = length.min(chunk.len() as u64) as usize;
-            // An unreadable stretch of the table loses those records, not the whole scan.
+            // An unreadable stretch of the table loses those records, not the whole scan:
+            // it is read again record by record and the lost ones are counted.
             if read_at(source, at, &mut chunk[..n]).is_err() {
-                chunk[..n].fill(0);
+                for (i, one) in chunk[..n].chunks_mut(volume.record).enumerate() {
+                    if read_at(source, at + (i * volume.record) as u64, one).is_err() {
+                        one.fill(0);
+                        unreadable += 1;
+                    }
+                }
             }
             for raw in chunk[..n].chunks_exact_mut(volume.record) {
                 let number = index;
                 index += 1;
+                let marked = raw.starts_with(b"FILE") || raw.starts_with(b"BAAD");
                 let Some(mut r) = parse_record(raw) else {
+                    damaged += u64::from(marked);
                     continue;
                 };
                 if number == BITMAP {
@@ -401,7 +459,7 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
                 }
                 if r.base != 0 {
                     if let Some(data) = r.data {
-                        extensions.push((r.base, data));
+                        extensions.push((r.base, r.base_sequence, data));
                     }
                 } else if r.directory {
                     dirs.insert(number, r);
@@ -414,8 +472,10 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         }
     }
     // Large or fragmented files keep parts of their location in extra records.
-    for (base, extra) in extensions {
-        if let Some(r) = deleted.get_mut(&base) {
+    for (base, sequence, extra) in extensions {
+        // Freeing a record raises its sequence number by one. Any other number means the
+        // extension belongs to an earlier file that used the same record.
+        if let Some(r) = deleted.get_mut(&base).filter(|r| r.sequence == sequence.wrapping_add(1)) {
             let data = r.data.get_or_insert_with(Data::default);
             if extra.pieces.iter().any(|p| p.0 == 0) {
                 (data.size, data.initialized) = (extra.size, extra.initialized);
@@ -426,8 +486,24 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     }
 
     let mut bitmap = Vec::new();
-    if let Some(data) = bitmap_data.filter(|d| d.size <= 1 << 29) {
-        copy_data(source, volume, &data, &mut bitmap)?;
+    let checked = bitmap_data
+        .filter(|d| d.size <= 1 << 29)
+        .is_some_and(|d| copy_data(source, volume, &d, &mut bitmap).is_ok());
+    if !checked || (bitmap.len() as u64) < volume.clusters.div_ceil(8) {
+        bitmap.clear();
+        warnings.push("The cluster bitmap could not be read, so reuse of the files' space is not known.".into());
+    }
+    if left > 0 {
+        warnings.push(format!(
+            "Only part of the file table could be located ({} KB is missing), so deleted files may be missing from the list.",
+            left.div_ceil(1024)
+        ));
+    }
+    if unreadable > 0 {
+        warnings.push(format!("{unreadable} file records could not be read from the drive, so deleted files may be missing from the list."));
+    }
+    if damaged > 0 {
+        warnings.push(format!("{damaged} file records are damaged and were skipped."));
     }
 
     let mut numbers: Vec<u64> = deleted.keys().copied().collect();
@@ -445,7 +521,7 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
             folder: path_of(&dirs, parent, sequence),
             name,
             size: data.size,
-            condition: condition(&data, &bitmap),
+            condition: condition(&data, volume, &bitmap),
         });
         datas.push(data);
     }
@@ -453,6 +529,7 @@ fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         volume,
         files,
         data: datas,
+        warnings,
     })
 }
 
@@ -591,8 +668,14 @@ fn open_volume(source: u32, letter: &str) -> Result<File, String> {
         })
 }
 
+#[derive(Serialize)]
+pub struct Scanned {
+    pub files: Vec<Deleted>,
+    pub warnings: Vec<String>,
+}
+
 #[tauri::command(async)]
-pub fn undelete_scan(source: u32, letter: String, within: String) -> Result<Vec<Deleted>, String> {
+pub fn undelete_scan(source: u32, letter: String, within: String) -> Result<Scanned, String> {
     let mut volume = open_volume(source, &letter)?;
     let listing = list(&mut volume).map_err(|e| e.to_string())?;
     let files = listing
@@ -601,12 +684,13 @@ pub fn undelete_scan(source: u32, letter: String, within: String) -> Result<Vec<
         .filter(|f| under(&f.folder, &within))
         .cloned()
         .collect();
+    let warnings = listing.warnings.clone();
     *last() = Some(Last {
         source,
         letter,
         listing,
     });
-    Ok(files)
+    Ok(Scanned { files, warnings })
 }
 
 #[derive(Serialize)]
@@ -750,6 +834,7 @@ mod tests {
         put(&mut image, 3, b"NTFS    ");
         put(&mut image, 0x0B, &512u16.to_le_bytes());
         image[0x0D] = 8;
+        put(&mut image, 0x28, &(32 * 8u64).to_le_bytes()); // total sectors
         put(&mut image, 0x30, &4u64.to_le_bytes());
         image[0x40] = (-10i8) as u8;
         let records = [
@@ -846,6 +931,92 @@ mod tests {
         assert_eq!(big, &image()[10 * CLUSTER..10 * CLUSTER + 5000]);
     }
 
+    /// The test volume with only the file table and `records`.
+    fn volume_with(records: Vec<(usize, Vec<u8>)>) -> Vec<u8> {
+        let mut image = image();
+        image[4 * CLUSTER..8 * CLUSTER].fill(0);
+        let table = record(1, 1, &[stored(16 * SIZE as u64, &[0x11, 4, 4])]);
+        for (n, r) in [(0, table)].into_iter().chain(records) {
+            put(&mut image, 4 * CLUSTER + n * SIZE, &r);
+        }
+        image
+    }
+
+    /// Marks `record` as an extension of `base`, seen at `sequence`.
+    fn extension(mut record: Vec<u8>, base: u64, sequence: u16) -> Vec<u8> {
+        put(&mut record, 0x20, &(base | u64::from(sequence) << 48).to_le_bytes());
+        record
+    }
+
+    #[test]
+    fn without_a_bitmap_no_file_is_called_good() {
+        let image = volume_with(vec![(
+            9,
+            record(0, 2, &[name(5, 5, "a.bin"), stored(100, &[0x11, 1, 20, 0])]),
+        )]);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        assert_eq!(listing.files[0].condition, "unknown");
+        assert!(listing.warnings.iter().any(|w| w.contains("bitmap")));
+    }
+
+    #[test]
+    fn only_extensions_of_the_deleted_file_itself_are_joined() {
+        let image = volume_with(vec![
+            (9, record(0, 5, &[name(5, 5, "new.bin"), stored(4096, &[0x11, 1, 10, 0])])),
+            // Left over from an earlier file in record 9, and one from the file just deleted.
+            (10, extension(record(0, 2, &[stored(8192, &[0x11, 1, 12, 0])]), 9, 1)),
+        ]);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        assert_eq!(listing.files[0].size, 4096);
+        assert_eq!(listing.data[0].runs(), [Run { clusters: 1, lcn: Some(10) }]);
+    }
+
+    #[test]
+    fn a_missing_middle_piece_stops_the_copy() {
+        let data = Data {
+            size: 3 * CLUSTER as u64,
+            initialized: 3 * CLUSTER as u64,
+            pieces: vec![
+                (0, vec![Run { clusters: 1, lcn: Some(1) }]),
+                (2, vec![Run { clusters: 1, lcn: Some(3) }]),
+            ],
+            ..Data::default()
+        };
+        let volume = boot(&mut Cursor::new(image())).unwrap();
+        assert_eq!(condition(&data, volume, &[0; 4]), "unknown");
+        assert!(copy_data(&mut Cursor::new(image()), volume, &data, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_record_claiming_more_than_the_volume_holds_writes_nothing() {
+        // A sparse run of 2^20 clusters and a 4 GiB size on a 128 KiB volume.
+        let image = volume_with(vec![(
+            9,
+            record(0, 2, &[name(5, 5, "huge.bin"), stored(4 << 30, &[0x03, 0, 0, 0x10])]),
+        )]);
+        let mut source = Cursor::new(image);
+        let listing = list(&mut source).unwrap();
+        assert_eq!(listing.files[0].condition, "damaged");
+        let mut out = Vec::new();
+        assert!(copy_data(&mut source, listing.volume, &listing.data[0], &mut out).is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn unreadable_and_damaged_file_records_are_reported() {
+        // The image ends after record 0: the rest of the table cannot be read.
+        let mut short = volume_with(Vec::new());
+        short.truncate(4 * CLUSTER + SIZE);
+        let listing = list(&mut Cursor::new(short)).unwrap();
+        assert!(listing.files.is_empty());
+        assert!(listing.warnings.iter().any(|w| w.starts_with("15 file records could not be read")));
+
+        let mut torn = record(0, 2, &[name(5, 5, "a"), resident(0x80, b"a")]);
+        torn[510] ^= 1;
+        let listing = list(&mut Cursor::new(volume_with(vec![(9, torn)]))).unwrap();
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 file records are damaged")));
+    }
+
     #[test]
     fn names_from_the_disk_cannot_escape_the_output_folder() {
         assert_eq!(safe_name(".."), "_");
@@ -862,6 +1033,31 @@ mod tests {
         assert!(under(r"Any\Where", ""));
         assert!(!under("Photos old", "Photos"));
         assert!(!under("(folder unknown)", "Photos"));
+    }
+
+    /// Recovers everything deleted on a real volume, for testing/undelete-check.ps1,
+    /// which makes the volume on a virtual disk and compares the results. Only reads it.
+    #[test]
+    #[ignore = "run through testing/undelete-check.ps1"]
+    fn real_undelete_volume() {
+        let letter = std::env::var("DEWAKO_CHECK_VOLUME").expect("DEWAKO_CHECK_VOLUME");
+        let out = PathBuf::from(std::env::var("DEWAKO_CHECK_OUT").expect("DEWAKO_CHECK_OUT"));
+        let mut volume = File::open(format!(r"\\.\{letter}:")).unwrap();
+        let listing = list(&mut volume).unwrap();
+        let mut report = String::new();
+        for warning in &listing.warnings {
+            report += &format!("warning\t{warning}\n");
+        }
+        for (file, data) in listing.files.iter().zip(&listing.data) {
+            // A folder of its own each, so the script knows which copy is which.
+            let to = out.join(file.id.to_string());
+            let saved = restore(&mut volume, listing.volume, file, data, &to).is_ok();
+            report += &format!(
+                "file\t{}\t{}\t{}\t{}\t{saved}\n",
+                file.id, file.folder, file.name, file.condition
+            );
+        }
+        std::fs::write(out.join("report.tsv"), report).unwrap();
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::io::{self, Read, Seek};
 /// Largest directory read; real ones are far smaller.
 const MAX_DIR: u64 = 16 << 20;
 const MAX_DEPTH: usize = 64;
+/// The FAT value that ends an exFAT chain.
+const EXFAT_END: u32 = 0xFFFF_FFFF;
 
 struct Fs {
     exfat: bool,
@@ -18,6 +20,15 @@ struct Fs {
     root: u32,
     /// The allocation table: the next cluster of each cluster.
     table: Vec<u32>,
+}
+
+/// Folders that may have been read only in part.
+#[derive(Default)]
+struct Gaps {
+    /// Cut short by a read error.
+    unreadable: u32,
+    /// Deleted FAT32 folders of more than one cluster: where the rest was is not recorded.
+    guessed: u32,
 }
 
 struct Entry {
@@ -74,6 +85,16 @@ fn open<R: Read + Seek>(source: &mut R) -> io::Result<Fs> {
 }
 
 impl Fs {
+    fn volume(&self) -> Volume {
+        Volume {
+            cluster: self.cluster,
+            clusters: self.count,
+            base: self.heap,
+            record: 0,
+            mft: 0,
+        }
+    }
+
     fn valid(&self, cluster: u32) -> bool {
         cluster >= 2 && u64::from(cluster) < self.count + 2
     }
@@ -108,8 +129,22 @@ impl Fs {
         Ok(buffer)
     }
 
-    /// Reads a directory. Damaged or reused parts are left out rather than failing the scan.
-    fn directory<R: Read + Seek>(&self, source: &mut R, e: &Entry) -> Vec<u8> {
+    /// The chain a deleted exFAT entry left in the FAT, only if it is complete: exactly
+    /// `clusters` long, without repeats, and closed by the end marker.
+    fn intact_chain(&self, first: u32, clusters: u64) -> Option<Vec<u32>> {
+        if clusters == 0 || clusters > self.count || !self.valid(first) {
+            return None;
+        }
+        let chain = self.chain(first, clusters);
+        let last = *chain.last()?;
+        let unique = chain.iter().collect::<HashSet<_>>().len() == chain.len();
+        (chain.len() as u64 == clusters && unique && self.table.get(last as usize) == Some(&EXFAT_END))
+            .then_some(chain)
+    }
+
+    /// Reads a directory. Damaged or reused parts are left out rather than failing the
+    /// scan, and counted in `gaps`.
+    fn directory<R: Read + Seek>(&self, source: &mut R, e: &Entry, gaps: &mut Gaps) -> Vec<u8> {
         let limit = MAX_DIR / self.cluster.max(1);
         let sized = e.size.div_ceil(self.cluster).min(limit);
         let mut out = Vec::new();
@@ -121,15 +156,40 @@ impl Fs {
                     .and_then(Result::ok)
                 {
                     Some(bytes) => out.extend(bytes),
-                    None => break,
+                    None => {
+                        gaps.unreadable += u32::from(self.valid(c));
+                        break;
+                    }
                 }
             }
         } else if !e.deleted {
             for c in self.chain(e.first, limit) {
                 match self.read_cluster(source, c) {
                     Ok(bytes) => out.extend(bytes),
-                    Err(_) => break,
+                    Err(_) => {
+                        gaps.unreadable += 1;
+                        break;
+                    }
                 }
+            }
+        } else if self.exfat {
+            // A deleted exFAT folder that used the FAT: its chain usually survives.
+            // Without it only the first cluster's place is certain, and that only if it
+            // still begins like a directory.
+            let chain = self.intact_chain(e.first, sized);
+            let first_only = chain.is_none();
+            for c in chain.unwrap_or_else(|| vec![e.first]) {
+                if !self.valid(c) {
+                    break;
+                }
+                let Ok(bytes) = self.read_cluster(source, c) else {
+                    gaps.unreadable += 1;
+                    break;
+                };
+                if first_only && !matches!(bytes[0], 0x85 | 0x05) {
+                    break;
+                }
+                out.extend(bytes);
             }
         } else {
             // A deleted FAT32 folder has lost its chain: read on until the end marker.
@@ -138,6 +198,7 @@ impl Fs {
                     break;
                 }
                 let Ok(bytes) = self.read_cluster(source, c) else {
+                    gaps.unreadable += 1;
                     break;
                 };
                 // A folder starts with its "." entry; anything else has been reused.
@@ -145,6 +206,7 @@ impl Fs {
                     break;
                 }
                 let ended = bytes.chunks_exact(32).any(|entry| entry[0] == 0);
+                gaps.guessed += u32::from(c == e.first && !ended);
                 out.extend(bytes);
                 if ended {
                     break;
@@ -155,10 +217,47 @@ impl Fs {
     }
 }
 
+/// The checksum that ties long-name entries to their 8.3 entry.
+fn short_checksum(name: &[u8]) -> u8 {
+    name.iter().fold(0u8, |sum, &c| sum.rotate_right(1).wrapping_add(c))
+}
+
+/// Whether the long name belongs to this 8.3 entry. Deleting overwrites the first byte,
+/// but the checksum still fixes what it was: it must be the byte Windows would have made
+/// from the long name.
+fn belongs(long: &[u16], checksum: u8, short: &[u8]) -> bool {
+    let mut name = [0u8; 11];
+    name.copy_from_slice(&short[..11]);
+    if name[0] != 0xE5 {
+        return short_checksum(&name) == checksum;
+    }
+    let Some(first) = char::decode_utf16(long.iter().copied())
+        .map(|c| c.unwrap_or('_'))
+        .find(|c| !matches!(c, ' ' | '.'))
+    else {
+        return false;
+    };
+    (0..=u8::MAX)
+        .find(|&b| {
+            name[0] = b;
+            short_checksum(&name) == checksum
+        })
+        .is_some_and(|b| {
+            if first.is_ascii() {
+                let made = if "+,;=[]".contains(first) { '_' } else { first.to_ascii_uppercase() };
+                char::from(b) == made
+            } else {
+                // Stored in the code page of the machine that made it, or as "_".
+                b == b'_' || b >= 0x80 || b == 0x05
+            }
+        })
+}
+
 /// FAT32: 8.3 entries, each preceded by the pieces of its long name, last piece first.
 fn fat32_entries(raw: &[u8]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut long: Vec<u16> = Vec::new();
+    let mut checksum = 0u8;
     for e in raw.chunks_exact(32) {
         if e[0] == 0 {
             break;
@@ -168,6 +267,11 @@ fn fat32_entries(raw: &[u8]) -> Vec<Entry> {
             let piece = [1..11, 14..26, 28..32]
                 .into_iter()
                 .flat_map(|r| e[r].chunks_exact(2).map(|c| u16_at(c, 0)));
+            // Pieces of different names never join.
+            if e[13] != checksum {
+                long.clear();
+                checksum = e[13];
+            }
             long = piece.chain(long).collect();
             continue;
         }
@@ -177,6 +281,7 @@ fn fat32_entries(raw: &[u8]) -> Vec<Entry> {
         }
         let deleted = e[0] == 0xE5;
         let end = name.iter().position(|&u| u == 0).unwrap_or(name.len());
+        let end = if belongs(&name[..end], checksum, e) { end } else { 0 };
         let mut name = String::from_utf16_lossy(&name[..end]);
         if name.is_empty() {
             // Deleting overwrites the first letter of a short name.
@@ -270,6 +375,7 @@ struct Walk {
     seen: HashSet<u32>,
     files: Vec<Deleted>,
     data: Vec<Data>,
+    gaps: Gaps,
 }
 
 impl Walk {
@@ -290,7 +396,7 @@ impl Walk {
             if e.directory {
                 if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
                     let inner = Entry { deleted, ..e };
-                    let bytes = self.fs.directory(source, &inner);
+                    let bytes = self.fs.directory(source, &inner, &mut self.gaps);
                     path.push(inner.name);
                     self.visit(source, &bytes, path, deleted);
                     path.pop();
@@ -301,25 +407,37 @@ impl Walk {
                 if e.size > 0 && (!self.fs.valid(e.first) || clusters > self.fs.count) {
                     continue;
                 }
+                // Where the pieces were. exFAT may still have the chain; a file marked
+                // as unbroken, or of one cluster, has only one possible place. Anything
+                // else is taken as one run, which a fragmented file would not be.
+                let chain = (self.fs.exfat && !e.contiguous)
+                    .then(|| self.fs.intact_chain(e.first, clusters))
+                    .flatten();
+                let assumed = chain.is_none() && !e.contiguous && clusters > 1;
+                let runs = match chain {
+                    Some(chain) => chain
+                        .into_iter()
+                        .map(|c| Run { clusters: 1, lcn: Some(u64::from(c - 2)) })
+                        .collect(),
+                    None => vec![Run {
+                        clusters,
+                        lcn: (e.size > 0).then(|| u64::from(e.first - 2)),
+                    }],
+                };
                 let data = Data {
                     size: e.size,
                     initialized: e.valid.min(e.size),
                     resident: None,
-                    pieces: vec![(
-                        0,
-                        vec![Run {
-                            clusters,
-                            lcn: (e.size > 0).then(|| u64::from(e.first - 2)),
-                        }],
-                    )],
+                    pieces: vec![(0, runs)],
                     unreadable: false,
                 };
+                let state = condition(&data, self.fs.volume(), &self.bits);
                 self.files.push(Deleted {
                     id: self.files.len() as u32,
                     folder: path.join("\\"),
                     name: e.name,
                     size: e.size,
-                    condition: condition(&data, &self.bits),
+                    condition: if assumed && state == "good" { "unverified" } else { state },
                 });
                 self.data.push(data);
             }
@@ -338,29 +456,40 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         valid: 0,
         contiguous: false,
     };
-    let bytes = fs.directory(source, &root);
+    let mut gaps = Gaps::default();
+    let bytes = fs.directory(source, &root, &mut gaps);
     if bytes.is_empty() {
         return Err(bad("The top folder could not be read."));
     }
     let bits = bitmap(source, &fs, &bytes);
-    let volume = Volume {
-        cluster: fs.cluster,
-        base: fs.heap,
-        record: 0,
-        mft: 0,
-    };
+    let volume = fs.volume();
     let mut walk = Walk {
         seen: HashSet::from([fs.root]),
         fs,
         bits,
         files: Vec::new(),
         data: Vec::new(),
+        gaps,
     };
     walk.visit(source, &bytes, &mut Vec::new(), false);
+    let mut warnings = Vec::new();
+    if (walk.bits.len() as u64) < walk.fs.count.div_ceil(8) {
+        warnings.push("The allocation bitmap could not be read, so reuse of the files' space is not known.".into());
+    }
+    if walk.gaps.unreadable > 0 {
+        warnings.push(format!("{} folders could not be read completely, so deleted files may be missing from the list.", walk.gaps.unreadable));
+    }
+    if walk.gaps.guessed > 0 {
+        warnings.push(format!(
+            "{} deleted folders were larger than one cluster. FAT32 no longer records where the rest of such a folder was, so some of its files may be missing.",
+            walk.gaps.guessed
+        ));
+    }
     Ok(Listing {
         volume,
         files: walk.files,
         data: walk.data,
+        warnings,
     })
 }
 
@@ -384,13 +513,15 @@ mod tests {
         e
     }
 
-    fn long(text: &str) -> [u8; 32] {
+    /// `short` is the 8.3 name before deletion: its checksum is in the long entry.
+    fn long(text: &str, short: &[u8; 11]) -> [u8; 32] {
         let mut units: Vec<u16> = text.encode_utf16().collect();
         units.push(0);
         units.resize(13, 0xFFFF);
         let mut e = [0u8; 32];
         e[0] = 0xE5;
         e[11] = 0x0F;
+        e[13] = super::short_checksum(short);
         let slots = (1..11).chain(14..26).chain(28..32).step_by(2);
         for (at, unit) in slots.zip(units) {
             put(&mut e, at, &unit.to_le_bytes());
@@ -440,7 +571,7 @@ mod tests {
         }
         let cluster = |n: usize| (2 + n - 2) * CLUSTER;
         put(&mut image, cluster(2), &short(b"PHOTOS     ", 0x10, 3, 0));
-        put(&mut image, cluster(3), &long("holiday.jpg"));
+        put(&mut image, cluster(3), &long("holiday.jpg", b"HOLIDA~1JPG"));
         put(
             &mut image,
             cluster(3) + 32,
@@ -462,12 +593,128 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(
             found[0],
-            ("PHOTOS".into(), "holiday.jpg".into(), 700, "good", photo)
+            ("PHOTOS".into(), "holiday.jpg".into(), 700, "unverified", photo)
         );
         assert_eq!(
             (found[1].1.as_str(), found[1].3),
             ("_OTE.TXT", "overwritten")
         );
+    }
+
+    /// An empty FAT32 volume of 512-byte clusters whose root is cluster 2.
+    fn fat32() -> Vec<u8> {
+        let mut image = vec![0u8; 64 * CLUSTER];
+        put(&mut image, 0x0B, &512u16.to_le_bytes());
+        image[0x0D] = 1;
+        put(&mut image, 0x0E, &1u16.to_le_bytes());
+        image[0x10] = 1;
+        put(&mut image, 0x20, &64u32.to_le_bytes());
+        put(&mut image, 0x24, &1u32.to_le_bytes());
+        put(&mut image, 0x2C, &2u32.to_le_bytes());
+        put(&mut image, 0x52, b"FAT32   ");
+        put(&mut image, CLUSTER + 8, &0x0FFF_FFFFu32.to_le_bytes());
+        image
+    }
+
+    #[test]
+    fn a_deleted_fat32_file_of_several_clusters_is_never_called_good() {
+        // Stored in clusters 5 and 8; the one in between was another deleted file.
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &short(b"\xE5PLIT   BIN", 0x20, 5, 1024));
+        put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5NE     BIN", 0x20, 6, 512));
+        let found = listed(image);
+        assert_eq!((found[0].3, found[1].3), ("unverified", "good"));
+    }
+
+    #[test]
+    fn a_deleted_fat32_folder_of_more_than_one_cluster_is_reported() {
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+        put(&mut image, 3 * CLUSTER, b".          \x10");
+        for i in 1..16 {
+            put(&mut image, 3 * CLUSTER + i * 32, &short(b"\xE5ILE    BIN", 0x20, 20, 10));
+        }
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders were larger")));
+    }
+
+    #[test]
+    fn a_long_name_of_another_file_is_not_used() {
+        let mut image = fat32();
+        put(&mut image, 2 * CLUSTER, &long("old.jpg", b"OLD     JPG"));
+        put(&mut image, 2 * CLUSTER + 32, &short(b"\xE5THER   DOC", 0x20, 5, 10));
+        // A live entry checks the checksum itself.
+        put(&mut image, 2 * CLUSTER + 64, &long("mine.txt", b"MINE    TXT"));
+        put(&mut image, 2 * CLUSTER + 96, &short(b"\xE5INE    TXT", 0x20, 6, 10));
+        let names: Vec<_> = listed(image).into_iter().map(|f| f.1).collect();
+        assert_eq!(names, ["_THER.DOC", "mine.txt"]);
+        assert!(super::belongs(&"mine.txt".encode_utf16().collect::<Vec<_>>(), super::short_checksum(b"MINE    TXT"), b"MINE    TXT"));
+        assert!(!super::belongs(&"mine.txt".encode_utf16().collect::<Vec<_>>(), 0, b"MINE    TXT"));
+    }
+
+    /// An empty exFAT volume: cluster 2 holds the bitmap, cluster 3 the root.
+    fn exfat() -> Vec<u8> {
+        let mut image = vec![0u8; 64 * CLUSTER];
+        put(&mut image, 3, b"EXFAT   ");
+        put(&mut image, 80, &1u32.to_le_bytes());
+        put(&mut image, 88, &2u32.to_le_bytes());
+        put(&mut image, 92, &32u32.to_le_bytes());
+        put(&mut image, 96, &3u32.to_le_bytes());
+        image[108] = 9;
+        put(&mut image, CLUSTER + 12, &super::EXFAT_END.to_le_bytes());
+        image[3 * CLUSTER] = 0x81;
+        put(&mut image, 3 * CLUSTER + 20, &2u32.to_le_bytes());
+        put(&mut image, 3 * CLUSTER + 24, &4u64.to_le_bytes());
+        image
+    }
+
+    /// Writes a deleted entry set at `at`.
+    fn set(image: &mut [u8], at: usize, name: &str, folder: bool, contiguous: bool, first: u32, size: u64) {
+        image[at] = 0x05;
+        image[at + 1] = 2;
+        image[at + 4] = if folder { 0x10 } else { 0 };
+        image[at + 32] = 0x40;
+        image[at + 33] = if contiguous { 3 } else { 1 };
+        image[at + 35] = name.len() as u8;
+        put(image, at + 40, &size.to_le_bytes());
+        put(image, at + 52, &first.to_le_bytes());
+        put(image, at + 56, &size.to_le_bytes());
+        image[at + 64] = 0x41;
+        for (i, unit) in name.encode_utf16().enumerate() {
+            put(image, at + 66 + i * 2, &unit.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn a_fragmented_exfat_file_follows_the_chain_left_in_the_fat() {
+        let mut image = exfat();
+        set(&mut image, 3 * CLUSTER + 32, "split.bin", false, false, 6, 1024);
+        put(&mut image, CLUSTER + 6 * 4, &9u32.to_le_bytes());
+        put(&mut image, CLUSTER + 9 * 4, &super::EXFAT_END.to_le_bytes());
+        image[6 * CLUSTER..7 * CLUSTER].fill(b'A');
+        image[7 * CLUSTER..8 * CLUSTER].fill(b'x');
+        image[9 * CLUSTER..10 * CLUSTER].fill(b'B');
+        let found = listed(image.clone());
+        assert_eq!(found[0].3, "good");
+        assert_eq!(found[0].4, [[b'A'; CLUSTER], [b'B'; CLUSTER]].concat());
+        // Without a complete chain the place of the second cluster is only assumed.
+        put(&mut image, CLUSTER + 9 * 4, &0u32.to_le_bytes());
+        assert_eq!(listed(image)[0].3, "unverified");
+    }
+
+    #[test]
+    fn a_deleted_exfat_folder_is_read_with_or_without_a_chain() {
+        for (contiguous, chained) in [(true, false), (false, true), (false, false)] {
+            let mut image = exfat();
+            set(&mut image, 3 * CLUSTER + 32, "Photos", true, contiguous, 6, 512);
+            if chained {
+                put(&mut image, CLUSTER + 6 * 4, &super::EXFAT_END.to_le_bytes());
+            }
+            set(&mut image, 6 * CLUSTER, "a.jpg", false, true, 8, 10);
+            let found = listed(image);
+            assert_eq!(found.len(), 1, "contiguous {contiguous}, chained {chained}");
+            assert_eq!((found[0].0.as_str(), found[0].1.as_str()), ("Photos", "a.jpg"));
+        }
     }
 
     #[test]
