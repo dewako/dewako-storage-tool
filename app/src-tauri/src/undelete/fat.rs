@@ -97,6 +97,16 @@ impl Fs {
         }
     }
 
+    /// Whether a cluster belongs to something that exists now. FAT32 says so in the
+    /// table, exFAT in its bitmap (a live exFAT file need not have a table entry).
+    fn taken(&self, cluster: u32, bits: &[u8]) -> bool {
+        if !self.exfat {
+            return self.table[cluster as usize] != 0;
+        }
+        let at = (cluster - 2) as usize;
+        bits.get(at / 8).is_some_and(|byte| byte >> (at % 8) & 1 != 0)
+    }
+
     fn valid(&self, cluster: u32) -> bool {
         cluster >= 2 && u64::from(cluster) < self.count + 2
     }
@@ -400,6 +410,13 @@ impl Walk {
         for e in entries {
             let deleted = e.deleted || inside_deleted;
             if e.directory {
+                // A deleted folder whose place now belongs to something else is gone.
+                // It must not count as visited either: what took the place may be a
+                // live folder that has its own deleted files.
+                if deleted && self.fs.valid(e.first) && self.fs.taken(e.first, &self.bits) {
+                    self.gaps.reused += 1;
+                    continue;
+                }
                 if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
                     let inner = Entry { deleted, ..e };
                     let bytes = self.fs.directory(source, &inner, &mut self.gaps);
@@ -662,6 +679,27 @@ mod tests {
             }
             let listing = list(&mut Cursor::new(image)).unwrap();
             assert!(listing.files.is_empty());
+            assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
+        }
+    }
+
+    #[test]
+    fn a_live_folder_that_took_a_deleted_folders_place_is_still_searched() {
+        // The deleted and the live entry name the same cluster, in either order.
+        for deleted_first in [true, false] {
+            let mut image = fat32();
+            let (old, new) = if deleted_first { (0, 32) } else { (32, 0) };
+            put(&mut image, 2 * CLUSTER + old, &short(b"\xE5HOTOS     ", 0x10, 3, 0));
+            put(&mut image, 2 * CLUSTER + new, &short(b"NEW        ", 0x10, 3, 0));
+            put(&mut image, CLUSTER + 3 * 4, &0x0FFF_FFFFu32.to_le_bytes());
+            put(&mut image, 3 * CLUSTER, &short(b"\xE5NE     BIN", 0x20, 9, 10));
+            let listing = list(&mut Cursor::new(image)).unwrap();
+            let found: Vec<_> = listing
+                .files
+                .iter()
+                .map(|f| (f.folder.as_str(), f.name.as_str()))
+                .collect();
+            assert_eq!(found, [("NEW", "_NE.BIN")], "deleted first: {deleted_first}");
             assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
         }
     }

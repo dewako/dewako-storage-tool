@@ -203,7 +203,7 @@ pub(super) fn tick() {
                 log(&format!("  not recovered: {}", f.as_str().unwrap_or("")));
             }
             let stopped = if r["stopped"] == true { "Stopped. " } else { "" };
-            end(&format!("{stopped}{} files were saved to {}. {} could not be read. Open them to check their content.", r["saved"], r["folder"].as_str().unwrap_or(""), failed.len()), r["saved"] == 0);
+            end(&format!("{stopped}{} files were saved to {}. {} could not be recovered (the lines below say why). Open the saved files to check their content.", r["saved"], r["folder"].as_str().unwrap_or(""), failed.len()), r["saved"] == 0);
         }
         Err(e) => end(&format!("It failed: {e}"), true),
     }
