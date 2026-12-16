@@ -1,5 +1,9 @@
 # Phase 1 closure report
 
+> **Status: CLOSED. Merged into `main` as `5b0c076` on 2026-12-16** ([pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1)). CI passed on the merge commit ([run 49801523616](https://github.com/dewako/dewako-storage-tool/actions/runs/49801523616)). Phase 2 has not been started and needs the owner's separate approval.
+>
+> The sections below were written in order as the work went on; where they differ, the later one and the closure status at the end are right.
+
 2026-12-16. Phase 2 has **not** been started. Sections 1 to 5 describe the state before the pull request; the last sections give the final results.
 
 ## 1. CI results for `765a7bd`
@@ -183,3 +187,40 @@ The message says it lists the first 200 (`the_summary_only_promises_the_reasons_
 
 Deleted folder entries are now queued with their path before their start cluster is checked. A deliberately damaged volume with very many such entries, deeply nested, would use much more memory than before. Ordinary volumes have few deleted folders.
 
+## Closure status
+
+| Item | Result |
+|---|---|
+| Merge commit | `5b0c076` (parents `765a7bd` and `b983524`); its files are identical to `b983524` |
+| CI on `b983524` (pull request) | success, run 49794646205 |
+| CI on `5b0c076` (`main`) | success, run 49801523616 |
+| Review bot check on `b983524` | completed; "3/5, review before merging" (advisory) |
+
+### Last verification, at `b983524`
+
+* Local: `app` 218 passed, 34 ignored; `winpe` 20 passed, 1 ignored.
+* ISO SHA-256 `6baf75926259369467142987f57cb49f627043352d5f4d5c3a41aa77624c5f86` (`recovery\out\phase1-closure\`), Secure Boot VM, virtual disks: 230 deleted files with long names onto a full destination. 1 saved and identical, 229 failed with nothing left behind; the message says the first 200 reasons are listed, and the log runs from file 002 to 201.
+* The five-volume scenario and `testing/undelete-check.ps1` were last run at `2e5bcb4`. Since then only the log box limit and one test changed.
+
+### Review comments
+
+| Comment | Outcome |
+|---|---|
+| Subfolder inside a deleted folder | Suggestion rejected with a regression test; replied; resolved |
+| exFAT without a readable bitmap | Fixed; replied; resolved |
+| More than 200 failures | Message and log box fixed; verified in WinPE; replied; resolved |
+| All files fail: "open the saved files" with 0 saved (raised on `d46cd30`) | **Open.** Wording only |
+| Stopped before any file: the same wording (raised on `d46cd30`) | **Open.** Wording only |
+| A second deleted folder sharing a searched cluster is skipped silently (raised on `b983524`) | **Open.** The contents are already listed under the first folder, so no file is lost, but the folder name shown may be the older one. The behaviour predates Phase 1 |
+| The 0-saved wording again (raised on `b983524`) | **Open.** Same as above |
+| Backup jobs with caveats end as "Done" (raised on `b983524`) | **Open.** Predates this pull request and is outside recovery |
+
+### Remaining limitations
+
+* FAT32 cannot rebuild fragmented files; a deleted FAT32 folder over one cluster may list only part of its files (warned). A FAT32 file of several clusters is "unverified".
+* On NTFS, once Windows reuses the records of deleted files, nothing remains to say they existed.
+* Without a readable exFAT bitmap, a cluster reused by a live file is not recognised (warned, "unknown").
+* A deliberately damaged volume with very many deleted folder entries could use much more memory than before.
+* The flush was power-cut tested only with an NTFS destination on a virtual disk; a real flush failure was never provoked.
+* Not tested: physical disks, BIOS boot of the last builds, a real PC, a PhotoRec run, FAT32 or exFAT destinations under power loss.
+* The ISO in `recovery\out` itself predates Phase 1; the current one is in `recovery\out\phase1-closure\`.
