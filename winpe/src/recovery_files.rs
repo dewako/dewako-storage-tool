@@ -20,6 +20,20 @@ pub(super) struct Found {
     matching: Vec<usize>,
 }
 
+/// Reasons shown for files that were not recovered; the log box cannot take thousands.
+const REASONS: usize = 200;
+
+/// What to say after a recovery. It only promises the reasons that are actually shown.
+fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> String {
+    let stopped = if stopped { "Stopped. " } else { "" };
+    let start = format!("{stopped}{saved} files were saved to {folder}.");
+    match failed {
+        0 => format!("{start} Open them to check their content."),
+        n if n <= REASONS => format!("{start} {n} could not be recovered (the lines below say why). Open the saved files to check their content."),
+        n => format!("{start} {n} could not be recovered (the reasons for the first {REASONS} are listed below). Open the saved files to check their content."),
+    }
+}
+
 pub(super) enum Outcome {
     Listed(Vec<Value>, Vec<String>, (u64, String)),
     Restored(Value),
@@ -195,15 +209,17 @@ pub(super) fn tick() {
             }
             let found = if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.") };
             let warned = if warnings.is_empty() { String::new() } else { format!("INCOMPLETE OR UNCHECKED: {} ", warnings.join(" ")) };
-            end(&format!("{warned}{found}"), !warnings.is_empty());
+            // A search that worked but is incomplete is a warning, not a failure.
+            finish(&format!("{warned}{found}"), if warnings.is_empty() { 0x40 } else { 0x30 });
         }
         Ok(Outcome::Restored(r)) => {
             let failed = r["failed"].as_array().cloned().unwrap_or_default();
-            for f in failed.iter().take(200) {
+            for f in failed.iter().take(REASONS) {
                 log(&format!("  not recovered: {}", f.as_str().unwrap_or("")));
             }
-            let stopped = if r["stopped"] == true { "Stopped. " } else { "" };
-            end(&format!("{stopped}{} files were saved to {}. {} could not be recovered (the lines below say why). Open the saved files to check their content.", r["saved"], r["folder"].as_str().unwrap_or(""), failed.len()), r["saved"] == 0);
+            let saved = r["saved"].as_u64().unwrap_or(0);
+            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), r["stopped"] == true);
+            end(&summary, saved == 0);
         }
         Err(e) => end(&format!("It failed: {e}"), true),
     }
@@ -223,6 +239,15 @@ mod tests {
         let v = volumes(&disks);
         assert_eq!(v.iter().map(|v| (v.0, v.1.as_str(), v.3)).collect::<Vec<_>>(), [(0, "C", true), (1, "D", false)]);
         assert!(v[0].2.contains("free") && v[0].2.contains("Inside"));
+    }
+
+    #[test]
+    fn the_summary_only_promises_the_reasons_it_shows() {
+        let say = |failed| restored_summary(3, "F:\\x", failed, false);
+        assert!(!say(0).contains("could not"));
+        assert!(say(200).contains("200 could not be recovered (the lines below say why)"));
+        assert!(say(201).contains("201 could not be recovered (the reasons for the first 200 are listed below)"));
+        assert!(restored_summary(0, "F:\\x", 1, true).starts_with("Stopped. 0 files"));
     }
 
     #[test]

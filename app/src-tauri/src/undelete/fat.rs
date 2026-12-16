@@ -389,12 +389,48 @@ struct Walk {
     fs: Fs,
     bits: Vec<u8>,
     seen: HashSet<u32>,
+    /// Deleted folders met in live ones, with the path to them. They are searched only
+    /// once every live folder has been, so a live folder that reuses a deleted folder's
+    /// cluster is never mistaken for it, whatever order the entries are in.
+    later: Vec<(Vec<String>, Entry)>,
+    /// The clusters of the live folders, once all of them are known.
+    live: HashSet<u32>,
     files: Vec<Deleted>,
     data: Vec<Data>,
     gaps: Gaps,
 }
 
 impl Walk {
+    /// Searches a folder, once per cluster.
+    fn enter<R: Read + Seek>(
+        &mut self,
+        source: &mut R,
+        e: Entry,
+        path: &mut Vec<String>,
+        deleted: bool,
+    ) {
+        if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
+            let inner = Entry { deleted, ..e };
+            let bytes = self.fs.directory(source, &inner, &mut self.gaps);
+            path.push(inner.name);
+            self.visit(source, &bytes, path, deleted);
+            path.pop();
+        }
+    }
+
+    /// A deleted folder whose place now belongs to something else is gone. The live
+    /// folders are known by then, so this holds even where the allocation map could not
+    /// be read.
+    fn enter_deleted<R: Read + Seek>(&mut self, source: &mut R, e: Entry, path: &mut Vec<String>) {
+        if self.fs.valid(e.first)
+            && (self.live.contains(&e.first) || self.fs.taken(e.first, &self.bits))
+        {
+            self.gaps.reused += 1;
+            return;
+        }
+        self.enter(source, e, path, true);
+    }
+
     fn visit<R: Read + Seek>(
         &mut self,
         source: &mut R,
@@ -410,19 +446,12 @@ impl Walk {
         for e in entries {
             let deleted = e.deleted || inside_deleted;
             if e.directory {
-                // A deleted folder whose place now belongs to something else is gone.
-                // It must not count as visited either: what took the place may be a
-                // live folder that has its own deleted files.
-                if deleted && self.fs.valid(e.first) && self.fs.taken(e.first, &self.bits) {
-                    self.gaps.reused += 1;
-                    continue;
-                }
-                if self.fs.valid(e.first) && path.len() < MAX_DEPTH && self.seen.insert(e.first) {
-                    let inner = Entry { deleted, ..e };
-                    let bytes = self.fs.directory(source, &inner, &mut self.gaps);
-                    path.push(inner.name);
-                    self.visit(source, &bytes, path, deleted);
-                    path.pop();
+                if !deleted {
+                    self.enter(source, e, path, false);
+                } else if inside_deleted {
+                    self.enter_deleted(source, e, path);
+                } else {
+                    self.later.push((path.clone(), e));
                 }
             } else if deleted {
                 let clusters = e.size.div_ceil(self.fs.cluster);
@@ -493,8 +522,14 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
         files: Vec::new(),
         data: Vec::new(),
         gaps,
+        later: Vec::new(),
+        live: HashSet::new(),
     };
     walk.visit(source, &bytes, &mut Vec::new(), false);
+    walk.live = walk.seen.clone();
+    for (mut path, e) in std::mem::take(&mut walk.later) {
+        walk.enter_deleted(source, e, &mut path);
+    }
     let mut warnings = Vec::new();
     if (walk.bits.len() as u64) < walk.fs.count.div_ceil(8) {
         warnings.push("The allocation bitmap could not be read, so reuse of the files' space is not known.".into());
@@ -504,7 +539,7 @@ pub(super) fn list<R: Read + Seek>(source: &mut R) -> io::Result<Listing> {
     }
     if walk.gaps.reused > 0 {
         warnings.push(format!(
-            "{} deleted folders have had their place used for something else, so the files that were in them are no longer recorded.",
+            "{} deleted folders have had their place used for something else, so files deleted from them are not listed there. A folder that was only moved or renamed is searched under its new place.",
             walk.gaps.reused
         ));
     }
@@ -702,6 +737,26 @@ mod tests {
             assert_eq!(found, [("NEW", "_NE.BIN")], "deleted first: {deleted_first}");
             assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
         }
+    }
+
+    #[test]
+    fn without_the_exfat_bitmap_a_live_folder_is_still_not_hidden_by_a_deleted_one() {
+        let mut image = exfat();
+        image[3 * CLUSTER] = 0x01; // no bitmap entry: nothing says which clusters are taken
+        // The deleted entry comes first and names the cluster the live folder uses now.
+        set(&mut image, 3 * CLUSTER + 32, "Old", true, true, 6, 512);
+        set(&mut image, 3 * CLUSTER + 128, "New", true, true, 6, 512);
+        image[3 * CLUSTER + 128] = 0x85;
+        set(&mut image, 6 * CLUSTER, "a.jpg", false, true, 8, 10);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        let found: Vec<_> = listing
+            .files
+            .iter()
+            .map(|f| (f.folder.as_str(), f.name.as_str(), f.condition))
+            .collect();
+        assert_eq!(found, [("New", "a.jpg", "unknown")]);
+        assert!(listing.warnings.iter().any(|w| w.contains("bitmap")));
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
     }
 
     #[test]

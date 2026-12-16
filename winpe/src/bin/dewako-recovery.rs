@@ -672,6 +672,13 @@ mod ui {
     }
 
     fn end(summary: &str, failed: bool) {
+        finish(summary, if failed { 0x10 } else { 0x40 });
+    }
+
+    /// Ends the running operation; `kind` is `message`'s: 0x10 failed, 0x30 done with
+    /// something to note, 0x40 done.
+    fn finish(summary: &str, kind: u32) {
+        let failed = kind == 0x10;
         let took = CLOCK.lock().unwrap_or_else(|p| p.into_inner()).take().map(|(began, _, _)| began.elapsed().as_secs());
         let summary = &match took {
             Some(t) if t >= 2 => format!("{summary} (took {})", clock(t)),
@@ -684,7 +691,7 @@ mod ui {
         status(summary, if failed { None } else { Some(100.0) });
         refresh_disks();
         status(summary, if failed { None } else { Some(100.0) });
-        message(summary, if failed { 0x10 } else { 0x40 });
+        message(summary, kind);
     }
 
     /// Called twice a second: shows the running operation's progress.
