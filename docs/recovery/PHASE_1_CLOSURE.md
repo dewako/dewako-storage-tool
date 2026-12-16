@@ -134,6 +134,29 @@ No file marked "good" differed from its original.
 * On NTFS, once Windows reuses the records of deleted files, nothing remains to say they existed.
 * Not tested: physical disks, BIOS boot, a real PC, a PhotoRec run, FAT32 or exFAT destinations under power loss.
 
+## Review findings and second verification (supersedes the results above where they differ)
+
+The review bot on the pull request raised three points; two WinPE wording flaws were already listed above.
+
+| Point | What was done |
+|---|---|
+| A subfolder inside a deleted folder is skipped when its cluster is in use | The suggested change was **not** applied: searching such a folder would claim a cluster that a live folder uses and hide it again. |
+| (related) a moved or renamed folder could read as "no longer recorded" | The warning now says that a moved or renamed folder is searched under its new place. |
+| With an unreadable exFAT bitmap a live folder could be hidden by a deleted entry | All live folders are now searched before any deleted one. Test: `without_the_exfat_bitmap_a_live_folder_is_still_not_hidden_by_a_deleted_one`. |
+| Reasons for more than 200 failures are not all listed | The message now says it lists the first 200, and mentions no failures when there are none. Test: `the_summary_only_promises_the_reasons_it_shows`. |
+| Incomplete list shown as "That did not work" | Now shown as "Please note". |
+
+Code commit `2e5bcb4`:
+
+* Local: `app` 217 passed, 34 ignored, plus the timing test; `winpe` 20 passed, 1 ignored; Node 32 passed.
+* `testing/undelete-check.ps1`: NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), **0 wrong marked "good"**.
+* New ISO SHA-256 `0535e2852a5678114b5418cf809aa6e8000f1ad3bf09589256db649f9f7b26a5`, Secure Boot VM, same five virtual volumes: same files listed and recovered as above (8 of 10 identical; the 2 NTFS files that differ are labelled overwritten). The warning appears as "Please note"; a successful recovery no longer mentions failures.
+* [CI run 49774736600](https://github.com/dewako/dewako-storage-tool/actions/runs/49774736600) on `2e5bcb4`: **success**.
+
+Not exercised on screen: more than 200 failures, a moved folder, an unreadable exFAT bitmap (the last and the message rules are unit-tested; the moved-folder wording is not tested).
+
+Remaining limitations are those listed above, except the two WinPE wording flaws. The review comments on the pull request have not been answered or resolved.
+
 ## Decisions for the owner
 
 1. Approve merging pull request #1.
