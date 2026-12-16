@@ -1423,6 +1423,10 @@ mod ui {
             let r = self.field(Rect::new(x, y, wd, ht));
             let h = self.put("EDIT", "", 4 | 0x40 | 0x800 | 0x20_0000 | 0x1_0000, r.inset(px(8), px(4)), id, false);
             style::field(h);
+            // An edit box stops taking text at 30,000 characters and says nothing: the
+            // reasons for failed files must all fit. EM_SETLIMITTEXT.
+            // SAFETY: the control just created.
+            unsafe { SendMessageW(h, 0xC5, 4 << 20, 0) };
         }
     }
 

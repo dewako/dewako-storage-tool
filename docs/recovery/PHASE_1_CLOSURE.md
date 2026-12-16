@@ -157,7 +157,29 @@ Not exercised on screen: more than 200 failures, a moved folder, an unreadable e
 
 Remaining limitations are those listed above, except the two WinPE wording flaws. The review comments on the pull request have not been answered or resolved.
 
-## Decisions for the owner
+## Final review of the three comments
 
-1. Approve merging pull request #1.
-2. Accept Phase 1 and authorize Phase 2 on a new feature branch.
+The whole diff against `main` was read at `d46cd30`: recovery fixes, their tests, WinPE messages and this report. No dependency, workflow or unrelated change, and no test removed.
+
+### 1. Subfolder inside a deleted folder: suggestion rejected
+
+The comment proposes checking for reused space only on entries that are themselves marked deleted. Windows removes a folder's contents first and may never write the "deleted" mark into a folder that is going away, so an entry inside a deleted folder can look live while its cluster now belongs to a live file. No live folder can really be inside a deleted one.
+
+**Regression risk if applied:** that cluster is read as a folder and whatever its bytes look like is listed. `a_live_looking_entry_in_a_deleted_folder_is_not_read_from_reused_space` shows it: with the suggestion applied it lists `ghost.jpg`, which exists only as data inside another file.
+
+**Correction:** an earlier note here said the suggestion would hide a live folder again. That was true before live folders were searched first (`2e5bcb4`) and is not true now; the risk is the false listing above.
+
+**Accepted cost:** such an entry is counted in the "place used for something else" warning.
+
+### 2. exFAT without a readable bitmap: fixed
+
+All live folders are searched before any deleted one. `without_the_exfat_bitmap_a_live_folder_is_still_not_hidden_by_a_deleted_one` fails against the earlier walk (the file is listed under `Old` instead of `New`) and passes now. A cluster reused by a live **file** still cannot be recognised without the bitmap; the bitmap warning is shown and conditions read "unknown".
+
+### 3. More than 200 failures: message fixed, and the log box too
+
+The message says it lists the first 200 (`the_summary_only_promises_the_reasons_it_shows`). Review found that this could still be false: the WinPE log box stopped taking text at 30,000 characters without saying so (measured on a control with the same style: 59,600 appended, 30,000 kept). Its limit is now 4 MB.
+
+### Noted, not changed
+
+Deleted folder entries are now queued with their path before their start cluster is checked. A deliberately damaged volume with very many such entries, deeply nested, would use much more memory than before. Ordinary volumes have few deleted folders.
+

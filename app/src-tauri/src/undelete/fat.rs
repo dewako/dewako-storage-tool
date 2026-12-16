@@ -740,6 +740,22 @@ mod tests {
     }
 
     #[test]
+    fn a_live_looking_entry_in_a_deleted_folder_is_not_read_from_reused_space() {
+        // "Parent" was deleted; the entry for "Child" inside it was never marked. The
+        // child's cluster now belongs to a live file, whose bytes look like a folder.
+        let mut image = exfat();
+        image[2 * CLUSTER] = 0b0001_0000; // the bitmap: cluster 6 is taken
+        set(&mut image, 3 * CLUSTER + 32, "Parent", true, true, 5, 512);
+        set(&mut image, 5 * CLUSTER, "Child", true, true, 6, 512);
+        image[5 * CLUSTER] = 0x85;
+        set(&mut image, 6 * CLUSTER, "ghost.jpg", false, true, 8, 10);
+        let listing = list(&mut Cursor::new(image)).unwrap();
+        let names: Vec<_> = listing.files.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.is_empty(), "listed from another file's data: {names:?}");
+        assert!(listing.warnings.iter().any(|w| w.starts_with("1 deleted folders have had")));
+    }
+
+    #[test]
     fn without_the_exfat_bitmap_a_live_folder_is_still_not_hidden_by_a_deleted_one() {
         let mut image = exfat();
         image[3 * CLUSTER] = 0x01; // no bitmap entry: nothing says which clusters are taken
