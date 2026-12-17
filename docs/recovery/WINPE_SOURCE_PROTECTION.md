@@ -56,7 +56,7 @@ SHA-256:
 | source disk, UEFI runs | `2D06E9D82B538093200636CDE4001BCF7A98A401134C942B1393F501423AE663` |
 | source disk, BIOS recovery run | `E89589033055C7C4EA3BFE05C818868836BB4DB318B6230EBC373BE33900711A` |
 
-Tests at `a5abba0`: `app` 247 passed, 35 ignored, plus the timing test; `winpe` 25 passed, 1 ignored; Node 37; front-end build passed. The PowerShell wait tests and `testing/undelete-check.ps1` were not run again (their scripts did not change; `undelete-check.ps1` should be run before a merge because the recovery writer changed).
+Tests at `a5abba0`: `app` 247 passed, 35 ignored, plus the timing test; `winpe` 25 passed, 1 ignored; Node 37; front-end build passed. The 9 wait tests passed, and `testing/undelete-check.ps1` on Windows-written volumes gave: NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed, 0 wrong marked "good".
 
 ## Commands
 
