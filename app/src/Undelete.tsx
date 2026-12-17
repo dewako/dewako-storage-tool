@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderField } from "./Recovery";
+import { undeleteMessage } from "./undeleteMessage";
 
 type Deleted = { id: number; folder: string; name: string; size: number; condition: string };
 type Scanned = { files: Deleted[]; warnings: string[] };
@@ -139,12 +140,7 @@ export default function Undelete({ source, volumes, folder }: Props) {
     setWarnings(warnings);
     // A scan of one folder starts with everything ticked, ready to recover.
     if (within) setPicked(new Set(found.map((file) => file.id)));
-    setMessage(found.length
-      ? `${found.length.toLocaleString()} deleted files are recorded with their names.`
-      // A search that left something out cannot say that nothing is recorded.
-      : warnings.length
-        ? `No deleted files were found in the parts of ${only.trim() || letter} that could be searched.`
-        : `No deleted files are still recorded in ${only.trim() || letter}.`);
+    setMessage(undeleteMessage(found.length, only.trim() || letter, warnings.length > 0));
   });
 
   const types = files ? families(files) : [];
