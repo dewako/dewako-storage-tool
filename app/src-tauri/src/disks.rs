@@ -1106,11 +1106,56 @@ pub fn set_label(_root: &str, _label: &str) -> Result<(), String> {
 /// used to write it. Windows unmounts the disk's volumes while it is offline.
 #[cfg(windows)]
 pub fn set_offline(disk: &File, offline: bool) -> std::io::Result<()> {
+    set_attribute(disk, DISK_ATTRIBUTE_OFFLINE, offline)
+}
+
+const DISK_ATTRIBUTE_OFFLINE: u64 = 1;
+const DISK_ATTRIBUTE_READ_ONLY: u64 = 2;
+
+/// Sets one disk attribute until the next restart; nothing is written to the disk.
+#[cfg(windows)]
+fn set_attribute(disk: &File, attribute: u64, on: bool) -> std::io::Result<()> {
     let mut input = [0u8; 40];
     input[..4].copy_from_slice(&40u32.to_le_bytes()); // Version = size; Persist = false
-    input[8..16].copy_from_slice(&u64::from(offline).to_le_bytes());
-    input[16..24].copy_from_slice(&1u64.to_le_bytes()); // DISK_ATTRIBUTE_OFFLINE
+    input[8..16].copy_from_slice(&if on { attribute } else { 0 }.to_le_bytes());
+    input[16..24].copy_from_slice(&attribute.to_le_bytes()); // only this attribute changes
     sys::ioctl(disk, IOCTL_DISK_SET_DISK_ATTRIBUTES, &input, 0).map(|_| ())
+}
+
+#[cfg(windows)]
+fn attribute_handle(number: u64) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\PhysicalDrive{number}"))
+}
+
+/// The recovery environment starts with every disk offline, so that Windows mounts
+/// nothing and writes nothing (see the media build). This brings each offline disk
+/// online write protected. A disk that cannot be protected stays offline. Returns why
+/// for each one that did.
+#[cfg(windows)]
+pub fn mount_read_only() -> Vec<String> {
+    let mut problems = Vec::new();
+    for d in layout().as_array().into_iter().flatten() {
+        let (Some(number), true) = (d["number"].as_u64(), d["offline"] == true) else { continue };
+        let done = attribute_handle(number).and_then(|disk| {
+            set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, true)?;
+            set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false)
+        });
+        if let Err(e) = done {
+            problems.push(format!("Disk {number} was left offline: {e}"));
+        }
+    }
+    problems
+}
+
+/// Removes a disk's write protection until restart, remounting its volumes.
+#[cfg(windows)]
+pub fn allow_writing(number: u32) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("Disk {number} could not be made writable: {e}");
+    let disk = attribute_handle(number.into()).map_err(fail)?;
+    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, true).map_err(fail)?;
+    let cleared = set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, false);
+    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false).map_err(fail)?;
+    cleared.map_err(fail)
 }
 
 /// Asks Windows to read the disk's partition table again.

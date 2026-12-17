@@ -22,6 +22,7 @@ fn usage() -> ! {
     eprintln!(
         "Dewako Secure Backup console tool\n\n\
          dsb disks\n\
+         dsb allow-writing N     (recovery environment: disks start write-protected)\n\
          dsb info    <archive>\n\
          dsb verify  <archive> [--chunks]\n\
          dsb restore <archive> --disk N [--keep-id] [--no-verify] [--letters]\n\
@@ -193,8 +194,22 @@ fn info(path: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else { usage() };
+    for problem in app_lib::ops::mount_read_only() {
+        eprintln!("{problem}");
+    }
     match cmd {
         "disks" => disks(),
+        "allow-writing" => {
+            let disk: u32 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            eprintln!("Windows will write to disk {disk}, also on its own, which can destroy deleted files. Type ALLOW to go on.");
+            let mut typed = String::new();
+            let _ = std::io::stdin().read_line(&mut typed);
+            if typed.trim() != "ALLOW" {
+                fail("Not confirmed. Nothing was changed.");
+            }
+            app_lib::ops::allow_writing(disk).unwrap_or_else(|e| fail(e));
+            println!("Disk {disk} is writable until restart.");
+        }
         "info" => info(args.get(1).unwrap_or_else(|| usage())),
         "verify" => {
             let path = args.get(1).unwrap_or_else(|| usage()).clone();

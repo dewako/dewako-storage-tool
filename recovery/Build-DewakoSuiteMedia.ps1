@@ -282,6 +282,23 @@ try {
     $startnet = (Get-Content (Join-Path $PSScriptRoot 'winpe\startnet.cmd') -Raw).Replace("`r`n", "`n").Replace("`n", "`r`n").Replace('{{VERSION}}', $version).Replace('{{DEBUG}}', $(if ($DebugLog) { '1' } else { '0' }))
     Set-Content -Path (Join-Path $mount 'Windows\System32\startnet.cmd') -Value $startnet -Encoding ASCII
 
+    # --- source protection: Windows PE mounts every NTFS volume read-write at start and
+    # NTFS then writes its own records into free space, destroying deleted files. With the
+    # SAN policy "offline all" the disks stay offline until the suite brings each one
+    # online write protected. Removable media (USB sticks, cards) are not covered by it.
+    Step 'Setting the disk policy: every disk starts offline'
+    reg.exe load HKLM\DewakoPE (Join-Path $mount 'Windows\System32\config\SYSTEM') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The image registry could not be opened.' }
+    try {
+        $key = 'HKLM\DewakoPE\ControlSet001\Services\partmgr\Parameters'
+        reg.exe add $key /v SanPolicy /t REG_DWORD /d 3 /f | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not ((reg.exe query $key /v SanPolicy) -match '0x3')) { throw 'The disk policy was not set.' }
+    } finally {
+        [gc]::Collect(); Start-Sleep -Seconds 1
+        reg.exe unload HKLM\DewakoPE | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'The image registry could not be closed.' }
+
     # --- wallpaper
     $wall = Join-Path $mount 'Windows\System32\winpe.jpg'
     if (Test-Path $wall) {

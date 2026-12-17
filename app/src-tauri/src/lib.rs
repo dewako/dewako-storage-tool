@@ -137,6 +137,30 @@ pub mod ops {
         crate::storage::engine::operation_recover(id, action)
     }
 
+    /// In the recovery environment, brings the disks it started offline online write
+    /// protected. Does nothing elsewhere. Returns what could not be done.
+    pub fn mount_read_only() -> Vec<String> {
+        #[cfg(windows)]
+        if crate::environment::is_winpe() {
+            let problems = crate::disks::mount_read_only();
+            // Volumes and their letters appear a moment after the disk does.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return problems;
+        }
+        Vec::new()
+    }
+
+    /// Removes a disk's write protection until restart. Ask the person first.
+    pub fn allow_writing(disk: u32) -> Result<(), String> {
+        #[cfg(windows)]
+        return crate::disks::allow_writing(disk);
+        #[cfg(not(windows))]
+        {
+            let _ = disk;
+            Err("Only Windows is supported so far.".into())
+        }
+    }
+
     /// Deleted files the file table of volume `letter` still names: {files: [{id, folder,
     /// name, size, condition}], warnings: [text]}. Only reads.
     pub fn undelete_scan(disk: u32, letter: &str) -> Result<Value, String> {

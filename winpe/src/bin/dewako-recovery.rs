@@ -130,6 +130,8 @@ mod ui {
 
     const ID_D_REFRESH: i32 = 100;
     const ID_D_CARDS: i32 = 101;
+    const ID_D_WRITE: i32 = 102;
+    const ID_D_ALLOW: i32 = 103;
 
     const ID_SIDE: i32 = 900; // 900..906
     const ID_THEME: i32 = 910;
@@ -553,6 +555,9 @@ mod ui {
 
     fn refresh_disks() {
         status("Reading the disks...", None);
+        for problem in ops::mount_read_only() {
+            log(&problem);
+        }
         let disks: Vec<Value> = ops::layout().as_array().cloned().unwrap_or_default();
         let lines: Vec<String> = disks.iter().map(disk_line).collect();
         let keep = |id: i32| combo_sel(id).unwrap_or(0);
@@ -562,12 +567,52 @@ mod ui {
         combo_fill(ID_C_SRC, &lines, cs);
         combo_fill(ID_C_DST, &lines, if lines.len() > 1 && cd == cs { (cs + 1) % lines.len() } else { cd });
         combo_fill(ID_P_DISK, &lines, p);
+        let protected: Vec<String> = disks.iter().filter(|d| d["readonly"] == true).map(disk_line).collect();
+        combo_fill(ID_D_WRITE, &protected, 0);
         with(|s| s.disks = disks);
         fill_partitions();
         files::fill();
         look::disks_changed();
         data_line();
         status("Ready.", None);
+    }
+
+    /// Disks start write protected in the recovery environment. This is the one way to
+    /// lift that for a disk that is to be written.
+    fn allow_writing() {
+        if busy() {
+            return;
+        }
+        if !env::is_winpe() {
+            return error("Disks are only write-protected in the recovery environment.");
+        }
+        let protected: Vec<Value> = with(|s| s.disks.iter().filter(|d| d["readonly"] == true).cloned().collect()).unwrap_or_default();
+        let Some(d) = combo_sel(ID_D_WRITE).and_then(|i| protected.get(i)) else { return error("No disk is write-protected.") };
+        let Some(number) = d["number"].as_u64() else { return };
+        if !warn(&format!("Allow writing to disk {number}?\n\n{}\n\nWindows then writes to it, also on its own: just mounting an NTFS volume can destroy deleted files on it. Never do this to a disk you want to recover files from. It lasts until restart.", disk_line(d)), "Allow writing") {
+            return;
+        }
+        let done = ops::allow_writing(number as u32);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        refresh_disks();
+        match done {
+            Ok(()) => log(&format!("Writing to disk {number} is allowed until restart.")),
+            Err(e) => error(&e),
+        }
+    }
+
+    /// Says so, and returns true, when a disk that is about to be written is protected.
+    fn is_protected(d: &Value) -> bool {
+        let protected = env::is_winpe() && d["readonly"] == true;
+        if protected {
+            error(&format!("Disk {} is write-protected. If it may be written, allow that first on the Disks page.", d["number"]));
+        }
+        protected
+    }
+
+    fn disk_of_letter(letter: char) -> Option<Value> {
+        let letter = letter.to_ascii_uppercase().to_string();
+        with(|s| s.disks.iter().find(|d| d["partitions"].as_array().into_iter().flatten().any(|p| p["letter"] == letter.as_str())).cloned()).flatten()
     }
 
     fn disk_at(combo: i32) -> Option<Value> {
@@ -864,6 +909,9 @@ mod ui {
             take_secret(ID_B_PW2);
             None
         };
+        if path.chars().next().and_then(disk_of_letter).is_some_and(|d| is_protected(&d)) {
+            return;
+        }
         let dest = engine::backup_destination(path.clone(), Some(disk), vec![], 0);
         if !dest.errors.is_empty() {
             return error(&dest.errors.join("\n"));
@@ -1021,7 +1069,7 @@ mod ui {
             return;
         }
         let Some(req) = restore_request() else { return };
-        if disk_at(ID_R_DISK).is_some_and(|d| holds_logs(&d)) {
+        if disk_at(ID_R_DISK).is_some_and(|d| is_protected(&d) || holds_logs(&d)) {
             return;
         }
         let target = req.target;
@@ -1066,7 +1114,7 @@ mod ui {
             return;
         }
         let (Some(s), Some(t)) = (disk_at(ID_C_SRC), disk_at(ID_C_DST)) else { return error("Choose both disks.") };
-        if holds_logs(&t) {
+        if is_protected(&t) || holds_logs(&t) {
             return;
         }
         let exact = combo_sel(ID_C_MODE) == Some(1);
@@ -1167,6 +1215,9 @@ mod ui {
         if guarded {
             note += "\n\nThis is a PROTECTED partition: the computer or its recovery tools may not start without it.";
         }
+        if is_protected(&d) {
+            return;
+        }
         if !ask(&format!("{what}{note}")) {
             return;
         }
@@ -1183,6 +1234,9 @@ mod ui {
             return error("This partition has no drive letter. Assign one first, then check it.");
         };
         if repair {
+            if letter.chars().next().and_then(disk_of_letter).is_some_and(|d| is_protected(&d)) {
+                return;
+            }
             if !ask(&format!("Check {letter}: and repair what is wrong?\n\nIf the drive itself is failing, back it up or clone it first: a repair writes to it, and files damaged beyond repair can be lost.")) {
                 return;
             }
@@ -1488,8 +1542,11 @@ mod ui {
         // 0 Disks
         b.page = Some(0);
         b.note(0, "Every disk and partition found. Protected disks are never written. Click a partition to change it.", 202, 80, 780, 22);
-        let cards = b.add("STATIC", "", 0xD | 0x100 | 0x20_0000, Rect::new(200, 104, 790, 414), ID_D_CARDS, false);
+        let cards = b.add("STATIC", "", 0xD | 0x100 | 0x20_0000, Rect::new(200, 104, 790, 378), ID_D_CARDS, false);
         look::style_cards(cards);
+        b.label("Write-protected disk:", 202, 492, 160);
+        b.combo(362, 492, 450, ID_D_WRITE);
+        b.button("Allow writing...", 826, 491, 160, 30, ID_D_ALLOW);
 
         // 1 Back up
         b.page = Some(1);
@@ -1639,6 +1696,7 @@ mod ui {
                     i if (NAV..NAV + PAGES.len() as i32).contains(&i) => show_page((i - NAV) as usize),
                     ID_CANCEL => cancel(),
                     ID_D_REFRESH => refresh_disks(),
+                    ID_D_ALLOW => allow_writing(),
                     ID_B_BROWSE => backup_browse(),
                     ID_B_START => backup_start(),
                     ID_R_BROWSE => restore_browse(),

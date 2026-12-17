@@ -620,6 +620,51 @@ fn write_out<R: Read + Seek, W: Destination>(
     })
 }
 
+/// Hashes what goes into the destination, so the stored file can be compared with it.
+struct Hashed<'a, W> {
+    inner: &'a mut W,
+    hash: sha2::Sha256,
+}
+
+impl<W: Write> Write for Hashed<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        sha2::Digest::update(&mut self.hash, &bytes[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Destination> Destination for Hashed<'_, W> {
+    fn persist(&mut self) -> io::Result<()> {
+        self.inner.persist()
+    }
+}
+
+/// Whether the file now at `path` holds exactly what hashes to `expected`.
+fn reads_back(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    let mut hash = sha2::Sha256::default();
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => break,
+            n => sha2::Digest::update(&mut hash, &buffer[..n]),
+        }
+    }
+    Ok(sha2::Digest::finalize(hash).as_slice() == expected)
+}
+
+/// How one file ended up.
+enum Outcome {
+    /// Stored, and reads back as what was taken from the source.
+    Stored,
+    /// Stored, but it does not read back as written; it has been removed.
+    Corrupt,
+}
+
 /// Copies one deleted file into `output`, keeping its folder path.
 fn restore<R: Read + Seek>(
     source: &mut R,
@@ -627,7 +672,7 @@ fn restore<R: Read + Seek>(
     file: &Deleted,
     data: &Data,
     output: &Path,
-) -> io::Result<()> {
+) -> io::Result<Outcome> {
     let mut folder = output.to_path_buf();
     folder.extend(
         file.folder
@@ -637,11 +682,21 @@ fn restore<R: Read + Seek>(
     );
     std::fs::create_dir_all(&folder)?;
     let (mut target, path) = create_unique(&folder, &safe_name(&file.name))?;
-    let result = write_out(source, volume, data, &mut target);
-    let Err(e) = result else {
-        return Ok(());
-    };
+    let mut hashed = Hashed { inner: &mut target, hash: Default::default() };
+    let result = write_out(source, volume, data, &mut hashed);
+    let written = sha2::Digest::finalize(hashed.hash);
     drop(target);
+    let e = match result {
+        Ok(()) => match reads_back(&path, written.as_slice()) {
+            Ok(true) => return Ok(Outcome::Stored),
+            Ok(false) => {
+                std::fs::remove_file(&path)?;
+                return Ok(Outcome::Corrupt);
+            }
+            Err(e) => io::Error::new(e.kind(), format!("the saved file could not be read back: {e}")),
+        },
+        Err(e) => e,
+    };
     // Nothing that was not saved whole stays behind looking like a recovered file.
     match std::fs::remove_file(&path) {
         Ok(()) => Err(e),
@@ -732,9 +787,29 @@ pub fn undelete_scan(source: u32, letter: String, within: String) -> Result<Scan
 #[derive(Serialize)]
 pub struct Restored {
     folder: String,
+    /// Files stored and read back. Some of them may be among `overwritten` or `unchecked`.
     saved: u32,
+    /// Saved files whose space on the source had been reused: their content is not to be
+    /// trusted.
+    overwritten: Vec<String>,
+    /// Saved files the drive's records could not vouch for either way.
+    unchecked: u32,
+    /// Files that did not read back as written; they were removed.
+    corrupt: Vec<String>,
     failed: Vec<String>,
     stopped: bool,
+}
+
+impl Restored {
+    /// Counts a stored file by what the drive's records said about its space.
+    fn count(&mut self, file: &Deleted) {
+        self.saved += 1;
+        match file.condition {
+            "good" => {}
+            "unverified" | "unknown" => self.unchecked += 1,
+            _ => self.overwritten.push(file.name.clone()),
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -762,6 +837,9 @@ pub fn undelete_recover(
     let mut done = Restored {
         folder: shown,
         saved: 0,
+        overwritten: Vec::new(),
+        unchecked: 0,
+        corrupt: Vec::new(),
         failed: Vec::new(),
         stopped: false,
     };
@@ -779,7 +857,8 @@ pub fn undelete_recover(
             continue;
         };
         match restore(&mut volume, listing.volume, file, data, &output) {
-            Ok(()) => done.saved += 1,
+            Ok(Outcome::Stored) => done.count(file),
+            Ok(Outcome::Corrupt) => done.corrupt.push(file.name.clone()),
             Err(e) => done.failed.push(format!("{}: {e}", file.name)),
         }
     }
@@ -794,6 +873,29 @@ mod tests {
 
     const CLUSTER: usize = 4096;
     const SIZE: usize = 1024;
+
+    #[test]
+    fn a_saved_file_is_counted_by_what_its_space_was() {
+        let mut done = Restored { folder: String::new(), saved: 0, overwritten: vec![], unchecked: 0, corrupt: vec![], failed: vec![], stopped: false };
+        for (id, condition) in ["good", "unverified", "unknown", "partly overwritten", "overwritten", "damaged"].into_iter().enumerate() {
+            done.count(&Deleted { id: id as u32, folder: String::new(), name: condition.into(), size: 1, condition });
+        }
+        assert_eq!((done.saved, done.unchecked), (6, 2));
+        assert_eq!(done.overwritten, ["partly overwritten", "overwritten", "damaged"]);
+    }
+
+    #[test]
+    fn a_copy_that_does_not_read_back_as_written_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("dewako-readback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("copy.bin");
+        std::fs::write(&path, b"what was taken from the source").unwrap();
+        let expected = <sha2::Sha256 as sha2::Digest>::digest(b"what was taken from the source");
+        assert!(reads_back(&path, expected.as_slice()).unwrap());
+        std::fs::write(&path, b"something else on the destination").unwrap();
+        assert!(!reads_back(&path, expected.as_slice()).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn put(b: &mut [u8], at: usize, bytes: &[u8]) {
         b[at..at + bytes.len()].copy_from_slice(bytes);

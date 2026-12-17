@@ -27,7 +27,7 @@ const REASONS: usize = 200;
 
 /// What to say after a recovery. It only promises what exists: saved files to open
 /// only when some were saved, and only the reasons that are actually listed.
-fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> String {
+fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool, doubts: Doubts) -> String {
     let mut text = String::from(if stopped { "Stopped. " } else { "" });
     match saved {
         0 => text += "No files were saved.",
@@ -39,6 +39,20 @@ fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> S
     } else if failed > 0 {
         text += &format!(" {failed} could not be recovered (the log says why).");
     }
+    let Doubts { overwritten, unchecked, corrupt } = doubts;
+    if overwritten > 0 && overwritten as u64 >= saved {
+        text += " None of them was recovered intact: their space had been reused (the log names them).";
+    } else if overwritten > 0 {
+        let what = if overwritten == 1 { "1 of them came from reused space and is".to_string() } else { format!("{overwritten} of them came from reused space and are") };
+        text += &format!(" {what} probably not the original (the log names them).");
+    }
+    if unchecked > 0 {
+        text += &format!(" {unchecked} could not be checked against the drive's records.");
+    }
+    if corrupt > 0 {
+        let what = if corrupt == 1 { "1 file did not read back as written and was".to_string() } else { format!("{corrupt} files did not read back as written and were") };
+        text += &format!(" {what} removed.");
+    }
     text += match (saved, failed) {
         (0, _) => "",
         (1, 0) => " Open it to check its content.",
@@ -49,12 +63,21 @@ fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> S
     text
 }
 
-/// How a recovery ended, as `message` shows it: 0x10 nothing was recovered, 0x30 only
-/// part of what was asked, 0x40 all of it.
-fn restored_kind(saved: u64, failed: usize, stopped: bool) -> u32 {
+/// Saved files that cannot be called recovered, and copies that had to be removed.
+#[derive(Default, Clone, Copy)]
+struct Doubts {
+    overwritten: usize,
+    unchecked: u64,
+    corrupt: usize,
+}
+
+/// How a recovery ended, as `message` shows it: 0x10 nothing was recovered intact, 0x30
+/// only part of what was asked or nothing to vouch for it, 0x40 all of it.
+fn restored_kind(saved: u64, failed: usize, stopped: bool, doubts: Doubts) -> u32 {
     match saved {
         0 => 0x10,
-        _ if failed > 0 || stopped => 0x30,
+        _ if doubts.overwritten as u64 >= saved => 0x10,
+        _ if failed > 0 || stopped || doubts.overwritten > 0 || doubts.unchecked > 0 || doubts.corrupt > 0 => 0x30,
         _ => 0x40,
     }
 }
@@ -111,15 +134,32 @@ fn volumes(disks: &[Value]) -> Vec<(u64, String, String, bool)> {
         for p in d["partitions"].as_array().into_iter().flatten() {
             let (Some(letter), Some(disk)) = (p["letter"].as_str().filter(|l| !l.is_empty()), d["number"].as_u64()) else { continue };
             let free = p["free"].as_u64().map(|f| format!(", {} free", gb(f))).unwrap_or_default();
+            let readable = searchable(p["fs"].as_str().unwrap_or(""));
+            let what = if readable { p["fs"].as_str().unwrap_or("").to_string() } else { format!("CANNOT BE SEARCHED ({})", unsearchable(p["fs"].as_str().unwrap_or(""))) };
             out.push((
                 disk,
                 letter.to_string(),
-                format!("{letter}:  {}  {}  {}{free}  –  disk {disk}, {}", p["label"].as_str().unwrap_or(""), p["fs"].as_str().unwrap_or(""), gb(p["size"].as_u64().unwrap_or(0)), d["model"].as_str().unwrap_or("").trim()),
-                d["readonly"] != true && d["system"] != true,
+                format!("{letter}:  {}  {what}  {}{free}  –  disk {disk}, {}", p["label"].as_str().unwrap_or(""), gb(p["size"].as_u64().unwrap_or(0)), d["model"].as_str().unwrap_or("").trim()),
+                // A write-protected disk can be chosen: writing is allowed when confirmed.
+                readable && d["system"] != true,
             ));
         }
     }
     out
+}
+
+/// The file systems whose deleted files can be listed.
+fn searchable(fs: &str) -> bool {
+    ["NTFS", "FAT32", "exFAT"].contains(&fs)
+}
+
+/// Why a volume cannot be searched, in a few words.
+fn unsearchable(fs: &str) -> String {
+    if fs.is_empty() {
+        "Windows cannot read its file system: damaged, locked or unknown".into()
+    } else {
+        format!("{fs} is not supported")
+    }
 }
 
 /// Fills both lists after the disks were read. A finished search stays.
@@ -201,6 +241,10 @@ pub(super) fn search() {
     let Some((disk, letter)) = chosen(ID_F_FROM, |f| &f.sources) else {
         return error("Choose the volume the files were deleted from. A volume without a drive letter needs one first (Partitions, Assign a drive letter).");
     };
+    let fs = with(|s| s.disks.iter().filter(|d| d["number"].as_u64() == Some(disk)).flat_map(|d| d["partitions"].as_array().cloned().unwrap_or_default()).find(|p| p["letter"] == letter.as_str()).map(|p| p["fs"].as_str().unwrap_or("").to_string())).flatten();
+    if let Some(fs) = fs.filter(|fs| !searchable(fs)) {
+        return error(&format!("{letter}: cannot be searched: {}. Nothing on it was changed.", unsearchable(&fs)));
+    }
     with(|s| s.found = Found { sources: std::mem::take(&mut s.found.sources), targets: std::mem::take(&mut s.found.targets), ..Found::default() });
     filter();
     begin(Active::Files, &format!("Looking for deleted files on {letter}:"));
@@ -248,14 +292,24 @@ pub(super) fn recover(all: bool) {
         return error("Save to a volume on ANOTHER disk: writing to the disk the files were deleted from can destroy them. Connect a USB drive, then press Refresh on the Disks page.");
     }
     let bytes: u64 = files.iter().map(|f| f.1).sum();
-    if !warn(&recover_question(files.len(), &gb_or_kb(bytes), &from.1, &letter), "Recover") {
+    let protected = with(|s| s.disks.iter().any(|d| d["number"].as_u64() == Some(disk) && d["readonly"] == true)).unwrap_or(false);
+    let mut question = recover_question(files.len(), &gb_or_kb(bytes), &from.1, &letter);
+    if protected {
+        question += &format!("\n\nDisk {disk} is write-protected. Writing to it will be allowed until restart.");
+    }
+    if !warn(&question, "Recover") {
         return;
     }
     begin(Active::Files, &format!("Recovering {} from {}:", file_count(files.len()), from.1));
     *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     std::thread::spawn(move || {
         let ids = files.into_iter().map(|f| f.0).collect();
-        let r = ops::undelete_recover(from.0 as u32, &from.1, ids, &letter).map(Outcome::Restored);
+        let allowed = if protected {
+            ops::allow_writing(disk as u32).map(|()| std::thread::sleep(std::time::Duration::from_millis(1500)))
+        } else {
+            Ok(())
+        };
+        let r = allowed.and_then(|()| ops::undelete_recover(from.0 as u32, &from.1, ids, &letter)).map(Outcome::Restored);
         *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
     });
 }
@@ -288,8 +342,16 @@ pub(super) fn tick() {
             }
             let saved = r["saved"].as_u64().unwrap_or(0);
             let stopped = r["stopped"] == true;
-            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), stopped);
-            finish(&summary, restored_kind(saved, failed.len(), stopped));
+            let named = |key: &str| r[key].as_array().cloned().unwrap_or_default();
+            let (overwritten, corrupt) = (named("overwritten"), named("corrupt"));
+            for (what, names) in [("from reused space", &overwritten), ("did not read back, removed", &corrupt)] {
+                for n in names.iter().take(REASONS) {
+                    log(&format!("  {what}: {}", n.as_str().unwrap_or("")));
+                }
+            }
+            let doubts = Doubts { overwritten: overwritten.len(), unchecked: r["unchecked"].as_u64().unwrap_or(0), corrupt: corrupt.len() };
+            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), stopped, doubts);
+            finish(&summary, restored_kind(saved, failed.len(), stopped, doubts));
         }
         Err(e) => end(&format!("It failed: {e}"), true),
     }
@@ -364,17 +426,38 @@ mod tests {
             (3, 0, true, 0x30, "Stopped. 3 files were saved to F:\\x. Open them to check their content."),
         ];
         for (saved, failed, stopped, kind, text) in cases {
-            assert_eq!(restored_summary(saved, "F:\\x", failed, stopped), text, "{saved} {failed} {stopped}");
-            assert_eq!(restored_kind(saved, failed, stopped), kind, "{saved} {failed} {stopped}");
+            assert_eq!(restored_summary(saved, "F:\\x", failed, stopped, Doubts::default()), text, "{saved} {failed} {stopped}");
+            assert_eq!(restored_kind(saved, failed, stopped, Doubts::default()), kind, "{saved} {failed} {stopped}");
         }
     }
 
     #[test]
     fn the_summary_only_promises_the_reasons_it_shows() {
-        let say = |saved, failed| restored_summary(saved, "F:\\x", failed, false);
+        let say = |saved, failed| restored_summary(saved, "F:\\x", failed, false, Doubts::default());
         assert!(say(3, 200).contains("200 could not be recovered (the log says why)"));
         assert!(say(3, 201).contains("201 could not be recovered (the log gives the reasons for the first 200)"));
         assert!(!say(0, 201).contains("Open"));
+    }
+
+    #[test]
+    fn overwritten_unchecked_and_corrupt_files_are_never_reported_as_plain_success() {
+        let say = |saved, overwritten, unchecked, corrupt| {
+            let d = Doubts { overwritten, unchecked, corrupt };
+            (restored_kind(saved, 0, false, d), restored_summary(saved, "F:\\x", 0, false, d))
+        };
+        let (kind, text) = say(3, 2, 0, 0);
+        assert_eq!(kind, 0x30);
+        assert!(text.contains("2 of them came from reused space and are probably not the original"), "{text}");
+        let (kind, text) = say(2, 2, 0, 0);
+        assert_eq!(kind, 0x10, "nothing intact is a failure");
+        assert!(text.contains("None of them was recovered intact"), "{text}");
+        let (kind, text) = say(3, 0, 2, 0);
+        assert_eq!(kind, 0x30);
+        assert!(text.contains("2 could not be checked"), "{text}");
+        let (kind, text) = say(1, 0, 0, 1);
+        assert_eq!(kind, 0x30);
+        assert!(text.contains("1 file did not read back as written and was removed."), "{text}");
+        assert_eq!(say(3, 0, 0, 0).0, 0x40);
     }
 
     #[test]

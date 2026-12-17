@@ -295,7 +295,8 @@ mod ui {
                 let (mut serial, mut max, mut flags) = (0u32, 0u32, 0u32);
                 // SAFETY: buffers are passed with their lengths.
                 let ok = unsafe { GetVolumeInformationW(r.as_ptr(), name.as_mut_ptr(), 64, &mut serial, &mut max, &mut flags, fs.as_mut_ptr(), 32) };
-                if ok == 0 || flags & 0x0008_0000 != 0 {
+                // A write-protected disk's volumes are offered too: choosing one asks first.
+                if ok == 0 || (flags & 0x0008_0000 != 0 && !env::is_winpe()) {
                     return None; // unreadable, or FILE_READ_ONLY_VOLUME
                 }
                 let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
@@ -328,6 +329,33 @@ mod ui {
         unsafe { std::env::set_var("DEWAKO_DATA_DIR", &dir) };
         env::log("session-start", json!({ "program": "launcher", "facts": env::session_facts(), "disks": disk_identities() }));
         Ok(dir)
+    }
+
+    /// Before the log folder goes onto a write-protected disk, asks and lifts the protection.
+    /// False when the person declined or it did not work.
+    fn may_write(owner: Hwnd, root: &str) -> bool {
+        if !env::is_winpe() {
+            return true;
+        }
+        let letter = root.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+        let layout = app_lib::ops::layout();
+        let disk = layout.as_array().into_iter().flatten().find(|d| d["partitions"].as_array().into_iter().flatten().any(|p| p["letter"] == letter.as_str()));
+        let Some(d) = disk.filter(|d| d["readonly"] == true) else { return true };
+        let number = d["number"].as_u64().unwrap_or(0) as u32;
+        let question = format!("{letter}: is on disk {number} ({}), which is write-protected.\n\nAllow writing to disk {number} until restart? Windows then writes to it, also on its own, which can destroy deleted files. Never do this to a disk you want to recover files from.", d["model"].as_str().unwrap_or("").trim());
+        if message(owner, &question, 0x34) != 6 {
+            return false;
+        }
+        match app_lib::ops::allow_writing(number) {
+            Ok(()) => {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                true
+            }
+            Err(e) => {
+                message(owner, &e, 0x10);
+                false
+            }
+        }
     }
 
     /// A folder chosen in an earlier session on this computer.
@@ -821,7 +849,7 @@ mod ui {
             c.round(&brand, px(12), Fill::Across(0x1f4fd1, 0x7a3fd0), None);
             c.logo(brand.left + px(16), brand.top + px(9), px(122), 0xffffff, 0xa974f5);
             c.text("Storage Suite", &Rect { left: brand.left + px(16), top: brand.top + px(34), bottom: brand.bottom, right: brand.right }, style::font(19, true), 0xffffff, LEFT);
-            let line = format!("v{} · {} · nothing changes on any disk until you choose it and confirm the warning", env::VERSION, env::edition());
+            let line = format!("v{} · {} · fixed disks start write-protected (USB sticks and cards do not)", env::VERSION, env::edition());
             c.text(&line, &Rect { left: brand.left + px(200), top: brand.top, bottom: brand.bottom, right: brand.right - px(130) }, style::font(12, false), 0xe6e6ff, LEFT);
             for (i, (r, title)) in CARDS.iter().enumerate() {
                 let (r, accent) = (place(*r), style::drive_accent(i as u64));
@@ -868,6 +896,7 @@ mod ui {
 
     fn refresh(owner: Hwnd) {
         set_text(owner, ID_INFO, "Reading the disks...");
+        let _ = app_lib::ops::mount_read_only();
         set_text(owner, ID_INFO, &info_text());
         let vols = volumes();
         // SAFETY: combo box messages to our own control.
@@ -934,6 +963,7 @@ mod ui {
                         let sel = unsafe { SendMessageW(GetDlgItem(h, ID_LOGVOL), 0x147, 0, 0) }; // CB_GETCURSEL
                         let root = STATE.lock().ok().and_then(|s| s.as_ref().and_then(|s| s.volumes.get(sel.max(0) as usize).cloned()));
                         match root {
+                            Some(r) if !may_write(h, &r) => {}
                             Some(r) => match use_log_folder(&r) {
                                 Ok(d) => {
                                     log_status(h);
@@ -1092,6 +1122,7 @@ mod ui {
             button(main, "Shut down", 856, 664, 140, 36, ID_SHUTDOWN);
 
             *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(State { main, volumes: vec![], tools: list });
+            let _ = app_lib::ops::mount_read_only();
             // A folder chosen in an earlier session on this computer is used again.
             if env::data_dir().is_err()
                 && let Some(r) = earlier_log_folder(&volumes())
