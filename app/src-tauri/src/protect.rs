@@ -60,10 +60,11 @@ fn allowed_file() -> PathBuf {
     PathBuf::from(format!(r"{drive}\dewako-allowed-writing.txt"))
 }
 
-/// What one disk is recorded as. The layout ID alone is not enough: two blank disks of
-/// one size share it, and allowing one must not allow the other.
-pub fn key(number: u32, serial: &str, layout_id: &str) -> String {
-    format!("{number}:{}:{layout_id}", serial.trim())
+/// What one disk is recorded as: its number, serial and size. Nothing from the partition
+/// table, which a restore or clone rewrites while the disk is being written: the disk
+/// must stay allowed through that. Two blank disks of one size differ by number.
+pub fn key(number: u32, serial: &str, size: u64) -> String {
+    format!("{number}:{}:{size}", serial.trim())
 }
 
 /// The disks the person allowed writing to since the restart.
@@ -161,11 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn two_blank_disks_of_one_size_are_allowed_separately() {
-        let blank = "|2306867200|00000000";
-        assert_ne!(key(1, "", blank), key(2, "", blank));
-        assert_ne!(key(1, "AAA", blank), key(1, "BBB", blank));
-        assert_eq!(key(1, " AAA ", blank), key(1, "AAA", blank));
+    fn disks_are_allowed_one_at_a_time_whatever_is_written_to_them() {
+        let size = 2_306_867_200;
+        assert_ne!(key(1, "", size), key(2, "", size), "two blank disks of one size");
+        assert_ne!(key(1, "AAA", size), key(1, "BBB", size));
+        assert_ne!(key(1, "AAA", size), key(1, "AAA", size + 512));
+        assert_eq!(key(1, " AAA ", size), key(1, "AAA", size));
     }
 
     #[test]

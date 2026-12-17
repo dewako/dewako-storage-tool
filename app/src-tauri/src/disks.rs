@@ -951,7 +951,7 @@ fn unprotected(number: u32, f: &Facts) -> bool {
 }
 
 fn allow_key(number: u32, f: &Facts) -> String {
-    crate::protect::key(number, &f.serial, &app_id(f))
+    crate::protect::key(number, &f.serial, f.size)
 }
 
 /// Whether a disk is shown as read-only. An unprotected disk in the recovery environment
