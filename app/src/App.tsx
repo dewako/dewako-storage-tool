@@ -427,12 +427,15 @@ function SmartTable({ reading }: { reading?: Reading }) {
   if (!rows.length) {
     return (
       <div className="card">
-        {reading?.error ?? (reading?.smart ? "This drive type has no ATA attribute table." : "Reading…")}
+        <h2>S.M.A.R.T.</h2>
+        {reading?.error ?? (reading?.smart ? "This drive type has no ATA attribute table."
+          : reading?.skipped ? "Health data has not been read from this USB drive: read it on the Overview tab first." : "Reading…")}
       </div>
     );
   }
   return (
     <div className="card">
+      <h2>S.M.A.R.T.</h2>
       <table>
         <thead>
           <tr><th>ID</th><th>Attribute</th><th>Current</th><th>Worst</th><th>Threshold</th><th>Raw</th><th>Status</th></tr>
@@ -452,7 +455,7 @@ function SmartTable({ reading }: { reading?: Reading }) {
   );
 }
 
-function Information({ drive }: { drive: Drive }) {
+function Information({ drive, reading }: { drive: Drive; reading?: Reading }) {
   const facts = [
     ["Model", drive.name], ["Type", drive.media], ["Interface", drive.bus], ["Capacity", size(drive.size)],
     ["Serial number", drive.serial], ["Firmware", drive.firmware],
@@ -468,6 +471,7 @@ function Information({ drive }: { drive: Drive }) {
             fill={v.size ? ((v.size - v.free) / v.size) * 100 : 0} />
         ))}
       </div>
+      <SmartTable reading={reading} />
     </>
   );
 }
@@ -475,9 +479,9 @@ function Information({ drive }: { drive: Drive }) {
 const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions", "Backup", "Archives", "Restore"];
 const ICONS: IconName[] = ["overview", "table", "info", "test", "alert", "recover", "clone", "hex", "map", "parts", "backup", "archive", "restore"];
 /** The sidebar: which tabs, by number, sit under which heading. */
-const GROUPS: [string, number[]][] = [["Drive", [0, 1, 2, 3, 8, 7]], ["Protect", [10, 11, 12, 6]], ["Manage", [9, 5, 4]]];
+const GROUPS: [string, number[]][] = [["Drive", [0, 2, 3, 8, 7]], ["Protect", [10, 11, 12, 6]], ["Manage", [9, 5, 4]]];
 /** Tabs that work on the chosen drive, so they show the drive strip. The others list disks themselves. */
-const PER_DRIVE = [0, 1, 2, 3, 5, 6, 7, 8];
+const PER_DRIVE = [0, 2, 3, 5, 6, 7, 8];
 
 /** Light or dark, as one switch. Until it is used, the app follows Windows. */
 function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string) => void }) {
@@ -490,12 +494,12 @@ function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string)
   }, []);
   const dark = theme === "system" ? system : theme === "dark";
   return (
-    <button type="button" role="switch" aria-checked={dark} className="mode" onClick={() => onChange(dark ? "light" : "dark")}>
+    <button type="button" role="switch" aria-checked={dark} className="mode" aria-label="Dark mode" onClick={() => onChange(dark ? "light" : "dark")}>
       <span className="swap" aria-hidden="true">
         <Icon name="sun" />
         <Icon name="moon" />
       </span>
-      Dark mode
+      {dark ? "Dark mode" : "Light mode"}
       <span className="knob" aria-hidden="true" />
     </button>
   );
@@ -677,8 +681,8 @@ export default function App() {
               const t = s?.temperature;
               return (
                 <button key={d.id} className={d === drive ? "on" : ""} onClick={() => setSelected(d.id)}>
-                  <span className="name">
-                    <i style={s ? { background: grade(s.health.percent).fill } : undefined} />{d.name}
+                  <span className="name" title={d.name}>
+                    <i style={s ? { background: grade(s.health.percent).fill } : undefined} /><b>{d.name}</b>
                   </span>
                   <small>{d.media} · {d.bus} · {size(d.size)}</small>
                   <span className="meter">
@@ -723,8 +727,7 @@ export default function App() {
                 </header>
               )}
               {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} onRead={() => readOnce(drive)} />}
-              {tab === 1 && <SmartTable reading={readings[drive.id]} />}
-              {tab === 2 && <Information drive={drive} />}
+              {tab === 2 && <Information drive={drive} reading={readings[drive.id]} />}
               {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
               {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
               {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}

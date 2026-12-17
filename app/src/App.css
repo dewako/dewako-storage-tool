@@ -295,3 +295,8 @@ dialog.popup{max-height:90dvh;border-radius:16px;box-shadow:0 24px 64px oklch(0%
 aside nav button.on,.drives button.on{background:linear-gradient(90deg in oklch,color-mix(in oklab,var(--lime) 16%,transparent),transparent),var(--raised)}
 @media (prefers-color-scheme:light){:root:not([data-theme=dark]) :is(aside nav button.on,.drives button.on){background:linear-gradient(90deg in oklch,oklch(80% .2 125/.22),transparent),var(--raised);background-blend-mode:multiply}}
 :root[data-theme=light] :is(aside nav button.on,.drives button.on){background:linear-gradient(90deg in oklch,oklch(80% .2 125/.22),transparent),var(--raised);background-blend-mode:multiply}
+
+/* Every drive tile is the same size; a long name or note is cut short, not wrapped. */
+.drives button{width:272px;min-width:272px;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch}
+.drives .name b{font-weight:400;overflow:hidden;text-overflow:ellipsis}
+.drives button>small{overflow:hidden;text-overflow:ellipsis}
