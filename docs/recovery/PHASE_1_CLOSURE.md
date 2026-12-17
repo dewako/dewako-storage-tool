@@ -351,7 +351,8 @@ Local results: at `9637b6c`, `app` 240 passed, 34 ignored, plus the timing test;
 
 **ISO from `780779a`**, SHA-256 `9f889cf64c5671d6c7ed70fc0391920e5578fef37d9a3229a9056a606a3ef1a6`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a volume whose one deleted folder had its place reused read "No deleted files were found in the parts of this volume that could be searched." ("Please note") and "No deleted files found in the searched parts of C:."; an untouched volume read "No deleted files are still recorded on this volume." ("Done"). The source disk file was byte-identical afterwards. Recovery of files was not repeated in this VM session.
 
-**Not changed:** the desktop screen (`app/src/Undelete.tsx`) still says "No deleted files are still recorded" after an incomplete search that finds nothing; its warnings are shown beside it.
+**Desktop screen, fixed afterwards** (`app/src/Undelete.tsx`): after an incomplete search that finds nothing it now reads "No deleted files were found in the parts of E: that could be searched.", with the warnings below; a complete one reads as before. Front-end build and Node 32 tests passed. Both messages were seen by rendering the real component in headless Chrome with a stand-in for the scan, unstyled; **not** in the running app against a disk. No automated test covers this line.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
