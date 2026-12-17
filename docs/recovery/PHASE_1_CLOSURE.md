@@ -353,6 +353,14 @@ Local results: at `9637b6c`, `app` 240 passed, 34 ignored, plus the timing test;
 
 **Desktop screen, fixed afterwards** (`app/src/Undelete.tsx`): after an incomplete search that finds nothing it now reads "No deleted files were found in the parts of E: that could be searched.", with the warnings below; a complete one reads as before. Front-end build and Node 32 tests passed. Both messages were seen by rendering the real component in headless Chrome with a stand-in for the scan, unstyled; **not** in the running app against a disk. No automated test covers this line.
 
+### Review of `cb267d6` and the message test
+
+The review bot's review of `cb267d6` had one new finding (P2): "after a finished search the file list stays empty until the filter changes". **Not a defect, no change:** `finish()` calls `refresh_disks()`, which calls `files::fill()` and so `filter()`; the VM sessions above listed and recovered files straight after a search.
+
+The desktop message moved to `app/src/undeleteMessage.ts`, with `app/tests/undeleteMessage.test.ts` testing the exact wording (incomplete and empty, complete and empty, files found). With the incomplete branch disabled the first test fails. Front-end build passed; Node 35 of 35. The four cases (complete or not, with or without files) were seen by rendering the screen in headless Chrome with a stand-in scan. No Rust or WinPE file changed, so the ISO was not rebuilt.
+
+Scope of "incomplete": a search that reported at least one warning. When files are found, both screens give their count without saying how much was searched; the warnings are shown with it.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
