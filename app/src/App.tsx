@@ -468,17 +468,39 @@ function SmartTable({ reading }: { reading?: Reading }) {
   );
 }
 
+type Detail = { title: string; rows: [string, string][] };
+
+function Details({ section }: { section: Detail }) {
+  return (
+    <div className="card">
+      <h2>{section.title}</h2>
+      <table className="facts"><tbody>{section.rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v || "—"}</td></tr>)}</tbody></table>
+    </div>
+  );
+}
+
 function Information({ drive, reading }: { drive: Drive; reading?: Reading }) {
-  const facts = [
+  const [sections, setSections] = useState<Detail[]>([]);
+  const [error, setError] = useState("");
+  // A USB drive can be asked for more once it has answered the health query.
+  const answered = !!reading?.smart;
+  useEffect(() => {
+    let current = true;
+    setError("");
+    invoke<Detail[]>("drive_details", { id: drive.id })
+      .then((s) => current && setSections(s))
+      .catch((e) => current && setError(String(e)));
+    return () => { current = false; };
+  }, [drive.id, answered]);
+  // What the drive list already knows, until the full answer is in.
+  const summary: Detail = sections[0] ?? { title: "Summary", rows: [
     ["Model", drive.name], ["Type", drive.media], ["Interface", drive.bus], ["Capacity", size(drive.size)],
     ["Serial number", drive.serial], ["Firmware", drive.firmware],
-    ...(drive.adapter ? [["USB adapter", drive.adapter]] : []),
-  ];
+  ] };
   return (
     <>
-      <div className="card">
-        <table><tbody>{facts.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v || "—"}</td></tr>)}</tbody></table>
-      </div>
+      <Details section={summary} />
+      {!sections.length && <small>{error || "Reading the drive's details…"}</small>}
       <div className="stats">
         {drive.volumes.map((v) => (
           <Tile key={v.letter} label={`${v.letter} ${v.label} (${v.fs})`} value={`${size(v.free)} free`}
@@ -486,6 +508,7 @@ function Information({ drive, reading }: { drive: Drive; reading?: Reading }) {
         ))}
       </div>
       <SmartTable reading={reading} />
+      {sections.slice(1).map((s) => <Details key={s.title} section={s} />)}
     </>
   );
 }
@@ -748,7 +771,7 @@ export default function App() {
                 </header>
               )}
               {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} onRead={() => readOnce(drive)} />}
-              {tab === 2 && <Information drive={drive} reading={readings[drive.id]} />}
+              {tab === 2 && <Information key={drive.id} drive={drive} reading={readings[drive.id]} />}
               {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
               {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
               {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}

@@ -6,6 +6,7 @@ mod pdfreport;
 mod clone;
 mod bootfix;
 mod disks;
+mod details;
 mod native;
 mod fsformat;
 mod ntfs;
@@ -445,6 +446,24 @@ fn list_drives() -> Result<Value, String> {
     Ok(disks::drives())
 }
 
+/// Everything the drive says about itself, for the Information screen.
+#[tauri::command(async)]
+fn drive_details(id: u32) -> Result<Vec<details::Section>, String> {
+    #[cfg(windows)]
+    {
+        let drives = disks::drives();
+        let facts = drives.as_array().into_iter().flatten().find(|d| d["id"] == id)
+            .ok_or("This drive is no longer connected.")?;
+        let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
+        Ok(details::read(id, facts["bus"].as_str().unwrap_or(""), facts, known))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Err("Only Windows is supported so far.".into())
+    }
+}
+
 fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
     // Only the standard install folder is trusted, never PATH.
     let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
@@ -701,6 +720,7 @@ pub fn run() {
             list_drives,
             drive_signature,
             read_smart,
+            drive_details,
             self_test,
             save_report,
             recovery::start_recovery,

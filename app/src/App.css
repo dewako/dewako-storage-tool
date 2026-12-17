@@ -300,3 +300,8 @@ aside nav button.on,.drives button.on{background:linear-gradient(90deg in oklch,
 .drives button{width:272px;min-width:272px;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch}
 .drives .name b{font-weight:400;overflow:hidden;text-overflow:ellipsis}
 .drives button>small{overflow:hidden;text-overflow:ellipsis}
+
+/* Name and value lists on the Information screen. */
+.facts th{width:42%}
+.facts td{user-select:text;word-break:break-word}
+.facts th,.facts td{padding-block:4px}
