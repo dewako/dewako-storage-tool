@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -76,6 +77,7 @@ function ScanActivity() {
         <b>{status.message}</b> {clock(status.seconds)} · {found.files.toLocaleString()} files ·{" "}
         {(found.bytes / 1e9).toFixed(2)} GB
       </div>
+      {status.running && <PixelBar task live value={null} label="Deep scan" />}
       <small>{status.folder}</small>
       <div className="row">
         <button disabled={!status.running} onClick={() => invoke("stop_scan")}>Stop scan</button>

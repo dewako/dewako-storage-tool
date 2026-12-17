@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -95,6 +96,7 @@ export function SurfaceMap({ drive }: { drive: Drive }) {
         {message && <div>{message}</div>}
         {mine && (
           <div>
+            {mine.running && <PixelBar task live value={mine.scanned / 10} label="Surface scan" />}
             {mine.running ? "Scanning" : mine.message} {mine.full ? "Full" : "Quick"}: {mine.scanned} of 1000 areas.
           </div>
         )}

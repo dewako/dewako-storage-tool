@@ -456,7 +456,7 @@ export default function Backup() {
                 {password && (
                   <div className="strength">
                     <PixelBar value={Math.min(100, strength.score)} label="Password strength"
-                      color={strength.score < 40 ? "--crit" : strength.score < 60 ? "--warn" : "--good"} />
+                      color={strength.score < 40 ? "--crit" : strength.score < 60 ? "--warn" : undefined} />
                     <small>{strength.label} (about {strength.score} bits)</small>
                   </div>
                 )}

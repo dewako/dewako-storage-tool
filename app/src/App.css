@@ -4,13 +4,13 @@
    --lime and --gold are fills; --good and --warn are the same hues dark enough to read as text. */
 :root{--side:oklch(96.7% .001 286);--bg:oklch(98.5% 0 0);--card:oklch(100% 0 0);--raised:oklch(94% .003 286);--line:oklch(20% 0 0/.1);--ink:oklch(20.5% 0 0);--ink2:oklch(44% 0 0);--muted:oklch(51% .006 286);
   --accent:oklch(52% .2 300);--lime:oklch(80% .2 125);--gold:oklch(81% .165 80);--on-fill:oklch(22% .04 90);--good:oklch(48% .12 128);--warn:oklch(50% .1 80);--crit:oklch(53% .19 27);--series:var(--good);
-  --bar-track:214,216,226;--bar-glow:150,166,200;--top-light:transparent;--speed-read:var(--good);--speed-write:var(--warn);color-scheme:light}
+  --bar-lit:#a974f5;--bar-off:#e0d8f2;--bar-slot:#f1ecfa;--bar-edge:#d9cdf0;--bar-hot:#5b21b6;--bar-sparks:#ff9a1f #a974f5 #7a3fd0 #ffb02e;--top-light:transparent;--speed-read:var(--good);--speed-write:var(--warn);color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:oklch(27% .002 286);--bg:oklch(29.5% .002 286);--card:oklch(32% .003 286);--raised:oklch(36% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(80% .008 286);--muted:oklch(74% .009 286);
   --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
-  --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}}
+  --bar-lit:#b6ff00;--bar-off:#1a2110;--bar-slot:#10130b;--bar-edge:#26301a;--bar-hot:#f4ffd0;--bar-sparks:#ffd24a #fff3b0 #ffffff #ff9a1f;--top-light:oklch(100% 0 0/.05);color-scheme:dark}}
 :root[data-theme=dark]{--side:oklch(27% .002 286);--bg:oklch(29.5% .002 286);--card:oklch(32% .003 286);--raised:oklch(36% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(80% .008 286);--muted:oklch(74% .009 286);
   --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
-  --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}
+  --bar-lit:#b6ff00;--bar-off:#1a2110;--bar-slot:#10130b;--bar-edge:#26301a;--bar-hot:#f4ffd0;--bar-sparks:#ffd24a #fff3b0 #ffffff #ff9a1f;--top-light:oklch(100% 0 0/.05);color-scheme:dark}
 *{box-sizing:border-box;margin:0}
 body{font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 .shell{display:flex;height:100vh;height:100dvh}
@@ -100,8 +100,8 @@ button.on{border-color:var(--lime)}
 .vol .pixbar{margin-top:4px}
 
 /* The weld progress bar: the canvas reaches past the slot so sparks have somewhere to go. */
-.pixbar{display:block;position:relative;height:13px;margin-top:8px;pointer-events:none}
-.pixbar.task{height:28px;margin:10px 0 6px}
+.pixbar{display:block;position:relative;height:11px;margin-top:8px;pointer-events:none}
+.pixbar.task{height:32px;margin:10px 0 6px}
 .pixbar canvas{position:absolute;left:-12px;top:-14px}
 svg{width:100%;height:auto;display:block}svg text{fill:var(--muted);font-size:11px}
 svg.icon{display:inline-block;width:16px;height:16px}
@@ -152,41 +152,12 @@ dialog.popup .card { border: 0; padding: 0; margin-bottom: 12px; }
 .switch button { border: 0; background: none; border-radius: 999px; padding: 6px 16px; white-space: nowrap; }
 .switch button.on { background: var(--gold); color: var(--on-fill); font-weight: 600; }
 
-/* Clone: source and target rings with digits streaming between them. */
-.flow { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; }
-.flow-drive { flex: none; width: 170px; text-align: center; }
-.flow-drive figcaption { margin-top: 6px; }
-.flow-drive figcaption b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.flow-drive svg text { fill: var(--ink); font-size: 20px; font-weight: 700; paint-order: stroke; stroke: var(--card); stroke-width: 3px; }
-.flow-track { fill: none; stroke: var(--line); stroke-width: 10; }
-.flow-ring { fill: none; stroke-width: 10; stroke-linecap: round; transition: stroke-dasharray .8s ease-out; }
-.flow-disc { fill: color-mix(in srgb, var(--line) 60%, transparent); }
-.flow-liquid { transition: transform .8s ease-out; }
-.flow-wave { opacity: .75; }
-.flow-drive.live .flow-wave { animation: wave 2.2s linear infinite; }
-.flow-drive.live svg { animation: breathe 2.4s ease-in-out infinite; }
-.flow-lane { position: relative; flex: 1; min-width: 120px; height: 120px; overflow: hidden;
-  border-radius: 60px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--series) 10%, transparent), transparent); }
-.flow-lane span { position: absolute; left: 0; font: 700 16px/1 Consolas, monospace; animation: stream 2s linear infinite; text-shadow: 0 0 6px currentColor; }
-.flow.verify .flow-lane span { animation-name: compare; }
-.flow-arrow { position: absolute; inset: auto 0 6px; text-align: center; font-style: normal; font-size: 12px; color: var(--muted); }
-@keyframes wave { to { transform: translateX(60px); } }
-@keyframes breathe { 50% { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--series) 70%, transparent)); } }
-@keyframes stream {
-  0% { left: 0; opacity: 0; transform: scale(.6); }
-  15%, 85% { opacity: 1; transform: scale(1); }
-  100% { left: calc(100% - 1ch); opacity: 0; transform: scale(.6); }
-}
-@keyframes compare {
-  0%, 100% { left: 0; opacity: 0; }
-  20%, 80% { opacity: 1; }
-  50% { left: calc(100% - 1ch); }
-}
-@media (max-width: 700px) { .flow-drive { width: 120px; } }
-@media (prefers-reduced-motion: reduce) {
-  .flow-drive.live .flow-wave, .flow-drive.live svg, .flow-lane span { animation: none; }
-  .flow-lane span { display: none; }
-}
+/* Clone: what is copied to what, above its bar. */
+.flow { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+.flow div { min-width: 0; }
+.flow div:last-child { text-align: right; }
+.flow b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow span { flex: none; color: var(--muted); }
 
 /* On the Partitions tab nothing moves: no grow-in, rise or wiggle, and hovering or
    clicking does not lift, shadow or animate anything. */
