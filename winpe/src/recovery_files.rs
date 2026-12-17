@@ -215,6 +215,16 @@ pub(super) fn search() {
     });
 }
 
+/// The (id, size) of what a recovery takes: every match, or the `picked` lines of the list.
+fn to_recover(f: &Found, all: bool, picked: &[usize]) -> Vec<(u32, u64)> {
+    let take = |m: &usize| f.files.get(*m).map(|v| (v["id"].as_u64().unwrap_or(0) as u32, v["size"].as_u64().unwrap_or(0)));
+    if all {
+        f.matching.iter().filter_map(take).collect()
+    } else {
+        picked.iter().filter_map(|&i| f.matching.get(i)).filter_map(take).collect()
+    }
+}
+
 /// Recovers the selected files, or every file that matches.
 pub(super) fn recover(all: bool) {
     if busy() {
@@ -223,9 +233,7 @@ pub(super) fn recover(all: bool) {
     let picked = list_selected(ID_F_LIST);
     let Some((from, files)) = with(|s| {
         let f = &s.found;
-        let take = |m: &usize| f.files.get(*m).map(|v| (v["id"].as_u64().unwrap_or(0) as u32, v["size"].as_u64().unwrap_or(0)));
-        let files: Vec<(u32, u64)> = if all { f.matching.iter().filter_map(take).collect() } else { picked.iter().filter_map(|&i| f.matching.get(i)).filter_map(take).collect() };
-        f.from.clone().map(|from| (from, files))
+        f.from.clone().map(|from| (from, to_recover(f, all, &picked)))
     })
     .flatten() else {
         return error("Press Find deleted files first.");
@@ -290,6 +298,43 @@ pub(super) fn tick() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real path from a finished search to "Recover all", on hidden controls:
+    /// `tick` -> `finish` -> `refresh_disks` -> `fill` -> `filter`. Nothing touches the
+    /// filter box, and no disk is written (the disk list is only read).
+    #[test]
+    fn a_finished_search_fills_the_list_and_recover_all_takes_it_without_a_filter_change() {
+        let make = |class: &str, parent: Hwnd, id: i32, style: u32| {
+            let (class, title) = (w(class), w(""));
+            // SAFETY: standard window classes, on the thread that uses them.
+            let h = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 0, 0, 400, 300, parent, id as isize, 0, std::ptr::null()) };
+            assert_ne!(h, 0, "control {id} was not created");
+            h
+        };
+        const CHILD: u32 = 0x4000_0000;
+        let main = make("STATIC", 0, 0, 0);
+        make("LISTBOX", main, ID_F_LIST, CHILD | 0x0800); // LBS_EXTENDEDSEL
+        make("EDIT", main, ID_F_FILTER, CHILD);
+        make("STATIC", main, ID_F_COUNT, CHILD);
+        MAIN.store(main, Relaxed);
+        *STATE.lock().unwrap() = Some(State { pages: vec![], disks: vec![], parts: vec![], jobs: vec![], found: Found::default(), archive: None, active: Active::Files, log_seen: 0, last_phase: String::new() });
+        let listed = || {
+            // SAFETY: LB_GETCOUNT on the list box made above.
+            unsafe { SendMessageW(item(ID_F_LIST), 0x18B, 0, 0) }
+        };
+
+        filter(); // what `search` does before it starts: nothing to list yet
+        assert_eq!(listed(), 0);
+
+        let files = vec![json!({"id": 7, "size": 10, "folder": "a", "name": "one.txt", "condition": "good"}), json!({"id": 9, "size": 20, "folder": "", "name": "two.txt", "condition": "good"})];
+        *RESULT.lock().unwrap() = Some(Ok(Outcome::Listed(files, vec![], (0, "E".into()))));
+        tick();
+
+        assert_eq!(listed(), 2, "the files are not in the list");
+        assert_eq!(with(|s| to_recover(&s.found, true, &[])).unwrap(), [(7, 10), (9, 20)], "Recover all has nothing to take");
+        assert_eq!(with(|s| to_recover(&s.found, false, &[1])).unwrap(), [(9, 20)]);
+        assert_eq!(text(ID_F_COUNT), "2 deleted files are still recorded on E:, 2 matches.");
+    }
 
     #[test]
     fn volumes_are_offered_by_disk_and_protected_ones_not_as_targets() {

@@ -390,7 +390,10 @@ mod ui {
             0x30 => "Please note",
             _ => "Done",
         });
-        style::popup(main_hwnd(), kind, title, body, None);
+        // A test drives the real flow and has nobody to close the box.
+        if !cfg!(test) {
+            style::popup(main_hwnd(), kind, title, body, None);
+        }
     }
     fn error(text: &str) {
         message(text, 0x10);
