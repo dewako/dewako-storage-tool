@@ -68,9 +68,13 @@ fn deleted_are(n: usize) -> String {
 }
 
 /// What a finished search says.
-fn found_summary(n: usize) -> String {
+fn found_summary(n: usize, incomplete: bool) -> String {
     if n == 0 {
-        return "No deleted files are still recorded on this volume.".into();
+        return if incomplete {
+            "No deleted files were found in the parts of this volume that could be searched.".into()
+        } else {
+            "No deleted files are still recorded on this volume.".into()
+        };
     }
     format!("{} still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.", deleted_are(n))
 }
@@ -259,7 +263,7 @@ pub(super) fn tick() {
             for w in &warnings {
                 log(&format!("  warning: {w}"));
             }
-            let found = found_summary(n);
+            let found = found_summary(n, !warnings.is_empty());
             let warned = if warnings.is_empty() { String::new() } else { format!("INCOMPLETE OR UNCHECKED: {} ", warnings.join(" ")) };
             // A search that worked but is incomplete is a warning, not a failure.
             finish(&format!("{warned}{found}"), if warnings.is_empty() { 0x40 } else { 0x30 });
@@ -326,9 +330,12 @@ mod tests {
     #[test]
     fn one_file_is_counted_in_the_singular_everywhere() {
         assert_eq!([0, 1, 3].map(file_count), ["0 files", "1 file", "3 files"]);
-        assert_eq!(found_summary(0), "No deleted files are still recorded on this volume.");
-        assert!(found_summary(1).starts_with("1 deleted file is still recorded. "));
-        assert!(found_summary(3).starts_with("3 deleted files are still recorded. "));
+        assert_eq!(found_summary(0, false), "No deleted files are still recorded on this volume.");
+        assert_eq!(found_summary(0, true), "No deleted files were found in the parts of this volume that could be searched.");
+        assert!(found_summary(1, false).starts_with("1 deleted file is still recorded. "));
+        assert!(found_summary(1, true).starts_with("1 deleted file is still recorded. "));
+        assert!(found_summary(3, false).starts_with("3 deleted files are still recorded. "));
+        assert!(found_summary(3, true).starts_with("3 deleted files are still recorded. "));
         assert_eq!(count_line(0, 0, "E"), "0 deleted files are still recorded on E:, 0 matches.");
         assert_eq!(count_line(1, 1, "E"), "1 deleted file is still recorded on E:, 1 match.");
         assert_eq!(count_line(3, 1, "E"), "3 deleted files are still recorded on E:, 1 match.");
