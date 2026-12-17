@@ -270,6 +270,16 @@ fn self_test_info(j: &Value) -> SelfTest {
     }
 }
 
+/// Intel SATA SSDs report their wear only as this attribute, counting down from 100.
+fn wearout_used(j: &Value) -> Option<i64> {
+    j["ata_smart_attributes"]["table"]
+        .as_array()?
+        .iter()
+        .find(|a| a["id"] == 233 && a["name"] == "Media_Wearout_Indicator")
+        .and_then(|a| a["value"].as_i64())
+        .map(|left| 100 - left)
+}
+
 /// Our own transparent rules, not any vendor's formula.
 fn score(j: &Value) -> Health {
     let mut percent: i64 = 100;
@@ -279,6 +289,7 @@ fn score(j: &Value) -> Health {
     if let Some(used) = j["endurance_used"]["current_percent"]
         .as_i64()
         .or_else(|| nvme["percentage_used"].as_i64())
+        .or_else(|| wearout_used(j))
     {
         percent -= used.clamp(0, 100);
         if used > 0 {
@@ -397,6 +408,10 @@ fn drive_signature() -> (u32, u32) {
         // Looks the names up without opening any disk: opening a shaky USB drive twice a
         // second adds to what it has to answer.
         let disks = disks::sys::disk_numbers(32).into_iter().fold(0, |bits, n| bits | (1u32 << n));
+        // A removed disk's number can be reused, by a drive behind a different bridge.
+        if let Ok(mut m) = PASS_THROUGH.lock() {
+            m.retain(|n, _| disks & (1u32 << n) != 0);
+        }
         (disks, GetLogicalDrives())
     }
     #[cfg(not(windows))]
@@ -422,31 +437,40 @@ fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
     run_hidden(&smartctl, args)
 }
 
+/// `quiet` is the read made without being asked: a USB drive then gets only the standard
+/// SATA pass-through, because probing the other bridge types can reset some adapters.
 #[tauri::command(async)]
-fn read_smart(id: u32) -> Result<Smart, String> {
+fn read_smart(id: u32, quiet: Option<bool>) -> Result<Smart, String> {
     let device = format!("/dev/pd{id}");
     let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
-    let first = smart_with(&device, known);
-    if first.is_ok() || known.is_some() {
-        return first;
+    if known.is_some() {
+        return smart_with(&device, known);
     }
+    let remember = |kind: &'static str| {
+        if let Ok(mut m) = PASS_THROUGH.lock() {
+            m.insert(id, kind);
+        }
+    };
     match crate::disks::bus_of(id) {
         // SD and MMC cards have no SMART, and card readers pass none through.
         Some(bus) if no_smart_bus(bus) => Err(CARD_READER.into()),
         // A USB enclosure answers only when told which bridge chip passes the command on.
+        // smartctl's own guess comes last: on a JMS578 it takes a SATA disk for an NVMe one.
         Some("USB") => {
-            for kind in USB_BRIDGES {
+            let kinds = if quiet == Some(true) { &USB_BRIDGES[..1] } else { USB_BRIDGES };
+            for kind in kinds {
                 if let Ok(smart) = smart_with(&device, Some(kind)) {
-                    if let Ok(mut m) = PASS_THROUGH.lock() {
-                        m.insert(id, kind);
-                    }
+                    remember(kind);
                     return Ok(smart);
                 }
             }
-            Err(format!("{} The USB enclosure did not pass the health data on, with any of the bridge types tried ({}). Many USB card readers and some enclosures cannot.", first.err().unwrap_or_default(), USB_BRIDGES.join(", ")))
+            if quiet == Some(true) {
+                return Err("This USB drive did not answer the standard health query.".into());
+            }
+            smart_with(&device, None).map_err(|first| format!("{first} The USB enclosure did not pass the health data on, with any of the bridge types tried ({}). Many USB card readers and some enclosures cannot.", USB_BRIDGES.join(", ")))
         }
-        Some("RAID") => Err(format!("{} This disk is a RAID volume: the health of the drives in it is read with the RAID controller's own tool.", first.err().unwrap_or_default())),
-        _ => first,
+        Some("RAID") => smart_with(&device, None).map_err(|first| format!("{first} This disk is a RAID volume: the health of the drives in it is read with the RAID controller's own tool.")),
+        _ => smart_with(&device, None),
     }
 }
 
@@ -714,7 +738,7 @@ mod tests {
     fn real_smart_all() {
         for n in 0..8 {
             let Some(bus) = crate::disks::bus_of(n) else { continue };
-            match read_smart(n) {
+            match read_smart(n, None) {
                 Ok(s) => println!("disk {n} {bus}: passed={} temp={:?} via {:?}", s.passed, s.temperature, PASS_THROUGH.lock().unwrap().get(&n)),
                 Err(e) => println!("disk {n} {bus}: {e}"),
             }
@@ -723,6 +747,13 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn intel_wearout_counts_as_endurance_used() {
+        let j = json!({"smart_status": {"passed": true}, "ata_smart_attributes": {"table": [
+            {"id": 233, "name": "Media_Wearout_Indicator", "value": 76, "raw": {"value": 0}}]}});
+        assert_eq!(score(&j).percent, 76);
+    }
 
     #[test]
     fn running_self_test_is_detected() {

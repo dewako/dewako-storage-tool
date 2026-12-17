@@ -111,7 +111,7 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
       <div className="card">
         <h2>Drive self-test</h2>
         {reading?.error ?? (reading?.skipped && !reading.reading
-          ? "USB drives are asked for health data only on request: read it on the Overview tab first. The speed test below works without it."
+          ? "This USB drive has given no health data: try reading it on the Overview tab. The speed test below works without it."
           : "Reading…")}
       </div>
     );
@@ -377,8 +377,8 @@ function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading;
             <>
               <div className="verdict">Health not read</div>
               <div className="muted">
-                USB drives are read only when you ask: some adapters reset the drive, which makes everything
-                else on it slow.
+                This USB drive did not answer the standard health query. Trying the other adapter
+                types can reset some drives.
               </div>
               <button disabled={reading.reading} onClick={onRead}>
                 {reading.reading ? "Reading…" : "Read health data once"}
@@ -429,7 +429,7 @@ function SmartTable({ reading }: { reading?: Reading }) {
       <div className="card">
         <h2>S.M.A.R.T.</h2>
         {reading?.error ?? (reading?.smart ? "This drive type has no ATA attribute table."
-          : reading?.skipped ? "Health data has not been read from this USB drive: read it on the Overview tab first." : "Reading…")}
+          : reading?.skipped ? "This USB drive has given no health data: try reading it on the Overview tab." : "Reading…")}
       </div>
     );
   }
@@ -544,17 +544,19 @@ export default function App() {
       setDrives(list);
       setError("");
       await Promise.all(list.map(async (d) => {
-        // Health queries go through the USB adapter, and some adapters (JMicron JMS578
-        // among them) hang on them and reset the drive. USB drives are read only when asked.
-        if (d.bus === "USB") {
-          setReadings((all) => (all[d.id] && !all[d.id].skipped ? all : { ...all, [d.id]: { skipped: true } }));
-          return;
+        // Health queries go through the USB adapter, and some adapters reset the drive over
+        // them. A USB drive is asked once when it appears, with the standard query only.
+        const usb = d.bus === "USB";
+        if (usb) {
+          if (asked.current.has(d.id)) return;
+          asked.current.add(d.id);
         }
         let result: Reading;
         try {
-          result = { smart: await invoke<Smart>("read_smart", { id: d.id }) };
+          result = { smart: await invoke<Smart>("read_smart", { id: d.id, quiet: usb }) };
         } catch (e) {
-          result = { error: String(e) };
+          // No answer is not a fault: the user can still ask for the wider search.
+          result = usb ? { skipped: true } : { error: String(e) };
         }
         const c = result.smart?.temperature;
         if (result.smart) {
@@ -579,6 +581,8 @@ export default function App() {
   }, []);
 
   const again = useRef(false);
+  /** USB drives already asked for health since they were plugged in. */
+  const asked = useRef(new Set<number>());
   const [plugged, setPlugged] = useState("");
 
   // A USB drive's health, read once because the user asked; refreshes keep this answer.
@@ -607,6 +611,7 @@ export default function App() {
           setPlugged(added ? "Drive connected" : removed ? "Drive removed" : "Drives changed");
           // A removed disk's number can be reused, so its old reading must go.
           const present = now[0];
+          asked.current.forEach((id) => { if (!((present >>> id) & 1)) asked.current.delete(id); });
           setReadings((all) => Object.fromEntries(
             Object.entries(all).filter(([id]) => (present >>> Number(id)) & 1),
           ));
@@ -699,7 +704,7 @@ export default function App() {
                   </span>
                   {!s && (
                     <small>
-                      {readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}
+                      {readings[d.id]?.skipped ? "USB: no health data yet" : "No health data"}
                       {d.status && ` · Windows: ${d.status}`}
                     </small>
                   )}
