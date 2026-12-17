@@ -361,6 +361,16 @@ The desktop message moved to `app/src/undeleteMessage.ts`, with `app/tests/undel
 
 Scope of "incomplete": a search that reported at least one warning. When files are found, both screens give their count without saying how much was searched; the warnings are shown with it.
 
+### The "file list stays empty" finding, and `main` merged in
+
+The WinPE flow: `search` resets the results and starts a thread; the window's timer calls `files::tick`, which stores the files and calls `finish`; `finish` calls the recovery window's own `refresh_disks`, which calls `files::fill`, which ends with `filter()`. `filter()` rebuilds `matching` and the list, and `refresh_disks` has no early return. The finding is **a false positive**; the earlier note above did not show this path in full.
+
+`fd1d658` adds `a_finished_search_fills_the_list_and_recover_all_takes_it_without_a_filter_change`, which drives `tick` on hidden controls. With the `files::fill()` call removed it fails (0 files listed, 2 expected). To allow it, the selection "Recover all" makes is now `to_recover`, and the result box is not shown under `cfg(test)`.
+
+`main` (`0520049`) is merged into the branch (`b3a6a2f`). Local results at `fd1d658`: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 23 passed, 1 ignored; Node 35; front-end build passed; 8 of 8 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good".
+
+**ISO from `fd1d658`**, SHA-256 `d14eaab7fa42d46ffe608c2e9347ebcf324225a8cabce1574738358f7739bf63`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a search listed 3 files and "Recover all listed" saved them with the filter box never touched; all 3 identical to the originals; source disk file byte-identical.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
