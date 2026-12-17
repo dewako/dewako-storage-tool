@@ -141,7 +141,10 @@ export default function Undelete({ source, volumes, folder }: Props) {
     if (within) setPicked(new Set(found.map((file) => file.id)));
     setMessage(found.length
       ? `${found.length.toLocaleString()} deleted files are recorded with their names.`
-      : `No deleted files are still recorded in ${only.trim() || letter}.`);
+      // A search that left something out cannot say that nothing is recorded.
+      : warnings.length
+        ? `No deleted files were found in the parts of ${only.trim() || letter} that could be searched.`
+        : `No deleted files are still recorded in ${only.trim() || letter}.`);
   });
 
   const types = files ? families(files) : [];
