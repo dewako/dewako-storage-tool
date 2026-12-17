@@ -371,6 +371,10 @@ The WinPE flow: `search` resets the results and starts a thread; the window's ti
 
 **ISO from `fd1d658`**, SHA-256 `d14eaab7fa42d46ffe608c2e9347ebcf324225a8cabce1574738358f7739bf63`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a search listed 3 files and "Recover all listed" saved them with the filter box never touched; all 3 identical to the originals; source disk file byte-identical.
 
+`main` moved again (`1748fe0`, desktop screens only) and was merged too (`51c03c2`).
+
+The bot's two findings on `2d8bbb1`, fixed in `9b03a00`: one found file now reads "1 deleted file is recorded with its name" (tested); `Wait-BasicVolume` discards anything the drive-letter cmdlet writes (the real one writes nothing; the stand-in now does, and the test fails without the change). Front-end build, Node 35, 8 of 8 wait tests and `testing/undelete-check.ps1` (same figures) were run again. No Rust or WinPE file changed after `fd1d658`, so that ISO stands.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
