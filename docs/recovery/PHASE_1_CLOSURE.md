@@ -343,6 +343,15 @@ Local results at `3a7ff9c`: `app` 240 passed, 34 ignored, plus the timing test; 
 
 `main` has moved since this branch started (Windows app screens, `app/src` only; no file in common). The figures above are for the branch alone.
 
+### Fourth review round (supersedes the test results and ISO above)
+
+The review bot's finding on `3158138`: after an incomplete search that found nothing, the summary still said that no deleted files are recorded on the volume. The line above the list made the same claim ("0 deleted files are still recorded"). Fixed in `9637b6c` (summary, the owner's wording) and `780779a` (line above the list). Both are on pull request #2 only. A complete search that finds nothing reads as before.
+
+Local results: at `9637b6c`, `app` 240 passed, 34 ignored, plus the timing test; Node 32 passed; front-end build passed; 8 of 8 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good". `780779a` changes only the WinPE crate: `winpe` 22 passed, 1 ignored.
+
+**ISO from `780779a`**, SHA-256 `9f889cf64c5671d6c7ed70fc0391920e5578fef37d9a3229a9056a606a3ef1a6`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a volume whose one deleted folder had its place reused read "No deleted files were found in the parts of this volume that could be searched." ("Please note") and "No deleted files found in the searched parts of C:."; an untouched volume read "No deleted files are still recorded on this volume." ("Done"). The source disk file was byte-identical afterwards. Recovery of files was not repeated in this VM session.
+
+**Not changed:** the desktop screen (`app/src/Undelete.tsx`) still says "No deleted files are still recorded" after an incomplete search that finds nothing; its warnings are shown beside it.
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
