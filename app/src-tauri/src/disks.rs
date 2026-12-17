@@ -19,6 +19,7 @@ const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_DISK_GET_DRIVE_LAYOUT_EX: u32 = 0x0007_0050;
 const IOCTL_DISK_IS_WRITABLE: u32 = 0x0007_0024;
+const IOCTL_STORAGE_CHECK_VERIFY2: u32 = 0x002D_0800;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
 const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
@@ -335,14 +336,24 @@ pub(crate) mod sys {
         Some((text(&label), text(&fs), total, free))
     }
 
-    /// Whether the mounted file system says it is read-only. A volume with none does not.
-    pub fn volume_is_readonly(root: &str) -> bool {
+    /// What the volume says about writing; a question that fails stays unanswered.
+    pub fn volume_state(root: &str) -> crate::protect::VolumeState {
         let root = wide(root);
         let (mut name, mut fs) = ([0u16; 64], [0u16; 32]);
         let (mut serial, mut longest, mut flags) = (0u32, 0u32, 0u32);
         // SAFETY: a NUL-terminated root; buffers are passed with their lengths.
         let ok = unsafe { GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), 64, &mut serial, &mut longest, &mut flags, fs.as_mut_ptr(), 32) };
-        ok != 0 && flags & 0x0008_0000 != 0 // FILE_READ_ONLY_VOLUME
+        let query = if ok != 0 { Ok(flags) } else { Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)) };
+        crate::protect::volume_state(query)
+    }
+
+    /// The device object behind a name such as PhysicalDrive1.
+    pub fn device_object(name: &str) -> Option<String> {
+        let name = wide(name);
+        let mut target = [0u16; 260];
+        // SAFETY: a NUL-terminated name; the buffer is passed with its length.
+        let n = unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+        (n != 0).then(|| text(&target)).filter(|t| !t.is_empty())
     }
 
     pub fn set_label(root: &str, label: &str) -> std::io::Result<()> {
@@ -588,6 +599,10 @@ struct Part {
 /// What a disk's driver reports.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Facts {
+    /// Windows confirmed the disk is write-protected (not merely "writability unknown").
+    protected: bool,
+    /// This device, as long as it stays; None if it cannot be told.
+    identity: Option<String>,
     /// Taken from the disk's last answer, because it did not answer in time now.
     slow: bool,
     model: String,
@@ -636,6 +651,8 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
         size,
         sector,
         readonly: !writable,
+        protected: false,
+        identity: None,
         style: "RAW",
         usable: (sector, size),
         ..Facts::default()
@@ -729,9 +746,12 @@ fn read_disk(number: u32) -> Option<Facts> {
     // No geometry means no media, such as an empty card reader.
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).ok()?;
     let layout = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], 64 * 1024).ok();
-    let writable = sys::ioctl(&disk, IOCTL_DISK_IS_WRITABLE, &[], 0).is_ok();
+    let asked = sys::ioctl(&disk, IOCTL_DISK_IS_WRITABLE, &[], 0).map(|_| ()).map_err(|e| e.raw_os_error());
+    let writable = asked.is_ok();
     // GET_DISK_ATTRIBUTES: Version, Reserved, Attributes; bit 0 is DISK_ATTRIBUTE_OFFLINE.
-    let offline = sys::ioctl(&disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, &[], 16).is_ok_and(|a| le64(&a, 8) & 1 != 0);
+    let attributes = sys::ioctl(&disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, &[], 16).ok().filter(|a| a.len() >= 16).map(|a| le64(&a, 8));
+    let offline = attributes.is_some_and(|a| a & crate::protect::OFFLINE != 0);
+    let changes = sys::ioctl(&disk, IOCTL_STORAGE_CHECK_VERIFY2, &[], 4).ok().filter(|c| c.len() >= 4).map(|c| le32(&c, 0));
     // StorageDeviceSeekPenaltyProperty: whether the drive has moving heads.
     let mut query = [0u8; 12];
     query[0] = 7;
@@ -739,7 +759,10 @@ fn read_disk(number: u32) -> Option<Facts> {
         .ok()
         .filter(|r| r.len() > 8)
         .map(|r| r[8] != 0);
-    Some(Facts { offline, ..decode(&descriptor, &geometry, layout.as_deref(), writable, seek) })
+    let facts = decode(&descriptor, &geometry, layout.as_deref(), writable, seek);
+    let device = sys::device_object(&format!("PhysicalDrive{number}"));
+    let identity = crate::protect::identity(device.as_deref(), changes, &facts.serial, facts.size);
+    Some(Facts { offline, protected: crate::protect::confirmed_readonly(attributes, asked), identity, ..facts })
 }
 
 /// Where a volume lives: (disk, starting offset) for each piece of it.
@@ -824,7 +847,7 @@ fn scan() -> Scan {
     // environment, only volumes of write-protected or allowed disks are kept.
     let (mut volumes, mut hidden) = (volumes, Vec::new());
     if crate::environment::is_winpe() {
-        let closed: std::collections::HashSet<u32> = disks.iter().filter(|(n, f)| f.as_ref().is_none_or(|f| unprotected(*n, f))).map(|(n, _)| *n).collect();
+        let closed: std::collections::HashSet<u32> = disks.iter().filter(|(_, f)| f.as_ref().is_none_or(unprotected)).map(|(n, _)| *n).collect();
         volumes.retain(|v| {
             let on: Vec<u32> = v.extents.iter().map(|e| e.0).collect();
             let name = sys::wide(&v.path);
@@ -858,7 +881,7 @@ fn scan() -> Scan {
 
 #[cfg(not(windows))]
 fn scan() -> Scan {
-    Scan { disks: Vec::new(), volumes: Vec::new(), system: None }
+    Scan { disks: Vec::new(), volumes: Vec::new(), system: None, hidden: Vec::new() }
 }
 
 impl Scan {
@@ -944,20 +967,17 @@ fn app_id(facts: &Facts) -> String {
 }
 
 /// Lists the disks for the Clone tab.
-/// Online, writable, and writing was never allowed: in the recovery environment such a
-/// disk must not be mounted from.
-fn unprotected(number: u32, f: &Facts) -> bool {
-    !f.readonly && !f.offline && !crate::protect::allowed().contains(&allow_key(number, f))
-}
-
-fn allow_key(number: u32, f: &Facts) -> String {
-    crate::protect::key(number, &f.serial, f.size)
+/// Not confirmed write-protected, and writing was never allowed to this very device: in
+/// the recovery environment such a disk must not be mounted from. A disk that did not
+/// answer this time is judged on old facts, so it counts too.
+fn unprotected(f: &Facts) -> bool {
+    f.slow || (!f.protected && !f.offline && !f.identity.as_ref().is_some_and(|id| crate::protect::allowed().contains(id)))
 }
 
 /// Whether a disk is shown as read-only. An unprotected disk in the recovery environment
 /// is, so that nothing offers to write to it.
-fn shown_readonly(number: u32, f: &Facts) -> bool {
-    f.readonly || (crate::environment::is_winpe() && unprotected(number, f))
+fn shown_readonly(f: &Facts) -> bool {
+    f.readonly || (crate::environment::is_winpe() && unprotected(f))
 }
 
 pub fn list() -> Value {
@@ -968,7 +988,7 @@ pub fn list() -> Value {
         Some(f) => json!({
             "number": number, "responding": true, "id": app_id(f), "model": f.model,
             "serial": f.serial, "bus": f.bus, "size": f.size, "sector": f.sector,
-            "style": f.style, "system": scan.is_system(*number), "readonly": shown_readonly(*number, f),
+            "style": f.style, "system": scan.is_system(*number), "readonly": shown_readonly(f),
             "letters": scan.letters(*number), "slow": f.slow,
         }),
     });
@@ -1044,8 +1064,10 @@ pub fn layout() -> Value {
         json!({
             "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
-            "readonly": shown_readonly(*number, f), "responding": true, "slow": f.slow,
-            "unprotected": crate::environment::is_winpe() && unprotected(*number, f),
+            "readonly": shown_readonly(f), "responding": true, "slow": f.slow,
+            "unprotected": crate::environment::is_winpe() && unprotected(f),
+            // What an allowance to write is given to; empty if the device cannot be told.
+            "instance": f.identity.clone().unwrap_or_default(),
             "largest_free": free.iter().map(|r| r.1).max().unwrap_or(0),
             "free": free.iter().map(|(offset, size)| json!({"offset": offset, "size": size})).collect::<Vec<_>>(),
             // Windows keeps a disk offline when another disk has the same ID, as an exact
@@ -1153,16 +1175,13 @@ pub fn set_offline(disk: &File, offline: bool) -> std::io::Result<()> {
     set_attribute(disk, DISK_ATTRIBUTE_OFFLINE, offline)
 }
 
-const DISK_ATTRIBUTE_OFFLINE: u64 = 1;
-const DISK_ATTRIBUTE_READ_ONLY: u64 = 2;
+const DISK_ATTRIBUTE_OFFLINE: u64 = crate::protect::OFFLINE;
+const DISK_ATTRIBUTE_READ_ONLY: u64 = crate::protect::READ_ONLY;
 
 /// Sets one disk attribute until the next restart; nothing is written to the disk.
 #[cfg(windows)]
 fn set_attribute(disk: &File, attribute: u64, on: bool) -> std::io::Result<()> {
-    let mut input = [0u8; 40];
-    input[..4].copy_from_slice(&40u32.to_le_bytes()); // Version = size; Persist = false
-    input[8..16].copy_from_slice(&if on { attribute } else { 0 }.to_le_bytes());
-    input[16..24].copy_from_slice(&attribute.to_le_bytes()); // only this attribute changes
+    let input = crate::protect::attribute_request(attribute, on);
     sys::ioctl(disk, IOCTL_DISK_SET_DISK_ATTRIBUTES, &input, 0).map(|_| ())
 }
 
@@ -1179,7 +1198,7 @@ struct RealDisk(u32);
 impl crate::protect::DiskControl for RealDisk {
     fn state(&mut self) -> Option<crate::protect::State> {
         let facts = read_disk(self.0)?;
-        Some(crate::protect::State { offline: facts.offline, readonly: facts.readonly, id: allow_key(self.0, &facts) })
+        Some(crate::protect::State { offline: facts.offline, readonly: facts.protected, id: facts.identity })
     }
     fn set_offline(&mut self, on: bool) -> std::io::Result<()> {
         set_offline(&attribute_handle(self.0.into())?, on)
@@ -1195,10 +1214,10 @@ impl crate::protect::DiskControl for RealDisk {
 #[cfg(windows)]
 pub fn mount_read_only() -> Vec<String> {
     use crate::protect::Protection;
-    let allowed = crate::protect::allowed();
     let mut problems = Vec::new();
     for number in sys::disk_numbers(MAX_DISKS) {
-        match crate::protect::protect(&mut RealDisk(number), &allowed) {
+        // Read for each disk: another program may have just been allowed to write one.
+        match crate::protect::protect(&mut RealDisk(number), &crate::protect::allowed()) {
             Some(Protection::Offline) => problems.push(format!("Disk {number} could not be write-protected and was left offline.")),
             Some(Protection::Unprotected) => problems.push(format!("Disk {number} could not be write-protected. Its volumes are not opened.")),
             _ => {}
@@ -1214,19 +1233,29 @@ pub fn hidden_letters() -> Vec<String> {
 }
 
 /// Removes a disk's write protection until restart, remounting its volumes. The person
-/// has been asked.
+/// has been asked about the device `seen` (the layout's "instance"): any other device,
+/// even one under the same number, is refused.
 #[cfg(windows)]
-pub fn allow_writing(number: u32) -> Result<(), String> {
+pub fn allow_writing(number: u32, seen: &str) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Disk {number} could not be made writable: {e}");
-    let facts = read_disk(number).ok_or(format!("Disk {number} is not there."))?;
-    // Recorded first, so a program scanning during the remount leaves the disk alone.
-    crate::protect::allow(&allow_key(number, &facts)).map_err(fail)?;
+    let other = || format!("Disk {number} is not the disk you were asked about: it was removed or replaced. Press Refresh and try again.");
+    // Opened first: the handle stays on this device even if the number is taken over.
     let disk = attribute_handle(number.into()).map_err(fail)?;
+    let facts = read_disk(number).ok_or_else(other)?;
+    let id = facts.identity.ok_or(format!("Disk {number} cannot be identified reliably, so writing to it cannot be allowed."))?;
+    if id != seen {
+        return Err(other());
+    }
+    // Recorded first, so a program scanning during the remount leaves the disk alone.
+    crate::protect::allow(&id).map_err(fail)?;
     // A card or stick may refuse to go offline; what counts is the state afterwards.
     let off = set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, true);
     let cleared = set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, false);
     let on = set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false);
-    let now = read_disk(number).ok_or(format!("Disk {number} is not there."))?;
+    let now = read_disk(number).ok_or_else(other)?;
+    if now.identity.as_deref() != Some(id.as_str()) {
+        return Err(other());
+    }
     if now.offline || now.readonly {
         let why = [off, cleared, on].into_iter().filter_map(|r| r.err()).map(|e| e.to_string()).collect::<Vec<_>>();
         return Err(format!("Disk {number} is still {}. {}", if now.offline { "offline" } else { "write-protected" }, why.join(" ")));
@@ -1235,24 +1264,28 @@ pub fn allow_writing(number: u32) -> Result<(), String> {
 }
 
 /// NTFS keeps a volume it mounted while the disk was protected read-only until it is
-/// dismounted, whatever the disk now says. Dismounts each volume of the disk (the next
-/// access mounts it afresh) and checks that it took.
+/// dismounted, whatever the disk now says. Dismounts each such volume (the next access
+/// mounts it afresh) and checks that it took. A volume that cannot be asked is not
+/// taken to be writable.
 #[cfg(windows)]
 fn remount_writable(number: u32) -> Result<(), String> {
+    use crate::protect::VolumeState;
     const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
     let mut stuck = Vec::new();
     for attempt in 0..10 {
         std::thread::sleep(std::time::Duration::from_millis(500));
         stuck.clear();
         for v in scan().volumes.iter().filter(|v| v.extents.iter().any(|e| e.0 == number)) {
-            if !sys::volume_is_readonly(&v.path) {
-                continue;
-            }
+            let why = match sys::volume_state(&v.path) {
+                VolumeState::Writable | VolumeState::NoFileSystem => continue,
+                VolumeState::ReadOnly => "still write-protected".to_string(),
+                VolumeState::Unknown(code) => format!("could not be checked, error {code}"),
+            };
             let device = v.path.trim_end_matches('\\');
             if let Ok(volume) = std::fs::OpenOptions::new().read(true).write(true).open(device) {
                 let _ = sys::ioctl(&volume, FSCTL_DISMOUNT_VOLUME, &[], 0);
             }
-            stuck.push(v.letters.first().cloned().unwrap_or_else(|| v.path.clone()));
+            stuck.push(format!("{} ({why})", v.letters.first().cloned().unwrap_or_else(|| v.path.clone())));
         }
         if stuck.is_empty() && attempt > 0 {
             return Ok(());
@@ -1261,7 +1294,7 @@ fn remount_writable(number: u32) -> Result<(), String> {
     if stuck.is_empty() {
         Ok(())
     } else {
-        Err(format!("Disk {number} is writable, but Windows still has {} mounted write-protected. Restart to clear this.", stuck.join(", ")))
+        Err(format!("Disk {number} is writable, but its volumes are not confirmed writable: {}. Restart to clear this.", stuck.join(", ")))
     }
 }
 
@@ -1274,6 +1307,37 @@ pub fn reread(disk: &File) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sets and clears both attributes on a scratch virtual disk and checks what Windows
+    /// then reports. Changes only temporary attributes. As administrator, on an attached
+    /// VHD: `DEWAKO_TEST_DISK=5 cargo test real_disk_attributes -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_disk_attributes() {
+        use crate::protect::{READ_ONLY, attribute_request};
+        let number: u32 = std::env::var("DEWAKO_TEST_DISK").unwrap().parse().unwrap();
+        let facts = read_disk(number).expect("no such disk");
+        assert!(facts.model.contains("Virtual Disk"), "disk {number} is {}, not a virtual disk", facts.model);
+        let id = facts.identity.expect("no identity");
+        let handle = attribute_handle(number.into()).unwrap();
+        for (offline, readonly) in [(true, false), (true, true), (false, true), (false, false), (true, true), (false, false)] {
+            set_attribute(&handle, DISK_ATTRIBUTE_OFFLINE, offline).unwrap();
+            set_attribute(&handle, DISK_ATTRIBUTE_READ_ONLY, readonly).unwrap();
+            let now = read_disk(number).expect("the disk went away");
+            println!("set offline={offline} readonly={readonly}: offline={} readonly={} confirmed={}", now.offline, now.readonly, now.protected);
+            assert_eq!((now.offline, now.protected), (offline, readonly));
+            if !offline {
+                assert_eq!(now.readonly, readonly);
+            }
+            assert_eq!(now.identity.as_deref(), Some(id.as_str()), "the identity changed with the attributes");
+        }
+        // What the reference page asks for, sizeof(GET_DISK_ATTRIBUTES), for the record.
+        let mut documented = attribute_request(READ_ONLY, false);
+        documented[..4].copy_from_slice(&16u32.to_le_bytes());
+        println!("version 16 (as documented): {:?}", sys::ioctl(&handle, IOCTL_DISK_SET_DISK_ATTRIBUTES, &documented, 0).map(|_| ()).map_err(|e| e.to_string()));
+        println!("identity {id}");
+    }
 
     /// Runs the protection on one real disk, for hardware that no VM can stand in for, and
     /// then undoes it. Changes only temporary disk attributes. As administrator:

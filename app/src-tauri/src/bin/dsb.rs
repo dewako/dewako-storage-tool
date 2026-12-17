@@ -201,13 +201,15 @@ fn main() {
         "disks" => disks(),
         "allow-writing" => {
             let disk: u32 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            // The device that is there now is the one the person is asked about.
+            let instance = app_lib::ops::layout().as_array().into_iter().flatten().find(|d| d["number"] == disk).and_then(|d| d["instance"].as_str().map(String::from)).unwrap_or_else(|| fail("No such disk."));
             eprintln!("Windows will write to disk {disk}, also on its own, which can destroy deleted files. Type ALLOW to go on.");
             let mut typed = String::new();
             let _ = std::io::stdin().read_line(&mut typed);
             if typed.trim() != "ALLOW" {
                 fail("Not confirmed. Nothing was changed.");
             }
-            app_lib::ops::allow_writing(disk).unwrap_or_else(|e| fail(e));
+            app_lib::ops::allow_writing(disk, &instance).unwrap_or_else(|e| fail(e));
             println!("Disk {disk} is writable until restart.");
         }
         "info" => info(args.get(1).unwrap_or_else(|| usage())),

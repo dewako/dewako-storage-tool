@@ -592,7 +592,7 @@ mod ui {
         if !warn(&format!("Allow writing to disk {number}?\n\n{}\n\nWindows then writes to it, also on its own: just mounting an NTFS volume can destroy deleted files on it. Never do this to a disk you want to recover files from. It lasts until restart.", disk_line(d)), "Allow writing") {
             return;
         }
-        let done = ops::allow_writing(number as u32);
+        let done = ops::allow_writing(number as u32, d["instance"].as_str().unwrap_or(""));
         std::thread::sleep(std::time::Duration::from_millis(1500));
         refresh_disks();
         match done {

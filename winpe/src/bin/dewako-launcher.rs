@@ -349,7 +349,7 @@ mod ui {
         if message(owner, &question, 0x34) != 6 {
             return false;
         }
-        match app_lib::ops::allow_writing(number) {
+        match app_lib::ops::allow_writing(number, d["instance"].as_str().unwrap_or("")) {
             Ok(()) => {
                 std::thread::sleep(std::time::Duration::from_millis(1500));
                 true

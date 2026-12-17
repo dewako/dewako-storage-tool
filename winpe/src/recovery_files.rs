@@ -292,7 +292,9 @@ pub(super) fn recover(all: bool) {
         return error("Save to a volume on ANOTHER disk: writing to the disk the files were deleted from can destroy them. Connect a USB drive, then press Refresh on the Disks page.");
     }
     let bytes: u64 = files.iter().map(|f| f.1).sum();
-    let protected = with(|s| s.disks.iter().any(|d| d["number"].as_u64() == Some(disk) && d["readonly"] == true)).unwrap_or(false);
+    // The device that is asked about: a replacement under the same number is refused.
+    let locked = with(|s| s.disks.iter().find(|d| d["number"].as_u64() == Some(disk) && d["readonly"] == true).map(|d| d["instance"].as_str().unwrap_or("").to_string())).flatten();
+    let protected = locked.is_some();
     let mut question = recover_question(files.len(), &gb_or_kb(bytes), &from.1, &letter);
     if protected {
         question += &format!("\n\nDisk {disk} is write-protected. Writing to it will be allowed until restart.");
@@ -304,10 +306,9 @@ pub(super) fn recover(all: bool) {
     *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     std::thread::spawn(move || {
         let ids = files.into_iter().map(|f| f.0).collect();
-        let allowed = if protected {
-            ops::allow_writing(disk as u32).map(|()| std::thread::sleep(std::time::Duration::from_millis(1500)))
-        } else {
-            Ok(())
+        let allowed = match &locked {
+            Some(instance) => ops::allow_writing(disk as u32, instance).map(|()| std::thread::sleep(std::time::Duration::from_millis(1500))),
+            None => Ok(()),
         };
         let r = allowed.and_then(|()| ops::undelete_recover(from.0 as u32, &from.1, ids, &letter)).map(Outcome::Restored);
         *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);

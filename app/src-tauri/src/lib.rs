@@ -159,13 +159,14 @@ pub mod ops {
         Vec::new()
     }
 
-    /// Removes a disk's write protection until restart. Ask the person first.
-    pub fn allow_writing(disk: u32) -> Result<(), String> {
+    /// Removes a disk's write protection until restart. Ask the person first, about the
+    /// device whose layout "instance" is passed here.
+    pub fn allow_writing(disk: u32, instance: &str) -> Result<(), String> {
         #[cfg(windows)]
-        return crate::disks::allow_writing(disk);
+        return crate::disks::allow_writing(disk, instance);
         #[cfg(not(windows))]
         {
-            let _ = disk;
+            let _ = (disk, instance);
             Err("Only Windows is supported so far.".into())
         }
     }
