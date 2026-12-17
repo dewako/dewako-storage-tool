@@ -5,6 +5,7 @@
 param([string]$Work = (Join-Path $env:TEMP "dewako-undelete-check"))
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. "$PSScriptRoot\wait-volume.ps1"
 if (Test-Path $Work) { throw "$Work already exists. Delete it or pass -Work." }
 New-Item -ItemType Directory $Work | Out-Null
 $random = [Random]::new(1)
@@ -57,11 +58,22 @@ foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
         Remove-Item "${root}Photos" -Recurse
         Write-VolumeCache -DriveLetter $letter
 
+        # Recover with the disk attached read-only: this shows recovery needs no write
+        # access. (A read-only disk cannot change, so the hashes only guard the setup;
+        # that the tool only reads is by how it opens the volume.)
+        Dismount-VHD -Path $vhd
+        $before = (Get-FileHash $vhd).Hash
+        $disk = Mount-VHD -Path $vhd -ReadOnly -Passthru | Get-Disk
+        $letter = Wait-BasicVolume -DiskNumber $disk.Number
+
         $out = New-Item -ItemType Directory (Join-Path $Work "$fs-out")
         $env:DEWAKO_CHECK_VOLUME = "$letter"
         $env:DEWAKO_CHECK_OUT = $out.FullName
         cargo test --quiet --locked --manifest-path "$repo\app\src-tauri\Cargo.toml" --lib real_undelete_volume -- --ignored
         if ($LASTEXITCODE) { throw "The recovery run failed on $fs." }
+        Dismount-VHD -Path $vhd
+        if ((Get-FileHash $vhd).Hash -ne $before) { throw "The $fs source disk changed during the recovery." }
+        Write-Host "$fs recovered from a read-only disk"
 
         $count = @{ Correct = 0; CorrectUnverified = 0; WrongButGood = 0; WrongFlagged = 0 }
         $found = @{}

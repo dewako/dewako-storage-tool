@@ -16,6 +16,8 @@ pub(super) struct Found {
     /// What the last search found, and the volume it was made on.
     files: Vec<Value>,
     from: Option<(u64, String)>,
+    /// Whether that search had to leave something out or unchecked.
+    incomplete: bool,
     /// The indexes into `files` that match the filter.
     matching: Vec<usize>,
 }
@@ -23,15 +25,76 @@ pub(super) struct Found {
 /// Reasons shown for files that were not recovered; the log box cannot take thousands.
 const REASONS: usize = 200;
 
-/// What to say after a recovery. It only promises the reasons that are actually shown.
+/// What to say after a recovery. It only promises what exists: saved files to open
+/// only when some were saved, and only the reasons that are actually listed.
 fn restored_summary(saved: u64, folder: &str, failed: usize, stopped: bool) -> String {
-    let stopped = if stopped { "Stopped. " } else { "" };
-    let start = format!("{stopped}{saved} files were saved to {folder}.");
-    match failed {
-        0 => format!("{start} Open them to check their content."),
-        n if n <= REASONS => format!("{start} {n} could not be recovered (the lines below say why). Open the saved files to check their content."),
-        n => format!("{start} {n} could not be recovered (the reasons for the first {REASONS} are listed below). Open the saved files to check their content."),
+    let mut text = String::from(if stopped { "Stopped. " } else { "" });
+    match saved {
+        0 => text += "No files were saved.",
+        1 => text += &format!("1 file was saved to {folder}."),
+        _ => text += &format!("{saved} files were saved to {folder}."),
     }
+    if failed > REASONS {
+        text += &format!(" {failed} could not be recovered (the log gives the reasons for the first {REASONS}).");
+    } else if failed > 0 {
+        text += &format!(" {failed} could not be recovered (the log says why).");
+    }
+    text += match (saved, failed) {
+        (0, _) => "",
+        (1, 0) => " Open it to check its content.",
+        (1, _) => " Open the saved file to check its content.",
+        (_, 0) => " Open them to check their content.",
+        _ => " Open the saved files to check their content.",
+    };
+    text
+}
+
+/// How a recovery ended, as `message` shows it: 0x10 nothing was recovered, 0x30 only
+/// part of what was asked, 0x40 all of it.
+fn restored_kind(saved: u64, failed: usize, stopped: bool) -> u32 {
+    match saved {
+        0 => 0x10,
+        _ if failed > 0 || stopped => 0x30,
+        _ => 0x40,
+    }
+}
+
+/// "1 file", "0 files", "3 files".
+fn file_count(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+/// "1 deleted file is", "0 deleted files are".
+fn deleted_are(n: usize) -> String {
+    if n == 1 { "1 deleted file is".into() } else { format!("{n} deleted files are") }
+}
+
+/// What a finished search says.
+fn found_summary(n: usize, incomplete: bool) -> String {
+    if n == 0 {
+        return if incomplete {
+            "No deleted files were found in the parts of this volume that could be searched.".into()
+        } else {
+            "No deleted files are still recorded on this volume.".into()
+        };
+    }
+    format!("{} still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.", deleted_are(n))
+}
+
+/// The line above the list: how many are recorded and how many the filter leaves.
+fn count_line(all: usize, total: usize, letter: &str, incomplete: bool) -> String {
+    if all == 0 && incomplete {
+        return format!("No deleted files found in the searched parts of {letter}:.");
+    }
+    let matching = if total == 1 { "match" } else { "matches" };
+    let rest = if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() };
+    format!("{} still recorded on {letter}:, {total} {matching}{rest}", deleted_are(all))
+}
+
+/// The question before a recovery.
+fn recover_question(n: usize, size: &str, from: &str, to: &str) -> String {
+    let (what, copied) = if n == 1 { ("1 deleted file".to_string(), "is") } else { (format!("{n} deleted files"), "are") };
+    format!("Recover {what}?\n\nUp to {size} from {from}: {copied} copied to {to}:\\Dewako_Recovered. {from}: is only read.")
 }
 
 pub(super) enum Outcome {
@@ -107,12 +170,12 @@ fn matches(files: &[Value], text: &str) -> Vec<usize> {
 /// Lists the files that match the "contains" box.
 pub(super) fn filter() {
     let want = text(ID_F_FILTER);
-    let Some((lines, total, all, from)) = with(|s| {
+    let Some((lines, total, all, from, incomplete)) = with(|s| {
         let m = matches(&s.found.files, &want);
         let lines: Vec<String> = m.iter().take(SHOWN).map(|&i| file_line(&s.found.files[i])).collect();
         let total = m.len();
         s.found.matching = m;
-        (lines, total, s.found.files.len(), s.found.from.clone())
+        (lines, total, s.found.files.len(), s.found.from.clone(), s.found.incomplete)
     }) else {
         return;
     };
@@ -121,9 +184,7 @@ pub(super) fn filter() {
         ID_F_COUNT,
         &match from {
             None => "Nothing searched yet.".into(),
-            Some((_, l)) => {
-                format!("{all} deleted files are still recorded on {l}:, {total} match{}", if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() })
-            }
+            Some((_, l)) => count_line(all, total, &l, incomplete),
         },
     );
 }
@@ -154,6 +215,16 @@ pub(super) fn search() {
     });
 }
 
+/// The (id, size) of what a recovery takes: every match, or the `picked` lines of the list.
+fn to_recover(f: &Found, all: bool, picked: &[usize]) -> Vec<(u32, u64)> {
+    let take = |m: &usize| f.files.get(*m).map(|v| (v["id"].as_u64().unwrap_or(0) as u32, v["size"].as_u64().unwrap_or(0)));
+    if all {
+        f.matching.iter().filter_map(take).collect()
+    } else {
+        picked.iter().filter_map(|&i| f.matching.get(i)).filter_map(take).collect()
+    }
+}
+
 /// Recovers the selected files, or every file that matches.
 pub(super) fn recover(all: bool) {
     if busy() {
@@ -162,9 +233,7 @@ pub(super) fn recover(all: bool) {
     let picked = list_selected(ID_F_LIST);
     let Some((from, files)) = with(|s| {
         let f = &s.found;
-        let take = |m: &usize| f.files.get(*m).map(|v| (v["id"].as_u64().unwrap_or(0) as u32, v["size"].as_u64().unwrap_or(0)));
-        let files: Vec<(u32, u64)> = if all { f.matching.iter().filter_map(take).collect() } else { picked.iter().filter_map(|&i| f.matching.get(i)).filter_map(take).collect() };
-        f.from.clone().map(|from| (from, files))
+        f.from.clone().map(|from| (from, to_recover(f, all, &picked)))
     })
     .flatten() else {
         return error("Press Find deleted files first.");
@@ -179,10 +248,10 @@ pub(super) fn recover(all: bool) {
         return error("Save to a volume on ANOTHER disk: writing to the disk the files were deleted from can destroy them. Connect a USB drive, then press Refresh on the Disks page.");
     }
     let bytes: u64 = files.iter().map(|f| f.1).sum();
-    if !warn(&format!("Recover {} deleted files?\n\nUp to {} from {}: are copied to {letter}:\\Dewako_Recovered. {}: is only read.", files.len(), gb_or_kb(bytes), from.1, from.1), "Recover") {
+    if !warn(&recover_question(files.len(), &gb_or_kb(bytes), &from.1, &letter), "Recover") {
         return;
     }
-    begin(Active::Files, &format!("Recovering {} files from {}:", files.len(), from.1));
+    begin(Active::Files, &format!("Recovering {} from {}:", file_count(files.len()), from.1));
     *RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     std::thread::spawn(move || {
         let ids = files.into_iter().map(|f| f.0).collect();
@@ -195,7 +264,7 @@ pub(super) fn tick() {
     let Some(r) = RESULT.lock().unwrap_or_else(|p| p.into_inner()).take() else {
         let (done, total) = ops::undelete_progress();
         return if total > 0 {
-            status(&format!("Recovering: {done} of {total} files"), Some(f64::from(done) * 100.0 / f64::from(total)));
+            status(&format!("Recovering: {done} of {}", file_count(total as usize)), Some(f64::from(done) * 100.0 / f64::from(total)));
         } else {
             status("Reading the file table. This can take a few minutes.", None);
         };
@@ -203,11 +272,11 @@ pub(super) fn tick() {
     match r {
         Ok(Outcome::Listed(files, warnings, from)) => {
             let n = files.len();
-            with(|s| (s.found.files, s.found.from) = (files, Some(from)));
+            with(|s| (s.found.files, s.found.from, s.found.incomplete) = (files, Some(from), !warnings.is_empty()));
             for w in &warnings {
                 log(&format!("  warning: {w}"));
             }
-            let found = if n == 0 { "No deleted files are still recorded on this volume.".to_string() } else { format!("{n} deleted files are still recorded. \"good\" means the space was not reused since; it does not prove the content is intact. \"unverified\" files may have been in pieces.") };
+            let found = found_summary(n, !warnings.is_empty());
             let warned = if warnings.is_empty() { String::new() } else { format!("INCOMPLETE OR UNCHECKED: {} ", warnings.join(" ")) };
             // A search that worked but is incomplete is a warning, not a failure.
             finish(&format!("{warned}{found}"), if warnings.is_empty() { 0x40 } else { 0x30 });
@@ -218,8 +287,9 @@ pub(super) fn tick() {
                 log(&format!("  not recovered: {}", f.as_str().unwrap_or("")));
             }
             let saved = r["saved"].as_u64().unwrap_or(0);
-            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), r["stopped"] == true);
-            end(&summary, saved == 0);
+            let stopped = r["stopped"] == true;
+            let summary = restored_summary(saved, r["folder"].as_str().unwrap_or(""), failed.len(), stopped);
+            finish(&summary, restored_kind(saved, failed.len(), stopped));
         }
         Err(e) => end(&format!("It failed: {e}"), true),
     }
@@ -228,6 +298,43 @@ pub(super) fn tick() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real path from a finished search to "Recover all", on hidden controls:
+    /// `tick` -> `finish` -> `refresh_disks` -> `fill` -> `filter`. Nothing touches the
+    /// filter box, and no disk is written (the disk list is only read).
+    #[test]
+    fn a_finished_search_fills_the_list_and_recover_all_takes_it_without_a_filter_change() {
+        let make = |class: &str, parent: Hwnd, id: i32, style: u32| {
+            let (class, title) = (w(class), w(""));
+            // SAFETY: standard window classes, on the thread that uses them.
+            let h = unsafe { CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 0, 0, 400, 300, parent, id as isize, 0, std::ptr::null()) };
+            assert_ne!(h, 0, "control {id} was not created");
+            h
+        };
+        const CHILD: u32 = 0x4000_0000;
+        let main = make("STATIC", 0, 0, 0);
+        make("LISTBOX", main, ID_F_LIST, CHILD | 0x0800); // LBS_EXTENDEDSEL
+        make("EDIT", main, ID_F_FILTER, CHILD);
+        make("STATIC", main, ID_F_COUNT, CHILD);
+        MAIN.store(main, Relaxed);
+        *STATE.lock().unwrap() = Some(State { pages: vec![], disks: vec![], parts: vec![], jobs: vec![], found: Found::default(), archive: None, active: Active::Files, log_seen: 0, last_phase: String::new() });
+        let listed = || {
+            // SAFETY: LB_GETCOUNT on the list box made above.
+            unsafe { SendMessageW(item(ID_F_LIST), 0x18B, 0, 0) }
+        };
+
+        filter(); // what `search` does before it starts: nothing to list yet
+        assert_eq!(listed(), 0);
+
+        let files = vec![json!({"id": 7, "size": 10, "folder": "a", "name": "one.txt", "condition": "good"}), json!({"id": 9, "size": 20, "folder": "", "name": "two.txt", "condition": "good"})];
+        *RESULT.lock().unwrap() = Some(Ok(Outcome::Listed(files, vec![], (0, "E".into()))));
+        tick();
+
+        assert_eq!(listed(), 2, "the files are not in the list");
+        assert_eq!(with(|s| to_recover(&s.found, true, &[])).unwrap(), [(7, 10), (9, 20)], "Recover all has nothing to take");
+        assert_eq!(with(|s| to_recover(&s.found, false, &[1])).unwrap(), [(9, 20)]);
+        assert_eq!(text(ID_F_COUNT), "2 deleted files are still recorded on E:, 2 matches.");
+    }
 
     #[test]
     fn volumes_are_offered_by_disk_and_protected_ones_not_as_targets() {
@@ -241,13 +348,56 @@ mod tests {
         assert!(v[0].2.contains("free") && v[0].2.contains("Inside"));
     }
 
+    /// (saved, failed, stopped) with the whole summary and the status each must give.
+    #[test]
+    fn every_way_a_recovery_can_end_is_described_and_marked_truthfully() {
+        let cases = [
+            (0, 0, false, 0x10, "No files were saved."),
+            (0, 2, false, 0x10, "No files were saved. 2 could not be recovered (the log says why)."),
+            (3, 2, false, 0x30, "3 files were saved to F:\\x. 2 could not be recovered (the log says why). Open the saved files to check their content."),
+            (3, 0, false, 0x40, "3 files were saved to F:\\x. Open them to check their content."),
+            (1, 0, false, 0x40, "1 file was saved to F:\\x. Open it to check its content."),
+            (1, 2, false, 0x30, "1 file was saved to F:\\x. 2 could not be recovered (the log says why). Open the saved file to check its content."),
+            (1, 0, true, 0x30, "Stopped. 1 file was saved to F:\\x. Open it to check its content."),
+            (0, 0, true, 0x10, "Stopped. No files were saved."),
+            (0, 4, true, 0x10, "Stopped. No files were saved. 4 could not be recovered (the log says why)."),
+            (3, 0, true, 0x30, "Stopped. 3 files were saved to F:\\x. Open them to check their content."),
+        ];
+        for (saved, failed, stopped, kind, text) in cases {
+            assert_eq!(restored_summary(saved, "F:\\x", failed, stopped), text, "{saved} {failed} {stopped}");
+            assert_eq!(restored_kind(saved, failed, stopped), kind, "{saved} {failed} {stopped}");
+        }
+    }
+
     #[test]
     fn the_summary_only_promises_the_reasons_it_shows() {
-        let say = |failed| restored_summary(3, "F:\\x", failed, false);
-        assert!(!say(0).contains("could not"));
-        assert!(say(200).contains("200 could not be recovered (the lines below say why)"));
-        assert!(say(201).contains("201 could not be recovered (the reasons for the first 200 are listed below)"));
-        assert!(restored_summary(0, "F:\\x", 1, true).starts_with("Stopped. 0 files"));
+        let say = |saved, failed| restored_summary(saved, "F:\\x", failed, false);
+        assert!(say(3, 200).contains("200 could not be recovered (the log says why)"));
+        assert!(say(3, 201).contains("201 could not be recovered (the log gives the reasons for the first 200)"));
+        assert!(!say(0, 201).contains("Open"));
+    }
+
+    #[test]
+    fn one_file_is_counted_in_the_singular_everywhere() {
+        assert_eq!([0, 1, 3].map(file_count), ["0 files", "1 file", "3 files"]);
+        assert_eq!(found_summary(0, false), "No deleted files are still recorded on this volume.");
+        assert_eq!(found_summary(0, true), "No deleted files were found in the parts of this volume that could be searched.");
+        assert!(found_summary(1, false).starts_with("1 deleted file is still recorded. "));
+        assert!(found_summary(1, true).starts_with("1 deleted file is still recorded. "));
+        assert!(found_summary(3, false).starts_with("3 deleted files are still recorded. "));
+        assert!(found_summary(3, true).starts_with("3 deleted files are still recorded. "));
+        assert_eq!(count_line(0, 0, "E", false), "0 deleted files are still recorded on E:, 0 matches.");
+        assert_eq!(count_line(0, 0, "E", true), "No deleted files found in the searched parts of E:.");
+        assert_eq!(count_line(1, 1, "E", true), count_line(1, 1, "E", false));
+        assert_eq!(count_line(1, 1, "E", false), "1 deleted file is still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 1, "E", false), "3 deleted files are still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 2, "E", false), "3 deleted files are still recorded on E:, 2 matches.");
+        assert!(count_line(5000, 5000, "E", false).ends_with("5000 matches; the first 3000 are shown."));
+        assert_eq!(recover_question(1, "1 KB", "E", "H"), "Recover 1 deleted file?\n\nUp to 1 KB from E: is copied to H:\\Dewako_Recovered. E: is only read.");
+        for n in [0, 3] {
+            assert!(recover_question(n, "1 KB", "E", "H").starts_with(&format!("Recover {n} deleted files?\n\n")));
+            assert!(recover_question(n, "1 KB", "E", "H").contains("from E: are copied"));
+        }
     }
 
     #[test]

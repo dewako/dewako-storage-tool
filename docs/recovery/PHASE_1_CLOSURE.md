@@ -1,5 +1,11 @@
 # Phase 1 closure report
 
+> **Current status (2026-12-16): Phase 1 is merged but not yet closed.** [Pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1) is **merged** into `main` as `5b0c076843fd078ef7b264a7dabe162297af3b79`; the post-merge CI [run 49801523616](https://github.com/dewako/dewako-storage-tool/actions/runs/49801523616) passed. The post-merge review found further defects. Their corrections are on branch `phase1-post-merge-fixes` (see [Post-merge corrections](#post-merge-corrections)) and await the owner's review and merge.
+>
+> **Phase 2 has not started and is not authorized. No physical-disk testing has been performed.**
+>
+> Everything between here and "Post-merge corrections" is the **historical record**, written in order as the work went on. Statements there that the pull request is open or unmerged, that the branch is not merged, or that Phase 1 is closed are out of date.
+
 2026-12-16. Phase 2 has **not** been started. Sections 1 to 5 describe the state before the pull request; the last sections give the final results.
 
 ## 1. CI results for `765a7bd`
@@ -117,7 +123,7 @@ Hyper-V generation 2, Secure Boot on (Microsoft Windows template; the launcher r
 
 No file marked "good" differed from its original.
 
-## Pull request and CI
+## Pull request and CI (historical)
 
 [Pull request #1](https://github.com/dewako/dewako-storage-tool/pull/1), `phase1-closure` into `main`. Open, **not merged**.
 
@@ -183,3 +189,199 @@ The message says it lists the first 200 (`the_summary_only_promises_the_reasons_
 
 Deleted folder entries are now queued with their path before their start cluster is checked. A deliberately damaged volume with very many such entries, deeply nested, would use much more memory than before. Ordinary volumes have few deleted folders.
 
+## Closure status (historical)
+
+| Item | Result |
+|---|---|
+| Merge commit | `5b0c076` (parents `765a7bd` and `b983524`); its files are identical to `b983524` |
+| CI on `b983524` (pull request) | success, run 49794646205 |
+| CI on `5b0c076` (`main`) | success, run 49801523616 |
+| Review bot check on `b983524` | completed; "3/5, review before merging" (advisory) |
+
+### Last verification, at `b983524`
+
+* Local: `app` 218 passed, 34 ignored; `winpe` 20 passed, 1 ignored.
+* ISO SHA-256 `6baf75926259369467142987f57cb49f627043352d5f4d5c3a41aa77624c5f86` (`recovery\out\phase1-closure\`), Secure Boot VM, virtual disks: 230 deleted files with long names onto a full destination. 1 saved and identical, 229 failed with nothing left behind; the message says the first 200 reasons are listed, and the log runs from file 002 to 201.
+* The five-volume scenario and `testing/undelete-check.ps1` were last run at `2e5bcb4`. Since then only the log box limit and one test changed.
+
+### Review comments
+
+| Comment | Outcome |
+|---|---|
+| Subfolder inside a deleted folder | Suggestion rejected with a regression test; replied; resolved |
+| exFAT without a readable bitmap | Fixed; replied; resolved |
+| More than 200 failures | Message and log box fixed; verified in WinPE; replied; resolved |
+| All files fail: "open the saved files" with 0 saved (raised on `d46cd30`) | **Open.** Wording only |
+| Stopped before any file: the same wording (raised on `d46cd30`) | **Open.** Wording only |
+| A second deleted folder sharing a searched cluster is skipped silently (raised on `b983524`) | **Open.** The contents are already listed under the first folder, so no file is lost, but the folder name shown may be the older one. The behaviour predates Phase 1 |
+| The 0-saved wording again (raised on `b983524`) | **Open.** Same as above |
+| Backup jobs with caveats end as "Done" (raised on `b983524`) | **Open.** Predates this pull request and is outside recovery |
+
+### Remaining limitations
+
+* FAT32 cannot rebuild fragmented files; a deleted FAT32 folder over one cluster may list only part of its files (warned). A FAT32 file of several clusters is "unverified".
+* On NTFS, once Windows reuses the records of deleted files, nothing remains to say they existed.
+* Without a readable exFAT bitmap, a cluster reused by a live file is not recognised (warned, "unknown").
+* A deliberately damaged volume with very many deleted folder entries could use much more memory than before.
+* The flush was power-cut tested only with an NTFS destination on a virtual disk; a real flush failure was never provoked.
+* Not tested: physical disks, BIOS boot of the last builds, a real PC, a PhotoRec run, FAT32 or exFAT destinations under power loss.
+* The ISO in `recovery\out` itself predates Phase 1; the current one is in `recovery\out\phase1-closure\`.
+
+## Post-merge corrections
+
+Branch `phase1-post-merge-fixes`. Code verified: **`b92e5ea`** (later commits change only this report).
+
+### What was wrong and what changed
+
+| Defect | Correction |
+|---|---|
+| The WinPE summary said to open saved files when none were saved | It only invites opening files when some were saved; every ending has its own wording |
+| Partial recovery was shown as plain success | 0x10 nothing recovered, 0x30 partial or stopped, 0x40 all recovered |
+| A second folder entry for an already searched cluster was dropped silently | Searched once; both names are given in a warning |
+| Without a complete exFAT bitmap, unknown was treated as free | The entries of live files and folders are the evidence. A folder they claim is not read; if the evidence is itself incomplete the folder is not read; a folder read anyway has everything in it marked "unknown" |
+| Only a deleted exFAT folder's first cluster was checked for reuse | Every cluster read is checked |
+| Bytes of files after a large deleted FAT32 folder were counted as deleted entries (seen on a Windows-written volume) | A guessed cluster must look like directory entries; East Asian short names are accepted |
+| Deleted entries with no usable start or size were dropped silently | Counted and reported |
+| "The lines below say why" (the reasons are above, in the log) | "The log says why" |
+
+### Independent review
+
+A separate AI agent, which did not write the code, reviewed the diff adversarially and ran its own experiments in a copy.
+
+1. First pass: **request changes**, 10 findings (none critical, 5 important): the exFAT correction was incomplete in several ways (depth limit, broken or looping chains, data after an end marker, later unknown clusters), and absurd entries could stall the scan. All corrected.
+2. Second pass: **approve**, 5 minor findings. All corrected.
+3. Third pass: **request changes**, 1 important: the new FAT32 check rejected genuine East Asian short names. Corrected, confirmed, and its one narrow leftover corrected in `b92e5ea`. That last one-line change was tested but not sent back to the reviewer.
+
+### Test results
+
+| Suite, at `b92e5ea` | Result |
+|---|---|
+| `app` crate | 240 passed, 34 ignored, plus the timing test (1 passed) |
+| `winpe` crate | 21 passed, 1 ignored |
+| Node | 32 passed |
+| Front-end build | passed (built at `1e80b93`; no front-end file changed) |
+| `testing/undelete-check.ps1` (Windows-written volumes, read-only attach) | NTFS 45 of 45; exFAT 45 of 45; FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed (warned); **0 wrong marked "good"** |
+
+Of the new tests for the four reported defects, those that exercise a defect fail on `5b0c076`; one (duplicates of a live folder's cluster) guards behaviour that was already right.
+
+### WinPE, Secure Boot VM, virtual disks only
+
+ISO built from `b92e5ea`, SHA-256 `b42f5998af67adf2d379d8f7bdfd90982a9fb8ccf2ec33d145f3947ae6791e0d` (`recovery\out\phase1-post-merge\`).
+
+| Case | Result |
+|---|---|
+| Live folder reusing a deleted folder's cluster | listed, recovered identical; "Please note" warning |
+| Two deleted entries for one cluster | listed once; warning names `Photos` and `HOLDER\Copies`; recovered identical |
+| Partial recovery (nearly full destination) | "2 saved, 1 could not be recovered", "Please note" |
+| Full success (same files, empty destination) | 3 of 3 saved and identical, "Done" |
+| Nothing saved | "No files were saved. 3 could not be recovered", "That did not work", nothing left behind |
+| exFAT with its bitmap disabled | **not reachable in the app**: Windows does not mount such a volume, so it is not in the drive list ("G: is no longer on the chosen drive") |
+
+The source disk file was byte-identical before and after the whole VM session.
+
+The exFAT volume without a bitmap was then read by the engine directly (the ignored real-volume test, on the same Windows-made virtual disk): the folder whose cluster a live file had taken was not read and was reported; the untouched folder was read with a warning; its file was marked "unknown" and matched the original hash.
+
+### What can and cannot be reconstructed
+
+* **Two folder entries for one cluster:** the content is listed once, under the entry met first (live folders are walked before deleted ones found in them are searched). **That name can be the wrong one**: in the VM case the file had been in `HOLDER\Copies` and is listed under `Photos`. The warning names both. The folder's ".." entry could often settle it; that is not implemented.
+* **exFAT without a complete bitmap:** a cluster claimed by a live entry is not read. An unclaimed one is read only if every live entry could be followed, and nothing in it is better than "unknown". Data written by a file that was later deleted cannot be detected at all.
+* **FAT32 folders over one cluster:** the rest of the folder is guessed to follow on; files in parts stored elsewhere are not found (warned). A guessed cluster that does not look like directory entries is not read; file data that happens to look like entries would be.
+
+### Remaining limitations and untested
+
+* A volume Windows cannot mount cannot be chosen in either screen, and the message given is misleading (predates this work).
+* Backup jobs that end with caveats still show "Done" (predates Phase 1, outside recovery).
+* The reasons for more than 200 failures are not all listed (the message says so).
+* The earlier limitations on FAT32 fragmentation, NTFS record reuse, flush testing and memory on damaged volumes still apply; queued folders now share their path.
+* Not tested: physical disks, a real PC, BIOS boot of this build, a PhotoRec run, a volume written by an East Asian-locale Windows, the Stop button in the VM, the desktop screen after these changes (its code is unchanged).
+
+### Two review bot findings on pull request #2, fixed in `16cae64`
+
+| Finding | Correction |
+|---|---|
+| One recovered file read "1 files were saved" | "1 file was saved", and "Open it" / "the saved file"; test cases for 0, 1 and 3 files |
+| `testing/undelete-check.ps1` waited a fixed time for the read-only volume | `testing/wait-volume.ps1` polls until the volume is readable, for up to 60 s, then fails with "Mount readiness:" and what was missing. `testing/wait-volume.tests.ps1` tests it with stand-in storage cmdlets (6 cases: ready, late, letter assigned after failures, and three time-outs). It is run by hand, not by CI |
+
+Results at `16cae64`: `app` 240 passed, 34 ignored, plus the timing test (1); `winpe` 21 passed, 1 ignored; Node 32 passed; front-end build passed; the 6 wait tests passed. `testing/undelete-check.ps1` on read-only attached volumes: NTFS 45 of 45; exFAT 45 of 45; FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed (warned); 0 wrong marked "good". [CI run 49823667689](https://github.com/dewako/dewako-storage-tool/actions/runs/49823667689) on `16cae64`: **success**.
+
+**The ISO was not rebuilt.** The one in `recovery\out\phase1-post-merge\` is from `b92e5ea` and still reads "1 files were saved"; the new wording is unit-tested and has not been seen in WinPE. The counts in the confirmation dialog and the search summary ("Recover 1 deleted files?", "1 deleted files are still recorded") are unchanged.
+
+### Remaining wording, fresh ISO and re-verification (supersedes the ISO note above)
+
+* `93c18a5`: the search result, the count line above the list, the question before recovery and the progress texts use the singular for one file. Test `one_file_is_counted_in_the_singular_everywhere` (0, 1, 3).
+* `047a4cd`: when the volume wait times out right after a drive letter was assigned, the message says so (seventh wait test). This was the bot's third comment on the pull request.
+* All three review threads on pull request #2 are replied to and resolved.
+
+Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 22 passed, 1 ignored; Node 32 passed; front-end build passed; 7 of 7 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good".
+
+**New ISO from `93c18a5`** (later commits change only test scripts and this report), SHA-256 `f6873ee8eb998b8fa931f98c8c73ede30aa1ccd424461ae0344495820370d4ca`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only:
+
+| Case | Result |
+|---|---|
+| Exactly one file | "1 deleted file is still recorded", "Recover 1 deleted file?", "Recovering 1 file", "1 file was saved … Open it to check its content."; identical |
+| Duplicate folder entries | warned with both names; 1 file, identical |
+| Partial, full, nothing saved | "Please note" (2 saved, 1 failed); "Done" (3 identical); "That did not work" (nothing left behind) |
+| exFAT without a bitmap | still not selectable in the app; the engine run directly on the same volume gave the expected skip, "unknown" file and matching hash |
+
+The source disk file was byte-identical before and after the VM session.
+
+**Still plural for one:** the engine's warnings ("1 deleted folders have had…", "1 folder entries point at…", "1 file records are damaged" and the like) and the desktop screen's counts.
+
+### Third review round (supersedes the test results and ISO above)
+
+The review bot's three comments on `20f486e`, fixed in `3a7ff9c`. These corrections are on pull request #2 only; none of them is in pull request #1 or on `main`.
+
+| Finding | Correction |
+|---|---|
+| The line above the list read "1 matches" and "2 match" | "1 match", "0 matches", "2 matches"; unit tests for 0, 1 and several |
+| The wait tests replaced `Test-Path`, so the drive-path check always passed | No replacement: the pretend volume takes a drive letter that exists, or one that does not. New case for a missing path; with the check removed from `wait-volume.ps1`, that case (only) fails |
+| The late-volume case expected exactly 9 polls | It asserts the returned letter, that the volume was waited for, and the time limit |
+
+Local results at `3a7ff9c`: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 22 passed, 1 ignored; Node 32 passed; front-end build passed; 8 of 8 wait tests (still run by hand, not by CI); `testing/undelete-check.ps1` on read-only attached volumes: NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good". No recovery code and no source-volume handling changed.
+
+**ISO from `3a7ff9c`**, SHA-256 `e0f347ed512a9b958c2e2c700beafbddb9e11b8d1fdeb77b2204c66343a3abc3`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: the line above the list read "1 deleted file is still recorded on C:, 1 match.", then on another volume "3 matches", "1 match" (filtered) and "0 matches" (filtered); recovering the three files ended "Done", 3 saved. The source disk file was byte-identical afterwards. The recovered files' contents were **not** compared in this session (the destination disk had no drive letter when reopened and was then deleted), and the other VM cases above were not repeated.
+
+`main` has moved since this branch started (Windows app screens, `app/src` only; no file in common). The figures above are for the branch alone.
+
+### Fourth review round (supersedes the test results and ISO above)
+
+The review bot's finding on `3158138`: after an incomplete search that found nothing, the summary still said that no deleted files are recorded on the volume. The line above the list made the same claim ("0 deleted files are still recorded"). Fixed in `9637b6c` (summary, the owner's wording) and `780779a` (line above the list). Both are on pull request #2 only. A complete search that finds nothing reads as before.
+
+Local results: at `9637b6c`, `app` 240 passed, 34 ignored, plus the timing test; Node 32 passed; front-end build passed; 8 of 8 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good". `780779a` changes only the WinPE crate: `winpe` 22 passed, 1 ignored.
+
+**ISO from `780779a`**, SHA-256 `9f889cf64c5671d6c7ed70fc0391920e5578fef37d9a3229a9056a606a3ef1a6`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a volume whose one deleted folder had its place reused read "No deleted files were found in the parts of this volume that could be searched." ("Please note") and "No deleted files found in the searched parts of C:."; an untouched volume read "No deleted files are still recorded on this volume." ("Done"). The source disk file was byte-identical afterwards. Recovery of files was not repeated in this VM session.
+
+**Desktop screen, fixed afterwards** (`app/src/Undelete.tsx`): after an incomplete search that finds nothing it now reads "No deleted files were found in the parts of E: that could be searched.", with the warnings below; a complete one reads as before. Front-end build and Node 32 tests passed. Both messages were seen by rendering the real component in headless Chrome with a stand-in for the scan, unstyled; **not** in the running app against a disk. No automated test covers this line.
+
+### Review of `cb267d6` and the message test
+
+The review bot's review of `cb267d6` had one new finding (P2): "after a finished search the file list stays empty until the filter changes". **Not a defect, no change:** `finish()` calls `refresh_disks()`, which calls `files::fill()` and so `filter()`; the VM sessions above listed and recovered files straight after a search.
+
+The desktop message moved to `app/src/undeleteMessage.ts`, with `app/tests/undeleteMessage.test.ts` testing the exact wording (incomplete and empty, complete and empty, files found). With the incomplete branch disabled the first test fails. Front-end build passed; Node 35 of 35. The four cases (complete or not, with or without files) were seen by rendering the screen in headless Chrome with a stand-in scan. No Rust or WinPE file changed, so the ISO was not rebuilt.
+
+Scope of "incomplete": a search that reported at least one warning. When files are found, both screens give their count without saying how much was searched; the warnings are shown with it.
+
+### The "file list stays empty" finding, and `main` merged in
+
+The WinPE flow: `search` resets the results and starts a thread; the window's timer calls `files::tick`, which stores the files and calls `finish`; `finish` calls the recovery window's own `refresh_disks`, which calls `files::fill`, which ends with `filter()`. `filter()` rebuilds `matching` and the list, and `refresh_disks` has no early return. The finding is **a false positive**; the earlier note above did not show this path in full.
+
+`fd1d658` adds `a_finished_search_fills_the_list_and_recover_all_takes_it_without_a_filter_change`, which drives `tick` on hidden controls. With the `files::fill()` call removed it fails (0 files listed, 2 expected). To allow it, the selection "Recover all" makes is now `to_recover`, and the result box is not shown under `cfg(test)`.
+
+`main` (`0520049`) is merged into the branch (`b3a6a2f`). Local results at `fd1d658`: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 23 passed, 1 ignored; Node 35; front-end build passed; 8 of 8 wait tests; `testing/undelete-check.ps1` NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented wrong and flagged, 2 not listed (warned), 0 wrong marked "good".
+
+**ISO from `fd1d658`**, SHA-256 `d14eaab7fa42d46ffe608c2e9347ebcf324225a8cabce1574738358f7739bf63`, in `recovery\out\phase1-post-merge\`. Secure Boot VM, virtual disks only: a search listed 3 files and "Recover all listed" saved them with the filter box never touched; all 3 identical to the originals; source disk file byte-identical.
+
+`main` moved again (`1748fe0`, desktop screens only) and was merged too (`51c03c2`).
+
+The bot's two findings on `2d8bbb1`, fixed in `9b03a00`: one found file now reads "1 deleted file is recorded with its name" (tested); `Wait-BasicVolume` discards anything the drive-letter cmdlet writes (the real one writes nothing; the stand-in now does, and the test fails without the change). Front-end build, Node 35, 8 of 8 wait tests and `testing/undelete-check.ps1` (same figures) were run again. No Rust or WinPE file changed after `fd1d658`, so that ISO stands.
+
+The bot's two findings on `ee01f41`:
+
+* `warn()` (and so `ask()`) opens no box in a test build and answers "no"; `message()` already stayed quiet. A test with a 5 s limit failed before the change. Release behaviour is the same code path as before; the release build compiles. The launcher's own box is not covered: it was not part of the finding.
+* `testing/wait-volume.tests.ps1` says it is Windows only and refuses another system by name (tested by passing the platform in; not run on Linux or macOS). It joins its path with `Join-Path` and takes the existing drive letter from the system folder.
+
+Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 24 passed, 1 ignored; Node 35; front-end build passed; 9 of 9 wait tests. The virtual-volume check and the VM were not run again: `wait-volume.ps1` and the recovery code did not change. The ISO from `fd1d658` was **not** rebuilt.
+
+## Decision for the owner
+
+Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
