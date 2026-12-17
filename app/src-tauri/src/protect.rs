@@ -60,6 +60,12 @@ fn allowed_file() -> PathBuf {
     PathBuf::from(format!(r"{drive}\dewako-allowed-writing.txt"))
 }
 
+/// What one disk is recorded as. The layout ID alone is not enough: two blank disks of
+/// one size share it, and allowing one must not allow the other.
+pub fn key(number: u32, serial: &str, layout_id: &str) -> String {
+    format!("{number}:{}:{layout_id}", serial.trim())
+}
+
 /// The disks the person allowed writing to since the restart.
 pub fn allowed() -> HashSet<String> {
     std::fs::read_to_string(allowed_file()).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
@@ -152,6 +158,14 @@ mod tests {
         assert_eq!(protect(&mut disk, &HashSet::from(["disk-a".to_string()])), Some(Protection::Allowed));
         assert!(!disk.readonly);
         assert_eq!(run(Fake { missing: true, ..Fake::default() }).0, None);
+    }
+
+    #[test]
+    fn two_blank_disks_of_one_size_are_allowed_separately() {
+        let blank = "|2306867200|00000000";
+        assert_ne!(key(1, "", blank), key(2, "", blank));
+        assert_ne!(key(1, "AAA", blank), key(1, "BBB", blank));
+        assert_eq!(key(1, " AAA ", blank), key(1, "AAA", blank));
     }
 
     #[test]
