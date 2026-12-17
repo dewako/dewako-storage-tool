@@ -97,6 +97,7 @@ pub(crate) mod sys {
         fn DeleteVolumeMountPointW(mount: *const u16) -> i32;
         fn LoadLibraryW(name: *const u16) -> isize;
         safe fn GetLogicalDrives() -> u32;
+        pub(super) fn GetDriveTypeW(root: *const u16) -> u32;
         fn GetProcAddress(module: isize, name: *const u8) -> *const c_void;
         fn QueryDosDeviceW(name: *const u16, target: *mut u16, length: u32) -> u32;
     }
@@ -757,6 +758,8 @@ struct Scan {
     volumes: Vec<Volume>,
     /// The disks holding Windows and its boot partition; None if unknown.
     system: Option<Vec<u32>>,
+    /// Letters of the volumes left out because their disk is not safe to mount from.
+    hidden: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -796,6 +799,34 @@ fn scan() -> Scan {
         .collect();
     let windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
     let boot: Vec<(u32, u64)> = boot.into_iter().next().flatten().flatten().unwrap_or_default();
+    let disks: Vec<(u32, Option<Facts>)> = numbers
+        .into_iter()
+        .zip(disks)
+        // Some(None) is a disk that does not exist or has no media: left out.
+        .filter_map(|(n, d)| match d {
+            // Out of time: the disk's last answer, if recent, marked slow.
+            None => Some((n, recalled(n))),
+            Some(None) => None,
+            Some(Some(facts)) => Some((n, Some(facts))),
+        })
+        .collect();
+    // Before anything reads a file from a volume (which mounts it): in the recovery
+    // environment, only volumes of write-protected or allowed disks are kept.
+    let (mut volumes, mut hidden) = (volumes, Vec::new());
+    if crate::environment::is_winpe() {
+        let closed: std::collections::HashSet<u32> = disks.iter().filter(|(_, f)| f.as_ref().is_none_or(unprotected)).map(|(n, _)| *n).collect();
+        volumes.retain(|v| {
+            let on: Vec<u32> = v.extents.iter().map(|e| e.0).collect();
+            let name = sys::wide(&v.path);
+            // SAFETY: a NUL-terminated volume name; the drive type is read without mounting.
+            let optical = unsafe { sys::GetDriveTypeW(name.as_ptr()) } == 5;
+            let keep = crate::protect::may_open(&on, &closed, optical);
+            if !keep {
+                hidden.extend(v.letters.iter().cloned());
+            }
+            keep
+        });
+    }
     let system = if crate::environment::is_winpe() {
         // WinPE runs from a RAM disk (X:) that is on no disk, and no installed Windows is
         // running: only the disks the recovery media boots from are protected, so the
@@ -812,21 +843,7 @@ fn scan() -> Scan {
             disks
         })
     };
-    Scan {
-        disks: numbers
-            .into_iter()
-            .zip(disks)
-            // Some(None) is a disk that does not exist or has no media: left out.
-            .filter_map(|(n, d)| match d {
-                // Out of time: the disk's last answer, if recent, marked slow.
-                None => Some((n, recalled(n))),
-                Some(None) => None,
-                Some(Some(facts)) => Some((n, Some(facts))),
-            })
-            .collect(),
-        volumes,
-        system,
-    }
+    Scan { disks, volumes, system, hidden }
 }
 
 #[cfg(not(windows))]
@@ -917,6 +934,18 @@ fn app_id(facts: &Facts) -> String {
 }
 
 /// Lists the disks for the Clone tab.
+/// Online, writable, and writing was never allowed: in the recovery environment such a
+/// disk must not be mounted from.
+fn unprotected(f: &Facts) -> bool {
+    !f.readonly && !f.offline && !crate::protect::allowed().contains(&app_id(f))
+}
+
+/// Whether a disk is shown as read-only. An unprotected disk in the recovery environment
+/// is, so that nothing offers to write to it.
+fn shown_readonly(f: &Facts) -> bool {
+    f.readonly || (crate::environment::is_winpe() && unprotected(f))
+}
+
 pub fn list() -> Value {
     let scan = scan();
     let list = scan.disks.iter().map(|(number, facts)| match facts {
@@ -925,7 +954,7 @@ pub fn list() -> Value {
         Some(f) => json!({
             "number": number, "responding": true, "id": app_id(f), "model": f.model,
             "serial": f.serial, "bus": f.bus, "size": f.size, "sector": f.sector,
-            "style": f.style, "system": scan.is_system(*number), "readonly": f.readonly,
+            "style": f.style, "system": scan.is_system(*number), "readonly": shown_readonly(f),
             "letters": scan.letters(*number), "slow": f.slow,
         }),
     });
@@ -1001,7 +1030,8 @@ pub fn layout() -> Value {
         json!({
             "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
-            "readonly": f.readonly, "responding": true, "slow": f.slow,
+            "readonly": shown_readonly(f), "responding": true, "slow": f.slow,
+            "unprotected": crate::environment::is_winpe() && unprotected(f),
             "largest_free": free.iter().map(|r| r.1).max().unwrap_or(0),
             "free": free.iter().map(|(offset, size)| json!({"offset": offset, "size": size})).collect::<Vec<_>>(),
             // Windows keeps a disk offline when another disk has the same ID, as an exact
@@ -1127,35 +1157,65 @@ fn attribute_handle(number: u64) -> std::io::Result<File> {
     std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\PhysicalDrive{number}"))
 }
 
+/// A real disk, for the protection logic.
+#[cfg(windows)]
+struct RealDisk(u32);
+
+#[cfg(windows)]
+impl crate::protect::DiskControl for RealDisk {
+    fn state(&mut self) -> Option<crate::protect::State> {
+        let facts = read_disk(self.0)?;
+        Some(crate::protect::State { offline: facts.offline, readonly: facts.readonly, id: app_id(&facts) })
+    }
+    fn set_offline(&mut self, on: bool) -> std::io::Result<()> {
+        set_offline(&attribute_handle(self.0.into())?, on)
+    }
+    fn set_readonly(&mut self, on: bool) -> std::io::Result<()> {
+        set_attribute(&attribute_handle(self.0.into())?, DISK_ATTRIBUTE_READ_ONLY, on)
+    }
+}
+
 /// The recovery environment starts with every disk offline, so that Windows mounts
-/// nothing and writes nothing (see the media build). This brings each offline disk
-/// online write protected. A disk that cannot be protected stays offline. Returns why
-/// for each one that did.
+/// nothing and writes nothing (see the media build). This brings each disk online write
+/// protected, or leaves it offline. Returns why, for each disk that is not usable.
 #[cfg(windows)]
 pub fn mount_read_only() -> Vec<String> {
+    use crate::protect::Protection;
+    let allowed = crate::protect::allowed();
     let mut problems = Vec::new();
-    for d in layout().as_array().into_iter().flatten() {
-        let (Some(number), true) = (d["number"].as_u64(), d["offline"] == true) else { continue };
-        let done = attribute_handle(number).and_then(|disk| {
-            set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, true)?;
-            set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false)
-        });
-        if let Err(e) = done {
-            problems.push(format!("Disk {number} was left offline: {e}"));
+    for number in sys::disk_numbers(MAX_DISKS) {
+        match crate::protect::protect(&mut RealDisk(number), &allowed) {
+            Some(Protection::Offline) => problems.push(format!("Disk {number} could not be write-protected and was left offline.")),
+            Some(Protection::Unprotected) => problems.push(format!("Disk {number} could not be write-protected. Its volumes are not opened.")),
+            _ => {}
         }
     }
     problems
 }
 
-/// Removes a disk's write protection until restart, remounting its volumes.
+/// Letters of volumes that must not be opened, because their disk is not write-protected.
+#[cfg(windows)]
+pub fn hidden_letters() -> Vec<String> {
+    scan().hidden
+}
+
+/// Removes a disk's write protection until restart, remounting its volumes. The person
+/// has been asked.
 #[cfg(windows)]
 pub fn allow_writing(number: u32) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Disk {number} could not be made writable: {e}");
+    let facts = read_disk(number).ok_or(format!("Disk {number} is not there."))?;
+    // Recorded first, so a program scanning during the remount leaves the disk alone.
+    crate::protect::allow(&app_id(&facts)).map_err(fail)?;
     let disk = attribute_handle(number.into()).map_err(fail)?;
-    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, true).map_err(fail)?;
+    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, true).ok();
     let cleared = set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, false);
-    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false).map_err(fail)?;
-    cleared.map_err(fail)
+    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false).ok();
+    let now = read_disk(number).ok_or(format!("Disk {number} is not there."))?;
+    if now.offline || now.readonly {
+        return Err(format!("Disk {number} is still {}. {}", if now.offline { "offline" } else { "write-protected" }, cleared.err().map(|e| e.to_string()).unwrap_or_default()));
+    }
+    Ok(())
 }
 
 /// Asks Windows to read the disk's partition table again.

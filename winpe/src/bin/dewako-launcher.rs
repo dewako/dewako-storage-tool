@@ -278,8 +278,10 @@ mod ui {
         // SAFETY: no arguments.
         let mask = unsafe { GetLogicalDrives() };
         let sys = system_drive();
+        // Reading a volume's information mounts it: unprotected ones are not touched.
+        let hidden = app_lib::ops::hidden_letters();
         (2..26u32)
-            .filter(|i| mask & (1 << i) != 0)
+            .filter(|i| mask & (1 << i) != 0 && !hidden.iter().any(|l| l.as_bytes().first() == Some(&(b'A' + *i as u8))))
             .filter_map(|i| {
                 let root = format!("{}:\\", (b'A' + i as u8) as char);
                 if root.starts_with(&sys) {
@@ -313,7 +315,8 @@ mod ui {
     fn media_root() -> Option<String> {
         // SAFETY: no arguments.
         let mask = unsafe { GetLogicalDrives() };
-        (2..26u32).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i as u8) as char)).find(|r| env::is_recovery_media(r))
+        let hidden = app_lib::ops::hidden_letters();
+        (2..26u32).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i as u8) as char)).filter(|r| !hidden.iter().any(|l| l.get(..1) == r.get(..1))).find(|r| env::is_recovery_media(r))
     }
 
     /// Uses `root` for logs and journals from now on, for this launcher and every program

@@ -6,6 +6,7 @@ mod pdfreport;
 mod clone;
 mod bootfix;
 mod disks;
+mod protect;
 mod details;
 mod native;
 mod fsformat;
@@ -147,6 +148,14 @@ pub mod ops {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             return problems;
         }
+        Vec::new()
+    }
+
+    /// Drive letters that must not be opened: their disk is not confirmed write-protected.
+    pub fn hidden_letters() -> Vec<String> {
+        #[cfg(windows)]
+        return crate::disks::hidden_letters();
+        #[cfg(not(windows))]
         Vec::new()
     }
 

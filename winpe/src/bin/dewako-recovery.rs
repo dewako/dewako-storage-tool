@@ -498,7 +498,7 @@ mod ui {
             gb(d["size"].as_u64().unwrap_or(0)),
             env::style_text(d["style"].as_str().unwrap_or(""), d["id"].as_str().unwrap_or(""), d["partitions"].as_array().map_or(0, |p| p.len())),
             if d["system"] == true { if env::is_winpe() { "  [recovery media: protected]" } else { "  [Windows disk: protected]" } } else { "" },
-            if d["readonly"] == true { "  [read-only]" } else { "" },
+            if d["unprotected"] == true { "  [NOT write-protected: not opened]" } else if d["readonly"] == true { "  [read-only]" } else { "" },
         ) + if d["offline"] == true { "  [OFFLINE]" } else { "" }
     }
 
