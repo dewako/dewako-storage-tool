@@ -182,6 +182,8 @@ struct Health {
 
 #[derive(Serialize)]
 struct Smart {
+    /// The drive's own answer. Behind a USB adapter Windows knows only the adapter's.
+    identity: Identity,
     health: Health,
     temperature: Option<i64>,
     power_on_hours: Option<u64>,
@@ -189,6 +191,15 @@ struct Smart {
     attributes: Vec<Value>,
     passed: bool,
     self_test: SelfTest,
+}
+
+#[derive(Serialize)]
+struct Identity {
+    model: Option<String>,
+    serial: Option<String>,
+    firmware: Option<String>,
+    /// Turns per minute; 0 for a solid state drive.
+    rotation_rate: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -368,7 +379,14 @@ fn parse_smart(j: &Value) -> Result<Smart, String> {
                 .and_then(|a| a["raw"]["value"].as_u64())
                 .map(|lbas| lbas.saturating_mul(block))
         });
+    let text = |key: &str| j[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     Ok(Smart {
+        identity: Identity {
+            model: text("model_name"),
+            serial: text("serial_number"),
+            firmware: text("firmware_version"),
+            rotation_rate: j["rotation_rate"].as_u64(),
+        },
         health: score(j),
         temperature: j["temperature"]["current"].as_i64(),
         power_on_hours: j["power_on_time"]["hours"].as_u64(),
@@ -739,7 +757,7 @@ mod tests {
         for n in 0..8 {
             let Some(bus) = crate::disks::bus_of(n) else { continue };
             match read_smart(n, None) {
-                Ok(s) => println!("disk {n} {bus}: passed={} temp={:?} via {:?}", s.passed, s.temperature, PASS_THROUGH.lock().unwrap().get(&n)),
+                Ok(s) => println!("disk {n} {bus}: {:?} serial {:?} firmware {:?} passed={} temp={:?} via {:?}", s.identity.model, s.identity.serial, s.identity.firmware, s.passed, s.temperature, PASS_THROUGH.lock().unwrap().get(&n)),
                 Err(e) => println!("disk {n} {bus}: {e}"),
             }
         }
@@ -747,6 +765,17 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_drive_names_itself() {
+        let j = json!({"smart_status": {"passed": true}, "model_name": "INTEL SSD", "serial_number": "ABC123",
+            "firmware_version": "D201", "rotation_rate": 0});
+        let identity = parse_smart(&j).unwrap().identity;
+        assert_eq!(identity.model.as_deref(), Some("INTEL SSD"));
+        assert_eq!(identity.serial.as_deref(), Some("ABC123"));
+        assert_eq!(identity.firmware.as_deref(), Some("D201"));
+        assert_eq!(identity.rotation_rate, Some(0));
+    }
 
     #[test]
     fn intel_wearout_counts_as_endurance_used() {

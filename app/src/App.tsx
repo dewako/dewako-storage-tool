@@ -25,12 +25,15 @@ type Volume = { letter: string; label: string; fs: string; size: number; free: n
 type Drive = {
   id: number; name: string; media: string; bus: string; size: number;
   status: string; serial: string; firmware: string; volumes: Volume[];
+  /** The USB adapter's name, once the drive behind it has given its own. */
+  adapter?: string;
 };
 type Attribute = {
   id: number; name: string; value: number; worst: number; thresh?: number;
   raw: { string: string; value: number }; when_failed?: string;
 };
 type Smart = {
+  identity?: { model: string | null; serial: string | null; firmware: string | null; rotation_rate: number | null };
   health: { percent: number; reasons: string[] };
   temperature: number | null; power_on_hours: number | null; bytes_written: number | null;
   attributes: Attribute[];
@@ -52,6 +55,16 @@ const grade = (p: number) =>
       : p >= 60 ? { color: "var(--warn)", fill: "var(--gold)", label: "Fair" }
         : p >= 30 ? { color: "var(--warn)", fill: "var(--gold)", label: "Poor" }
           : { color: "var(--crit)", fill: "var(--crit)", label: "Bad" };
+
+/** Behind a USB adapter Windows names only the adapter; the drive's own answer replaces it. */
+function named(d: Drive, s?: Smart): Drive {
+  const own = s?.identity;
+  if (d.bus !== "USB" || !own?.model) return d;
+  return {
+    ...d, adapter: d.name, name: own.model, serial: own.serial ?? d.serial, firmware: own.firmware ?? d.firmware,
+    media: own.rotation_rate === 0 ? "SSD" : own.rotation_rate ? "HDD" : d.media,
+  };
+}
 
 const historyKey = (d: Drive) => `temp:${d.serial || d.name}`;
 function history(d: Drive): Point[] {
@@ -459,6 +472,7 @@ function Information({ drive, reading }: { drive: Drive; reading?: Reading }) {
   const facts = [
     ["Model", drive.name], ["Type", drive.media], ["Interface", drive.bus], ["Capacity", size(drive.size)],
     ["Serial number", drive.serial], ["Firmware", drive.firmware],
+    ...(drive.adapter ? [["USB adapter", drive.adapter]] : []),
   ];
   return (
     <>
@@ -559,12 +573,13 @@ export default function App() {
           result = usb ? { skipped: true } : { error: String(e) };
         }
         const c = result.smart?.temperature;
+        const own = named(d, result.smart);
         if (result.smart) {
-          raiseAlerts(d, result.smart, settingsRef.current, settingsRef.current.popups);
+          raiseAlerts(own, result.smart, settingsRef.current, settingsRef.current.popups);
         }
         // Self-test polling is faster; still keep one temperature point per minute.
-        if (c != null && Date.now() - (history(d).slice(-1)[0]?.t ?? 0) > 55_000) {
-          localStorage.setItem(historyKey(d), JSON.stringify([...history(d), { t: Date.now(), c }].slice(-500)));
+        if (c != null && Date.now() - (history(own).slice(-1)[0]?.t ?? 0) > 55_000) {
+          localStorage.setItem(historyKey(own), JSON.stringify([...history(own), { t: Date.now(), c }].slice(-500)));
         }
         setReadings((all) => ({ ...all, [d.id]: result }));
       }));
@@ -645,8 +660,9 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refresh, testing]);
 
-  const drive = drives.find((d) => d.id === selected) ?? drives[0];
-  const active = drives.flatMap((d) =>
+  const shown = drives.map((d) => named(d, readings[d.id]?.smart));
+  const drive = shown.find((d) => d.id === selected) ?? shown[0];
+  const active = shown.flatMap((d) =>
     alertsFor(d, readings[d.id]?.smart, settings).map((alert) => ({ drive: d.name, alert })));
 
   return (
@@ -681,7 +697,7 @@ export default function App() {
       <div className="page">
         {PER_DRIVE.includes(tab) && drives.length > 0 && (
           <DriveStrip>
-            {drives.map((d) => {
+            {shown.map((d) => {
               const s = readings[d.id]?.smart;
               const t = s?.temperature;
               return (
