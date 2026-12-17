@@ -305,3 +305,6 @@ aside nav button.on,.drives button.on{background:linear-gradient(90deg in oklch,
 .facts th{width:42%}
 .facts td{user-select:text;word-break:break-word}
 .facts th,.facts td{padding-block:4px}
+
+/* Light and dark: the new colours flow over the old like poured water (waterWipe.ts). */
+::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}

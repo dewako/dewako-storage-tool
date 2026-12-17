@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { waterFrames } from "./waterWipe";
 import PixelBar from "./PixelBar";
 import DriveStrip from "./DriveStrip";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -521,7 +523,7 @@ const GROUPS: [string, number[]][] = [["Drive", [0, 2, 3, 8, 7]], ["Protect", [1
 const PER_DRIVE = [0, 2, 3, 5, 6, 7, 8];
 
 /** Light or dark, as one switch. Until it is used, the app follows Windows. */
-function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string) => void }) {
+function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string, x: number, y: number) => void }) {
   const [system, setSystem] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
   useEffect(() => {
     const query = matchMedia("(prefers-color-scheme: dark)");
@@ -531,7 +533,11 @@ function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string)
   }, []);
   const dark = theme === "system" ? system : theme === "dark";
   return (
-    <button type="button" role="switch" aria-checked={dark} className="mode" aria-label="Dark mode" onClick={() => onChange(dark ? "light" : "dark")}>
+    <button type="button" role="switch" aria-checked={dark} className="mode" aria-label="Dark mode" onClick={(e) => {
+      // The water is poured where the switch's knob is.
+      const knob = e.currentTarget.querySelector(".knob")!.getBoundingClientRect();
+      onChange(dark ? "light" : "dark", knob.x + knob.width / 2, knob.y + knob.height / 2);
+    }}>
       <span className="swap" aria-hidden="true">
         <Icon name="sun" />
         <Icon name="moon" />
@@ -562,6 +568,20 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", JSON.stringify(theme));
   }, [theme]);
+
+  /** A change made with the switch pours the new colours out from it, unless motion is turned down. */
+  function pourTo(next: string, x: number, y: number) {
+    const apply = () => {
+      flushSync(() => setTheme(next));
+      // Set here as well, so the new picture is already in the new colours when it is taken.
+      document.documentElement.dataset.theme = next;
+    };
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    document.startViewTransition(apply).ready.then(() => {
+      document.documentElement.animate({ clipPath: waterFrames(x, y, innerWidth, innerHeight) },
+        { duration: 1400, fill: "both", pseudoElement: "::view-transition-new(root)" });
+    }, () => {}); // A second click skips the first pour; there is nothing to animate then.
+  }
 
   function saveSettings(next: Settings) {
     localStorage.setItem("settings", JSON.stringify(next));
@@ -714,7 +734,7 @@ export default function App() {
           ))}
         </nav>
         <div className="foot">
-          <ThemeSwitch theme={theme} onChange={setTheme} />
+          <ThemeSwitch theme={theme} onChange={pourTo} />
         </div>
       </aside>
       <div className="page">
