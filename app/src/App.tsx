@@ -1,4 +1,5 @@
 import PixelBar from "./PixelBar";
+import DriveStrip from "./DriveStrip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import logoDark from "./assets/dewako-on-dark.svg";
@@ -670,25 +671,38 @@ export default function App() {
       </aside>
       <div className="page">
         {PER_DRIVE.includes(tab) && drives.length > 0 && (
-          <div className="drives">
+          <DriveStrip>
             {drives.map((d) => {
               const s = readings[d.id]?.smart;
+              const t = s?.temperature;
               return (
                 <button key={d.id} className={d === drive ? "on" : ""} onClick={() => setSelected(d.id)}>
                   <span className="name">
                     <i style={s ? { background: grade(s.health.percent).fill } : undefined} />{d.name}
                   </span>
                   <small>{d.media} · {d.bus} · {size(d.size)}</small>
-                  <small>
-                    {s ? `${s.health.percent}% ${grade(s.health.percent).label.toLowerCase()}`
-                      : readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}
-                    {s?.temperature != null && ` · ${s.temperature} °C`}
-                    {!s && d.status && ` · Windows: ${d.status}`}
-                  </small>
+                  <span className="meter">
+                    <small>Health</small>
+                    <PixelBar value={s?.health.percent ?? 0} label={`Health of ${d.name}`}
+                      color={s && grade(s.health.percent).fill !== "var(--lime)" ? grade(s.health.percent).fill.slice(4, -1) : undefined} />
+                    <small>{s ? `${s.health.percent}%` : "—"}</small>
+                  </span>
+                  <span className="meter">
+                    <small>Temp</small>
+                    <PixelBar value={t != null ? (t / 70) * 100 : 0} label={`Temperature of ${d.name}`}
+                      color={t != null && t >= 45 ? (t < 55 ? "--gold" : "--crit") : undefined} />
+                    <small>{t != null ? `${t} °C` : "—"}</small>
+                  </span>
+                  {!s && (
+                    <small>
+                      {readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}
+                      {d.status && ` · Windows: ${d.status}`}
+                    </small>
+                  )}
                 </button>
               );
             })}
-          </div>
+          </DriveStrip>
         )}
         <main>
           {error && <div className="card">{error}</div>}

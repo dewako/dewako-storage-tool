@@ -1,16 +1,13 @@
 import { useEffect, useRef } from "react";
 
-// The pixel progress bar: a pill of small square cells, sparks breaking at the leading edge,
-// and a green wave with a burst of particles when a task finishes.
+// The weld progress bar: rows of square cells in a dark slot that light acid green, with a
+// welding arc and sparks at the leading edge of a running task, and a flash when it finishes.
 
-type Rgb = [number, number, number];
-const BLUE: Rgb = [66, 82, 190], BLUE2: Rgb = [88, 112, 224], CYAN: Rgb = [198, 244, 255];
-const GREEN: Rgb = [52, 128, 90], GREEN2: Rgb = [96, 196, 138];
-const CELL = 2.5, HEADROOM = 24, SWEEP = 1.2, BURST = 1.9;
+const LIT = "#b6ff00", UNLIT = "#1a2110", SLOT = "#10130b", SLOT_EDGE = "#26301a", HOT = "#f4ffd0";
+const SPARKS = ["#ffd24a", "#fff3b0", "#ffffff", "#ff9a1f"];
+/** Room around the slot for sparks to fly into. It stays inside a card's padding, so nothing scrolls. */
+const ROOMX = 12, ROOMY = 14;
 
-const clamp = (x: number) => Math.min(1, Math.max(0, x));
-const mix = (a: Rgb, b: Rgb, k: number): Rgb => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-const rgb = (c: Rgb, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
 const rand = (i: number, j = 0) => {
   const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
   return s - Math.floor(s);
@@ -19,9 +16,9 @@ const rand = (i: number, j = 0) => {
 type Props = {
   /** 0 to 100, or null while the size of the task is not known yet. */
   value: number | null;
-  /** A task is running: the edge sparks. Meters that only show an amount leave this off. */
+  /** A task is running: the arc burns. Meters that only show an amount leave this off. */
   live?: boolean;
-  /** A task's bar, not a meter: taller, and it turns green when it reaches 100. */
+  /** A task's bar, not a meter: three rows of cells, and a flash when it reaches 100. */
   task?: boolean;
   /** A meter's own colour, as a CSS variable name, for bars whose colour means something. */
   color?: string;
@@ -53,77 +50,87 @@ export default function PixelBar({ value, live = false, task = false, color, lab
       const complete = task && target >= 100;
       if (!complete) finishedAt = null;
       else if (finishedAt === null && shown >= 99) finishedAt = now;
-      const age = finishedAt === null ? 0 : still.matches ? BURST : (now - finishedAt) / 1000;
-      const sweep = finishedAt === null ? -1 : clamp(age / SWEEP) * (W + 120) - 60;
+      const age = finishedAt === null ? Infinity : (now - finishedAt) / 1000;
+      const welding = live && !still.matches && finishedAt === null;
 
-      const style = getComputedStyle(el);
-      const read = (name: string) => style.getPropertyValue(name).split(",").map(Number) as Rgb;
-      const track = read("--bar-track"), ahead = read("--bar-glow");
       // A named colour is a token; let the browser turn it into one the canvas understands.
       cv.style.color = color ? `var(${color})` : "";
-      const own = color ? getComputedStyle(cv).color : "";
-      const edge = (shown / 100) * W;
-      const frame = Math.floor((now / 1000) * 14);
-      const sparking = live && !still.matches && finishedAt === null;
+      const lit = color ? getComputedStyle(cv).color : LIT;
 
-      g!.clearRect(0, 0, W, HEADROOM + H);
-      g!.save();
+      const rows = task ? 3 : 2, gap = task ? 2 : 1, pad = task ? 3 : 2;
+      const cell = (H - pad * 2 - gap * (rows - 1)) / rows;
+      const cols = Math.max(1, Math.floor((W - pad * 2 + gap) / (cell + gap)));
+      const step = (W - pad * 2 + gap) / cols;
+      const filled = Math.round((shown / 100) * cols);
+      const edge = pad + filled * step;
+
+      g!.clearRect(-ROOMX, -ROOMY, W + ROOMX * 2, H + ROOMY * 2);
       g!.beginPath();
-      g!.roundRect(0, HEADROOM, W, H, H / 2);
-      g!.clip();
-      g!.fillStyle = rgb(track, 0.55);
-      g!.fillRect(0, HEADROOM, W, H);
-      for (let cx = 0; cx * CELL < W; cx++) {
-        const x = cx * CELL, d = x - edge;
-        for (let cy = 0; cy * CELL < H; cy++) {
-          const r = rand(cx, cy), f = rand(cx + frame * 7, cy);
-          let c = track, filled = false;
-          if (d >= 0) {
-            // A soft glow ahead of the edge; with nothing done yet it drifts, as if reading.
-            if (sparking) {
-              const reading = shown === 0 ? 0.6 + 0.4 * Math.sin(now / 250 - cx / 6) : 1;
-              c = mix(track, ahead, clamp(1 - d / (W * 0.17)) ** 1.5 * 0.9 * reading);
-            }
-          } else if (shown > 0) {
-            filled = true;
-            c = mix(BLUE, BLUE2, r);
-            const near = clamp(1 + d / 55);
-            if (sparking && shown < 100 && f < near * 0.65) c = mix(c, CYAN, near);
-            else if (d > -100 && f > 0.985 && sparking) c = track;
-          }
-          let paint = filled && own ? own : "";
-          if (x < sweep) {
-            c = mix(mix(GREEN, GREEN2, r * 0.5), CYAN, clamp(1 - (sweep - x) / 70));
-            paint = "";
-          }
-          g!.fillStyle = paint || rgb(c);
-          g!.fillRect(x, HEADROOM + cy * CELL, CELL - 0.7, CELL - 0.7);
-        }
-      }
-      if (sparking && shown > 0 && shown < 100) {
-        for (let i = 0; i < 45; i++) {
-          const a = rand(i, frame), b = rand(frame, i);
-          g!.fillStyle = rgb(CYAN, 0.35 + 0.65 * b);
-          g!.fillRect(edge + a * a * 34 - 18, HEADROOM + b * (H - 2), 2, 2);
-        }
-      }
-      g!.restore();
+      g!.roundRect(0.5, 0.5, W - 1, H - 1, task ? 6 : 4);
+      g!.fillStyle = SLOT;
+      g!.fill();
+      g!.strokeStyle = SLOT_EDGE;
+      g!.stroke();
 
-      if (finishedAt !== null && age < BURST) {
-        for (let i = 0; i < 90; i++) {
-          const x = rand(i, 1) * W, born = ((x + 60) / (W + 120)) * SWEEP, old = age - born;
-          const life = 0.4 + rand(i, 2) * 0.5;
-          if (old < 0 || old > life) continue;
-          const px = x + (rand(i, 3) - 0.5) * 50 * old;
-          const py = HEADROOM + 2 - (30 + rand(i, 4) * 40) * old + 70 * old * old;
-          g!.fillStyle = rgb(CYAN, 1 - old / life);
+      // One soft glow under the lit run, brighter while a finished task settles.
+      if (filled > 0) {
+        g!.save();
+        g!.shadowColor = lit;
+        g!.shadowBlur = age < 1 ? 24 - age * 14 : task ? 10 : 5;
+        g!.globalAlpha = 0.3;
+        g!.fillStyle = lit;
+        g!.fillRect(pad, pad, edge - pad - gap, H - pad * 2);
+        g!.restore();
+      }
+      // With the size unknown, one column runs along the slot, as if reading.
+      const reading = welding && value === null ? Math.floor((now / 40) % cols) : -1;
+      for (let x = 0; x < cols; x++) {
+        for (let y = 0; y < rows; y++) {
+          const on = x < filled || x === reading;
+          g!.globalAlpha = on ? 0.78 + 0.22 * (welding ? Math.abs(Math.sin(now / 450 + rand(x, y) * 6)) : rand(x, y)) : 1;
+          g!.fillStyle = !on ? UNLIT : welding && x === filled - 1 ? HOT : lit;
+          g!.fillRect(pad + x * step, pad + y * (cell + gap), step - gap, cell);
+        }
+      }
+      g!.globalAlpha = 1;
+
+      if (welding && value !== null && shown < 100) {
+        const cy = H / 2, size = task ? 1 : 0.6;
+        const flicker = 0.6 + 0.4 * rand(Math.floor(now / 55));
+        const arc = g!.createRadialGradient(edge, cy, 0, edge, cy, 24 * size);
+        arc.addColorStop(0, `rgba(255,255,255,${flicker})`);
+        arc.addColorStop(0.2, `rgba(255,246,192,${0.85 * flicker})`);
+        arc.addColorStop(0.5, `rgba(255,176,46,${0.35 * flicker})`);
+        arc.addColorStop(1, "rgba(255,138,0,0)");
+        g!.fillStyle = arc;
+        g!.fillRect(edge - 24, cy - 24, 48, 48);
+        g!.lineCap = "round";
+        for (let i = 0; i < 26; i++) {
+          const life = 0.3 + rand(i, 1) * 0.4;
+          const t = (now / 1000 + rand(i, 2) * life) % life;
+          const born = Math.floor((now / 1000 + rand(i, 2) * life) / life);
+          const angle = rand(i, born) * Math.PI * 2, speed = (40 + rand(born, i) * 90) * size;
+          const vx = Math.cos(angle) * speed, vy = Math.sin(angle) * speed - 20 * size;
+          const px = edge + vx * t, py = cy + vy * t + 110 * size * t * t;
+          g!.globalAlpha = 1 - t / life;
+          g!.strokeStyle = SPARKS[i % SPARKS.length];
+          g!.lineWidth = 0.8 + rand(i, 3) * 0.8;
           g!.beginPath();
-          g!.arc(px, py, 0.8 + rand(i, 5) * 1.6, 0, 7);
-          g!.fill();
+          g!.moveTo(px, py);
+          g!.lineTo(px - vx * 0.05, py - (vy + 220 * size * t) * 0.05);
+          g!.stroke();
         }
+        g!.globalAlpha = 1;
       }
 
-      const moving = sparking || shown !== target || (complete && age < BURST);
+      if (age < 0.5 && !still.matches) {
+        g!.globalAlpha = 0.85 * (1 - age / 0.5);
+        g!.fillStyle = "#fff";
+        g!.fillRect(pad, pad, W - pad * 2, H - pad * 2);
+        g!.globalAlpha = 1;
+      }
+
+      const moving = welding || shown !== target || (complete && age < 1);
       if (moving && !still.matches) frameId = requestAnimationFrame(draw);
       else last = 0;
     }
@@ -135,10 +142,11 @@ export default function PixelBar({ value, live = false, task = false, color, lab
       const dpr = devicePixelRatio || 1;
       W = el.clientWidth;
       H = el.clientHeight;
-      cv.width = W * dpr;
-      cv.height = (HEADROOM + H) * dpr;
-      cv.style.height = `${HEADROOM + H}px`;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cv.width = (W + ROOMX * 2) * dpr;
+      cv.height = (H + ROOMY * 2) * dpr;
+      cv.style.width = `${W + ROOMX * 2}px`;
+      cv.style.height = `${H + ROOMY * 2}px`;
+      g.setTransform(dpr, 0, 0, dpr, ROOMX * dpr, ROOMY * dpr);
       redraw();
     };
     // Pointing at a tile refills its bars from zero.

@@ -5,10 +5,10 @@
 :root{--side:oklch(96.7% .001 286);--bg:oklch(98.5% 0 0);--card:oklch(100% 0 0);--raised:oklch(94% .003 286);--line:oklch(20% 0 0/.1);--ink:oklch(20.5% 0 0);--ink2:oklch(44% 0 0);--muted:oklch(51% .006 286);
   --accent:oklch(52% .2 300);--lime:oklch(80% .2 125);--gold:oklch(81% .165 80);--on-fill:oklch(22% .04 90);--good:oklch(48% .12 128);--warn:oklch(50% .1 80);--crit:oklch(53% .19 27);--series:var(--good);
   --bar-track:214,216,226;--bar-glow:150,166,200;--top-light:transparent;--speed-read:var(--good);--speed-write:var(--warn);color-scheme:light}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:oklch(17% .002 286);--bg:oklch(19.5% .002 286);--card:oklch(22% .003 286);--raised:oklch(26% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(71% .008 286);--muted:oklch(65% .009 286);
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--side:oklch(27% .002 286);--bg:oklch(29.5% .002 286);--card:oklch(32% .003 286);--raised:oklch(36% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(80% .008 286);--muted:oklch(74% .009 286);
   --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
   --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}}
-:root[data-theme=dark]{--side:oklch(17% .002 286);--bg:oklch(19.5% .002 286);--card:oklch(22% .003 286);--raised:oklch(26% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(71% .008 286);--muted:oklch(65% .009 286);
+:root[data-theme=dark]{--side:oklch(27% .002 286);--bg:oklch(29.5% .002 286);--card:oklch(32% .003 286);--raised:oklch(36% .004 286);--line:oklch(95% 0 0/.09);--ink:oklch(94.5% 0 0);--ink2:oklch(80% .008 286);--muted:oklch(74% .009 286);
   --accent:oklch(68% .18 299);--lime:oklch(89% .23 125);--gold:oklch(84% .163 82);--good:oklch(89% .23 125);--warn:oklch(84% .163 82);--crit:oklch(64% .2 23);
   --bar-track:30,33,48;--bar-glow:82,100,130;--top-light:oklch(100% 0 0/.05);color-scheme:dark}
 *{box-sizing:border-box;margin:0}
@@ -50,8 +50,16 @@ aside nav em{margin-left:auto;font-style:normal;font-size:12px;color:var(--warn)
 
 /* Drives are picked above the page, so the sidebar holds tools only. */
 .page{flex:1;min-width:0;display:flex;flex-direction:column}
-.drives{display:flex;gap:4px;padding:8px 24px;border-bottom:1px solid var(--line);overflow-x:auto;flex:none}
-.drives button{min-width:200px;border-color:transparent;background:none;padding:6px 12px}
+.strip{position:relative;flex:none;border-bottom:1px solid var(--line)}
+.drives{display:flex;gap:4px;padding:8px 24px;overflow-x:auto;scrollbar-width:none}
+.drives::-webkit-scrollbar{display:none}
+.strip .arrow{position:absolute;z-index:2;top:50%;margin-top:-16px;width:32px;height:32px;border-radius:16px;padding:0;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 16px oklch(0% 0 0/.4)}
+.strip .arrow.left{left:6px}.strip .arrow.right{right:6px}
+.drives .meter{display:grid;grid-template-columns:44px 1fr 40px;align-items:center;gap:6px}
+.drives .meter small{padding:0}
+.drives .meter small:last-child{text-align:right}
+.drives .meter .pixbar{height:11px;margin:2px 0}
+.drives button{min-width:216px;border-color:transparent;background:none;padding:6px 12px}
 .drives button:hover:enabled{background:var(--card)}
 .drives button.on{background:var(--card);border-color:var(--lime)}
 .drives .name{display:flex;align-items:center;gap:8px;white-space:nowrap}
@@ -91,10 +99,10 @@ button.on{border-color:var(--lime)}
 .vol small{font-size:12px}
 .vol .pixbar{margin-top:4px}
 
-/* The pixel progress bar: the canvas reaches above the pill so sparks have somewhere to go. */
-.pixbar{display:block;position:relative;height:10px;margin-top:8px;pointer-events:none}
-.pixbar.task{height:18px;margin:10px 0 6px}
-.pixbar canvas{position:absolute;left:0;top:-24px;width:100%}
+/* The weld progress bar: the canvas reaches past the slot so sparks have somewhere to go. */
+.pixbar{display:block;position:relative;height:13px;margin-top:8px;pointer-events:none}
+.pixbar.task{height:28px;margin:10px 0 6px}
+.pixbar canvas{position:absolute;left:-12px;top:-14px}
 svg{width:100%;height:auto;display:block}svg text{fill:var(--muted);font-size:11px}
 svg.icon{display:inline-block;width:16px;height:16px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left}
@@ -306,8 +314,7 @@ button.link, button.link:hover:enabled { border: 0; padding: 0; background: none
 .toast { position: fixed; z-index: 30; right: 16px; bottom: 16px; pointer-events: none; }
 .toast span { display: block; padding: 10px 16px; border-radius: 10px; background: var(--raised); border: 1px solid var(--lime); }
 
-/* Masked edges: scrolling strips fade out where there is more to see. */
-.drives{padding-right:48px;mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+/* Masked edges: scrolling lists fade out where there is more to see. */
 .job-log,.file-list,.tree{padding-bottom:24px;mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
 /* Menus and dialogs: deeper shadow in the dark, inner corners matched to outer ones. */
 .menu{max-height:calc(100dvh - 16px);border-radius:12px;padding:4px;box-shadow:0 12px 32px oklch(0% 0 0/.35),inset 0 1px 0 var(--top-light)}
