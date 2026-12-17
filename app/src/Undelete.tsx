@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderField } from "./Recovery";
@@ -202,6 +203,7 @@ export default function Undelete({ source, volumes, folder }: Props) {
         </>
       )}
       {picked.size > 0 && !folder.trim() && <div>! Choose where to save at the top first.</div>}
+      {busy && <PixelBar task live value={null} label="Working on deleted files" />}
       {message && <div role="status">{message}</div>}
       {warnings.map((w) => <div key={w} role="alert">! {w}</div>)}
       {failed.length > 0 && <pre>{failed.slice(0, 50).join("\n")}</pre>}

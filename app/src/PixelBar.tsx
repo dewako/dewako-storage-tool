@@ -1,10 +1,9 @@
 import { useEffect, useRef } from "react";
 
-// The weld progress bar: rows of square cells in a dark slot that light acid green, with a
-// welding arc and sparks at the leading edge of a running task, and a flash when it finishes.
-
-const LIT = "#b6ff00", UNLIT = "#1a2110", SLOT = "#10130b", SLOT_EDGE = "#26301a", HOT = "#f4ffd0";
-const SPARKS = ["#ffd24a", "#fff3b0", "#ffffff", "#ff9a1f"];
+// The weld progress bar: square cells in a slot, with a welding arc and sparks at the leading
+// edge of a running task, and a flash when it finishes. A task's bar has two rows, a meter one.
+// Acid green on a dark slot in the dark theme, the logo's violet on a pale one in the light theme;
+// the style sheet holds the colours.
 /** Room around the slot for sparks to fly into. It stays inside a card's padding, so nothing scrolls. */
 const ROOMX = 12, ROOMY = 14;
 
@@ -55,9 +54,12 @@ export default function PixelBar({ value, live = false, task = false, color, lab
 
       // A named colour is a token; let the browser turn it into one the canvas understands.
       cv.style.color = color ? `var(${color})` : "";
-      const lit = color ? getComputedStyle(cv).color : LIT;
+      const style = getComputedStyle(el);
+      const token = (name: string) => style.getPropertyValue(name).trim();
+      const lit = color ? getComputedStyle(cv).color : token("--bar-lit");
+      const unlit = token("--bar-off"), hot = token("--bar-hot"), sparks = token("--bar-sparks").split(" ");
 
-      const rows = task ? 3 : 2, gap = task ? 2 : 1, pad = task ? 3 : 2;
+      const rows = task ? 2 : 1, gap = task ? 2 : 1, pad = task ? 7 : 2;
       const cell = (H - pad * 2 - gap * (rows - 1)) / rows;
       const cols = Math.max(1, Math.floor((W - pad * 2 + gap) / (cell + gap)));
       const step = (W - pad * 2 + gap) / cols;
@@ -67,9 +69,9 @@ export default function PixelBar({ value, live = false, task = false, color, lab
       g!.clearRect(-ROOMX, -ROOMY, W + ROOMX * 2, H + ROOMY * 2);
       g!.beginPath();
       g!.roundRect(0.5, 0.5, W - 1, H - 1, task ? 6 : 4);
-      g!.fillStyle = SLOT;
+      g!.fillStyle = token("--bar-slot");
       g!.fill();
-      g!.strokeStyle = SLOT_EDGE;
+      g!.strokeStyle = token("--bar-edge");
       g!.stroke();
 
       // One soft glow under the lit run, brighter while a finished task settles.
@@ -82,13 +84,13 @@ export default function PixelBar({ value, live = false, task = false, color, lab
         g!.fillRect(pad, pad, edge - pad - gap, H - pad * 2);
         g!.restore();
       }
-      // With the size unknown, one column runs along the slot, as if reading.
-      const reading = welding && value === null ? Math.floor((now / 40) % cols) : -1;
+      // With the size unknown, a short run of cells travels along the slot.
+      const reading = welding && value === null ? Math.floor((now / 25) % (cols + 8)) : -1;
       for (let x = 0; x < cols; x++) {
         for (let y = 0; y < rows; y++) {
-          const on = x < filled || x === reading;
+          const on = x < filled || (x <= reading && x > reading - 8);
           g!.globalAlpha = on ? 0.78 + 0.22 * (welding ? Math.abs(Math.sin(now / 450 + rand(x, y) * 6)) : rand(x, y)) : 1;
-          g!.fillStyle = !on ? UNLIT : welding && x === filled - 1 ? HOT : lit;
+          g!.fillStyle = !on ? unlit : welding && x === filled - 1 ? hot : lit;
           g!.fillRect(pad + x * step, pad + y * (cell + gap), step - gap, cell);
         }
       }
@@ -113,7 +115,7 @@ export default function PixelBar({ value, live = false, task = false, color, lab
           const vx = Math.cos(angle) * speed, vy = Math.sin(angle) * speed - 20 * size;
           const px = edge + vx * t, py = cy + vy * t + 110 * size * t * t;
           g!.globalAlpha = 1 - t / life;
-          g!.strokeStyle = SPARKS[i % SPARKS.length];
+          g!.strokeStyle = sparks[i % sparks.length];
           g!.lineWidth = 0.8 + rand(i, 3) * 0.8;
           g!.beginPath();
           g!.moveTo(px, py);
