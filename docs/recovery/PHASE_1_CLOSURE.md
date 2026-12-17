@@ -375,6 +375,13 @@ The WinPE flow: `search` resets the results and starts a thread; the window's ti
 
 The bot's two findings on `2d8bbb1`, fixed in `9b03a00`: one found file now reads "1 deleted file is recorded with its name" (tested); `Wait-BasicVolume` discards anything the drive-letter cmdlet writes (the real one writes nothing; the stand-in now does, and the test fails without the change). Front-end build, Node 35, 8 of 8 wait tests and `testing/undelete-check.ps1` (same figures) were run again. No Rust or WinPE file changed after `fd1d658`, so that ISO stands.
 
+The bot's two findings on `ee01f41`:
+
+* `warn()` (and so `ask()`) opens no box in a test build and answers "no"; `message()` already stayed quiet. A test with a 5 s limit failed before the change. Release behaviour is the same code path as before; the release build compiles. The launcher's own box is not covered: it was not part of the finding.
+* `testing/wait-volume.tests.ps1` says it is Windows only and refuses another system by name (tested by passing the platform in; not run on Linux or macOS). It joins its path with `Join-Path` and takes the existing drive letter from the system folder.
+
+Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 24 passed, 1 ignored; Node 35; front-end build passed; 9 of 9 wait tests. The virtual-volume check and the VM were not run again: `wait-volume.ps1` and the recovery code did not change. The ISO from `fd1d658` was **not** rebuilt.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.

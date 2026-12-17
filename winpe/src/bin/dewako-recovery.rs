@@ -404,7 +404,26 @@ mod ui {
     /// The warning before something changes; true only for the red `proceed` button.
     fn warn(text: &str, proceed: &str) -> bool {
         let (title, body) = split(text, "Please confirm");
-        style::popup(main_hwnd(), 0x30, title, body, Some(proceed))
+        // A test has nobody to answer, so it opens nothing and gets "no".
+        !cfg!(test) && style::popup(main_hwnd(), 0x30, title, body, Some(proceed))
+    }
+
+    #[cfg(test)]
+    mod dialog_tests {
+        use super::*;
+
+        /// A box nobody can close would hang the test run, so each call has a time limit.
+        #[test]
+        fn a_test_build_opens_no_dialog_and_confirms_nothing() {
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                message("Finished.", 0x40);
+                error("It failed.");
+                let _ = done.send([ask("Go on?"), warn("This erases the disk.", "Erase")]);
+            });
+            let confirmed = result.recv_timeout(std::time::Duration::from_secs(5)).expect("a dialog is waiting for a person");
+            assert_eq!(confirmed, [false, false], "a test build must never confirm anything");
+        }
     }
 
     fn log(line: &str) {

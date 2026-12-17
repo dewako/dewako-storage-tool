@@ -1,13 +1,18 @@
 # Tests Wait-BasicVolume with stand-ins for the storage cmdlets; no disk is touched.
+# Windows only: the function being tested is about Windows disks and drive letters.
 # Test-Path is deliberately not replaced: the pretend volume gets the letter of a drive
 # that really exists, or of one that does not, and the real check decides.
 #   pwsh -NoProfile -File testing/wait-volume.tests.ps1
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\wait-volume.ps1"
+function Assert-WindowsHost([PlatformID]$Platform = [Environment]::OSVersion.Platform) {
+    if ($Platform -ne [PlatformID]::Win32NT) { throw "These tests run only on Windows (this is $Platform)." }
+}
+Assert-WindowsHost
+. (Join-Path $PSScriptRoot 'wait-volume.ps1')
 
 # What the pretend machine does, set by each test.
 $script:world = @{}
-$present = [char]$env:SystemDrive[0]
+$present = [IO.Path]::GetPathRoot([Environment]::SystemDirectory)[0]
 $used = [IO.DriveInfo]::GetDrives().Name + (Get-PSDrive -PSProvider FileSystem).Name | ForEach-Object { $_[0] }
 $absent = [char[]](90..68) | Where-Object { $_ -notin $used } | Select-Object -First 1
 if (-not $absent) { throw 'Every drive letter is in use; the missing-path test needs a free one.' }
@@ -47,6 +52,11 @@ function Test-Case($name, [scriptblock]$body) {
 function Assert($condition, $what) { if (-not $condition) { throw $what } }
 function Get-Failure([scriptblock]$body) { try { & $body | Out-Null; '' } catch { $_.Exception.Message } }
 
+Test-Case 'another operating system is refused, by name' {
+    $message = Get-Failure { Assert-WindowsHost -Platform ([PlatformID]::Unix) }
+    Assert ($message -like '*only on Windows*Unix*') "message: $message"
+    Assert-WindowsHost -Platform ([PlatformID]::Win32NT)
+}
 Test-Case 'a ready volume is returned at once' {
     Start-World @{}
     Assert ((Wait-BasicVolume -DiskNumber 9 -PollMilliseconds 10) -eq $present) 'wrong letter'
