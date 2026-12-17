@@ -24,6 +24,7 @@ function Add-PartitionAccessPath {
         $script:world.assignments++
         if ($script:world.assignments -le $script:world.assignFailures) { throw 'the disk is busy' }
         if (-not $script:world.letterNeverShows) { $script:world.letter = $present }
+        'output the caller must not receive'
     }
 }
 function Get-Volume {
@@ -60,7 +61,8 @@ Test-Case 'a partition and volume that appear late are waited for' {
 }
 Test-Case 'a missing drive letter is assigned, retrying after a failure' {
     Start-World @{ letter = [char]0; assignFailures = 2 }
-    Assert ((Wait-BasicVolume -DiskNumber 9 -PollMilliseconds 10) -eq $present) 'wrong letter'
+    $got = @(Wait-BasicVolume -DiskNumber 9 -PollMilliseconds 10)
+    Assert ($got.Count -eq 1 -and $got[0] -eq $present) "returned: $($got -join ', ')"
     Assert ($script:world.assignments -eq 3) "assigned $($script:world.assignments) times"
 }
 foreach ($case in @(

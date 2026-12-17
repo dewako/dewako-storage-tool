@@ -19,7 +19,7 @@ function Wait-BasicVolume {
         elseif (-not [char]::IsLetter([char]$part.DriveLetter)) {
             $state = 'the partition has no drive letter'
             try {
-                $part | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction Stop
+                $part | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction Stop | Out-Null
                 $state = 'a drive letter was assigned but does not show yet'
             }
             catch { $state = "no drive letter could be assigned: $($_.Exception.Message)" }
