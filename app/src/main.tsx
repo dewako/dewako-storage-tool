@@ -8,20 +8,17 @@ window.addEventListener("contextmenu", (e) => {
   if (!(e.target as HTMLElement).closest("input[type=text], input[type=number], textarea")) e.preventDefault();
 });
 
-// Pointing at or right-clicking a tile refills its bars and health ring from zero,
+// Pointing at or right-clicking a tile refills its bars from zero,
 // except on the Partitions tab.
-const METERS = ".card, aside button, .parts button";
+const METERS = ".card, .parts button";
 
 function replay(box: Element) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   // The Partitions tab stays still: no refilling bars or counting numbers there.
   if (box.closest(".shell.still")) return;
-  const timing = { duration: 900, easing: "ease-out" };
-  // Only the starting point is given, so each one ends at its real level.
-  box.querySelectorAll(".bar i").forEach((bar) => bar.animate([{ width: "0%", offset: 0 }], timing));
-  box.querySelectorAll(".gauge circle.value").forEach((ring) =>
-    ring.animate([{ strokeDasharray: "0 100", offset: 0 }], timing));
-  if (box.querySelector(".bar i, .gauge circle.value")) countUp(box, timing.duration);
+  const bars = box.querySelectorAll(".pixbar:not(.task)");
+  bars.forEach((bar) => bar.dispatchEvent(new Event("replay")));
+  if (bars.length) countUp(box, 900);
 }
 
 // The real text of each number being counted, and the last frame written over it.

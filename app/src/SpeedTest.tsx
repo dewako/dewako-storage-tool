@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
@@ -322,7 +323,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
               disabled={file && !!chosen && chosen.free < sizeMb * 1048576 + 536870912}>Start</button>}
           {!live && saved && (
             <>
-              <button onClick={savePdf}>📄 Save PDF report…</button>
+              <button onClick={savePdf}>Save PDF report…</button>
               <button onClick={() => navigator.clipboard.writeText(asText(saved, drive))
                 .then(() => setNote("Copied.")).catch((e) => setNote(String(e)))}>Copy results</button>
             </>
@@ -351,7 +352,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
               <>
                 <b>{live.phase}</b>
                 {live.tests > 0 && <small>Step {Math.min(live.test + 1, live.tests)} of {live.tests} · {live.target} · {clock(testSeconds)} so far</small>}
-                <div className="bar"><i style={{ width: `${(100 * live.test) / Math.max(1, live.tests)}%`, background: "var(--series)" }} /></div>
+                <PixelBar task live value={live.tests > 0 ? (100 * live.test) / live.tests : null} label="Speed test" />
                 <Trace samples={live.samples} write={live.write} />
               </>
             ) : saved ? (

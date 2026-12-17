@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
@@ -125,9 +126,7 @@ function Progress({ done, steps = false }: { done: boolean; steps?: boolean }) {
   const percent = done ? 100 : Math.floor(95 * (1 - Math.exp(-seconds / 20)));
   return (
     <div>
-      <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-        <i style={{ width: `${percent}%`, background: "var(--series, #4a63d8)" }} />
-      </div>
+      <PixelBar task live={!done} value={percent} label="Partition operation" />
       <small>
         {done ? "100%" : step ? `${step.step}… ${step.seconds} s` : `About ${percent}% (estimated)`}
         {!done && ` · ${clock(seconds)} so far`}
@@ -467,7 +466,7 @@ export default function Partitions() {
       {caps && <CapabilityTable onClose={() => setCaps(false)} />}
       {message && <div className="card">{message}</div>}
       {disks.map((d) => (
-        <div className="card" key={d.number} data-drive={d.number % 5}>
+        <div className="card" key={d.number}>
           <h2>
             Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
             {d.system && " · Windows disk"}
@@ -494,7 +493,7 @@ export default function Partitions() {
           )}
           {d.slow && (
             <small>
-              ⏳ This drive is answering slowly, so this is its last known layout, including changes made here.
+              This drive is answering slowly, so this is its last known layout, including changes made here.
               It is read again every few seconds.
             </small>
           )}
@@ -543,7 +542,7 @@ export default function Partitions() {
                     {used != null && <small>Used {gb(used)} ({share(used, bytes)})</small>}
                     {bytes !== p.size && <small><b>New size: {share(bytes, p.size)} of {gb(p.size)}</b></small>}
                     {used != null && (
-                      <div className="bar"><i style={{ width: share(Math.min(used, bytes), bytes), background: "var(--series)" }} /></div>
+                      <PixelBar value={(100 * Math.min(used, bytes)) / bytes} label="Used space" />
                     )}
                   </button>
                   {resizable && (

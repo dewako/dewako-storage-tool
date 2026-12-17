@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 // The backup wizard: ten steps from the source to a reviewed, confirmed start. Every
 // figure shown comes from the backup engine (estimate, destination check, benchmark,
 // job progress); nothing is simulated.
@@ -454,7 +455,8 @@ export default function Backup() {
                 </div>
                 {password && (
                   <div className="strength">
-                    <span className="bar"><i style={{ width: `${Math.min(100, strength.score)}%`, background: strength.score < 40 ? "var(--crit)" : strength.score < 60 ? "var(--warn)" : "var(--good)" }} /></span>
+                    <PixelBar value={Math.min(100, strength.score)} label="Password strength"
+                      color={strength.score < 40 ? "--crit" : strength.score < 60 ? "--warn" : "--good"} />
                     <small>{strength.label} (about {strength.score} bits)</small>
                   </div>
                 )}

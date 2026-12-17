@@ -1,3 +1,4 @@
+import PixelBar from "./PixelBar";
 // Shared pieces of the Backup, Archives and Restore screens: types matching the
 // backup engine's commands, the job panel that shows a running job's real progress,
 // and small formatting helpers.
@@ -150,8 +151,8 @@ export function JobPanel({ job, kinds }: { job: Job | null; kinds: string[] }) {
           : <span className={job.error ? "badge danger" : "badge"}>{job.error ? (job.cancelled ? "Cancelled" : "Failed") : "Finished"}</span>}
       </div>
       <div>{job.stage}{job.running && pct !== null && ` — ${pct.toFixed(1)}%`}</div>
-      {job.running && (
-        <span className="bar"><i style={{ width: `${pct ?? 0}%`, background: "var(--series)" }} /></span>
+      {(job.running || (job.finished && !job.error)) && (
+        <PixelBar task live={job.running} value={job.running ? pct : 100} label={job.title} />
       )}
       <small>
         {job.total > 0 && `${mb(job.done)} of ${mb(job.total)}`}

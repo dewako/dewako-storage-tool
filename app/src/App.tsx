@@ -1,9 +1,12 @@
+import PixelBar from "./PixelBar";
+import DriveStrip from "./DriveStrip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
-import dewakoLogo from "./assets/dewako-on-dark.svg";
+import logoDark from "./assets/dewako-on-dark.svg";
+import logoLight from "./assets/dewako-on-light.svg";
+import Icon, { IconName } from "./icons";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { identity, useIdentity } from "./identity";
@@ -44,12 +47,11 @@ type Point = { t: number; c: number };
 
 const size = (b: number) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`);
 const grade = (p: number) =>
-  p >= 95 ? { color: "var(--good)", label: "✓ Excellent" }
-    : p >= 80 ? { color: "var(--good)", label: "✓ Good" }
-      : p >= 60 ? { color: "var(--warn)", label: "! Fair" }
-        : p >= 30 ? { color: "#e8710a", label: "! Poor" }
-          : { color: "var(--crit)", label: "✕ Bad" };
-const tempColor = (c: number) => (c < 45 ? "var(--good)" : c < 55 ? "var(--warn)" : "var(--crit)");
+  p >= 95 ? { color: "var(--good)", fill: "var(--lime)", label: "Excellent" }
+    : p >= 80 ? { color: "var(--good)", fill: "var(--lime)", label: "Good" }
+      : p >= 60 ? { color: "var(--warn)", fill: "var(--gold)", label: "Fair" }
+        : p >= 30 ? { color: "var(--warn)", fill: "var(--gold)", label: "Poor" }
+          : { color: "var(--crit)", fill: "var(--crit)", label: "Bad" };
 
 const historyKey = (d: Drive) => `temp:${d.serial || d.name}`;
 function history(d: Drive): Point[] {
@@ -145,9 +147,7 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
             ? `Running${t.remaining != null ? `, ${t.remaining}% remaining` : ""} · ${clock(testSeconds)} so far.`
             : t.status ? `Last status: ${t.status}.` : "No test is running."}
         </div>
-        {t.running && t.remaining != null && (
-          <div className="bar"><i style={{ width: `${100 - t.remaining}%`, background: "var(--series)" }} /></div>
-        )}
+        {t.running && <PixelBar task live value={t.remaining != null ? 100 - t.remaining : null} label="Self-test" />}
         {message && <small>{message}</small>}
       </div>
       <div className="card">
@@ -232,14 +232,12 @@ function Alerts({ active, settings, onChange }: {
   );
 }
 
-function Tile({ label, value, fill, color }: { label: string; value: string; fill?: number; color?: string }) {
+function Tile({ label, value, fill }: { label: string; value: string; fill?: number }) {
   return (
-    <div className="card">
-      <small>{label}</small>
+    <div className="card stat">
+      <span>{label}</span>
       <div className="val">{value}</div>
-      {fill !== undefined && (
-        <div className="bar"><i style={{ width: `${Math.min(100, fill)}%`, background: color }} /></div>
-      )}
+      {fill !== undefined && <PixelBar value={fill} label={`${label} used`} />}
     </div>
   );
 }
@@ -258,7 +256,7 @@ function TempChart({ points }: { points: Point[] }) {
           <text x="0" y={y(g) + 4}>{Math.round(g)}</text>
         </g>
       ))}
-      <polyline fill="none" stroke="var(--series)" strokeWidth="2"
+      <polyline fill="none" stroke="var(--accent)" strokeWidth="1.5"
         points={points.map((p, i) => `${x(i)},${y(p.c)}`).join(" ")} />
       {points.map((p, i) => (
         <circle key={p.t} cx={x(i)} cy={y(p.c)} r="6" fill="transparent">
@@ -331,38 +329,6 @@ function reportSummary(drive: Drive, reading?: Reading): Summary {
   };
 }
 
-/** A ring that fills with the health percentage. */
-function Gauge({ percent, color }: { percent?: number; color?: string }) {
-  return (
-    <svg className="gauge" viewBox="0 0 120 120" role="img" aria-label={percent != null ? `Health ${percent}%` : "Health not available"}>
-      <circle cx="60" cy="60" r="50" />
-      {percent != null && (
-        <circle className="value" cx="60" cy="60" r="50" pathLength="100" style={{ stroke: color }}
-          strokeDasharray={`${percent} 100`} transform="rotate(-90 60 60)" />
-      )}
-      <text x="60" y="69" textAnchor="middle">{percent != null ? `${percent}%` : "—"}</text>
-    </svg>
-  );
-}
-
-/** A face for the drive's health. Clicking it makes the drive say something. */
-function Mood({ percent }: { percent?: number }) {
-  const [says, setSays] = useState(0);
-  const [face, lines]: [string, string[]] =
-    percent == null ? ["🤔", ["I can't tell how I feel.", "My health data is a mystery."]]
-      : percent >= 95 ? ["😎", ["Feeling fantastic!", "Still got it.", "Not a scratch on me."]]
-        : percent >= 80 ? ["😊", ["Doing well, thanks for asking.", "A few miles on me, all good."]]
-          : percent >= 60 ? ["😐", ["I've had better days.", "A backup would be nice."]]
-            : percent >= 30 ? ["😟", ["I'm not feeling great.", "Please back me up soon."]]
-              : ["🤒", ["Back up my data now!", "Time to find my replacement."]];
-  return (
-    <button type="button" className="mood" title="Poke the drive" onClick={() => setSays((n) => n + 1)}>
-      <span key={says} aria-hidden="true">{face}</span>
-      <small aria-live="polite">{says ? lines[(says - 1) % lines.length] : "Poke me"}</small>
-    </button>
-  );
-}
-
 function SaveReport({ drive, reading }: { drive: Drive; reading?: Reading }) {
   const [message, setMessage] = useState("");
   async function write() {
@@ -394,51 +360,63 @@ function SaveReport({ drive, reading }: { drive: Drive; reading?: Reading }) {
 function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading; onRead: () => void }) {
   const s = reading?.smart;
   const g = s && grade(s.health.percent);
-  const used = drive.volumes.reduce((n, v) => n + v.size - v.free, 0);
-  const total = drive.volumes.reduce((n, v) => n + v.size, 0);
+  const volumes = drive.volumes.filter((v) => v.size > 0);
   return (
     <>
-      <div className="card hero">
-        <Gauge percent={s?.health.percent} color={g?.color} />
+      <div className="card health">
+        <div className="big">{s ? <>{s.health.percent}<small>%</small></> : "—"}</div>
         <div>
-        <h2>{drive.name}</h2>
-        {s && g ? (
-          <div>
-            <b style={{ color: g.color }}>{g.label}</b>{" "}
-            {s.health.reasons.length ? s.health.reasons.join("; ") + "." : "No warning signs found."}
+          {s && g ? (
+            <>
+              <div className="verdict" style={{ color: g.color }}>{g.label}</div>
+              <div className="muted">
+                {s.health.reasons.length ? s.health.reasons.join("; ") : "No warning signs found"}
+              </div>
+            </>
+          ) : reading?.skipped ? (
+            <>
+              <div className="verdict">Health not read</div>
+              <div className="muted">
+                USB drives are read only when you ask: some adapters reset the drive, which makes everything
+                else on it slow.
+              </div>
+              <button disabled={reading.reading} onClick={onRead}>
+                {reading.reading ? "Reading…" : "Read health data once"}
+              </button>
+            </>
+          ) : (
+            <div className="muted">{reading?.error ? `Detailed health unavailable: ${reading.error}` : "Reading SMART data…"}</div>
+          )}
+          {drive.status && <small>Windows reports this drive as {drive.status}.</small>}
+          <div className="ticks" aria-hidden="true">
+            {Array.from({ length: 50 }, (_, i) => (
+              <i key={i} style={g && s && i < s.health.percent / 2 ? { background: g.fill } : undefined} />
+            ))}
           </div>
-        ) : (
-          <div>
-            {reading?.skipped ? (
-              <>
-                Health data is not read automatically from USB drives: some USB adapters reset the
-                drive when asked, which makes everything else on it slow.{" "}
-                <button disabled={reading.reading} onClick={onRead}>
-                  {reading.reading ? "Reading…" : "Read health data once"}
-                </button>
-              </>
-            ) : reading?.error ? `Detailed health unavailable: ${reading.error}` : "Reading SMART data…"}
-          </div>
-        )}
-        {drive.status && <small>Windows reports this drive as {drive.status}.</small>}
         </div>
-        <Mood key={drive.id} percent={s?.health.percent} />
       </div>
-      <div className="grid">
-        <Tile label="❤ Health" value={s ? `${s.health.percent}%` : "—"} fill={s?.health.percent} color={g?.color} />
-        <Tile label="🌡 Temperature" value={s?.temperature != null ? `${s.temperature} °C` : "—"}
-          fill={s?.temperature != null ? (s.temperature / 70) * 100 : undefined}
-          color={s?.temperature != null ? tempColor(s.temperature) : undefined} />
-        <Tile label="⏱ Power-on time"
+      <div className="stats">
+        <Tile label="Temperature" value={s?.temperature != null ? `${s.temperature} °C` : "—"} />
+        <Tile label="Power-on time"
           value={s?.power_on_hours != null ? `${Math.floor(s.power_on_hours / 24)} days` : "—"} />
-        <Tile label="✍ Total written" value={s?.bytes_written != null ? size(s.bytes_written) : "—"} />
-        <Tile label="💾 Capacity" value={size(drive.size)} />
-        <Tile label="📊 Space used" value={total ? `${Math.round((used / total) * 100)}%` : "—"}
-          fill={total ? (used / total) * 100 : undefined} color="var(--series)" />
+        <Tile label="Total written" value={s?.bytes_written != null ? size(s.bytes_written) : "—"} />
+        <Tile label="Capacity" value={size(drive.size)} />
       </div>
-      <div className="card">
-        <h2>Temperature history (°C)</h2>
-        <TempChart points={history(drive)} />
+      <div className="two">
+        <div className="card">
+          <h2>Temperature history, °C</h2>
+          <TempChart points={history(drive)} />
+        </div>
+        <div className="card">
+          <h2>Volumes</h2>
+          {volumes.length ? volumes.map((v) => (
+            <div className="vol" key={v.letter}>
+              <span>{v.letter} {v.label}</span>
+              <small>{size(v.free)} free of {size(v.size)}</small>
+              <PixelBar value={((v.size - v.free) / v.size) * 100} label={`${v.letter} used space`} />
+            </div>
+          )) : <small>No volumes with a drive letter.</small>}
+        </div>
       </div>
     </>
   );
@@ -484,54 +462,42 @@ function Information({ drive }: { drive: Drive }) {
       <div className="card">
         <table><tbody>{facts.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v || "—"}</td></tr>)}</tbody></table>
       </div>
-      <div className="grid">
+      <div className="stats">
         {drive.volumes.map((v) => (
           <Tile key={v.letter} label={`${v.letter} ${v.label} (${v.fs})`} value={`${size(v.free)} free`}
-            fill={v.size ? ((v.size - v.free) / v.size) * 100 : 0} color="var(--series)" />
+            fill={v.size ? ((v.size - v.free) / v.size) * 100 : 0} />
         ))}
       </div>
     </>
   );
 }
 
-const ICONS = ["🏠", "🩺", "ℹ️", "🧪", "🔔", "♻️", "🧬", "🔢", "🗺️", "🧩", "💾", "🗄️", "⏪"];
 const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions", "Backup", "Archives", "Restore"];
+const ICONS: IconName[] = ["overview", "table", "info", "test", "alert", "recover", "clone", "hex", "map", "parts", "backup", "archive", "restore"];
+/** The sidebar: which tabs, by number, sit under which heading. */
+const GROUPS: [string, number[]][] = [["Drive", [0, 1, 2, 3, 8, 7]], ["Protect", [10, 11, 12, 6]], ["Manage", [9, 5, 4]]];
+/** Tabs that work on the chosen drive, so they show the drive strip. The others list disks themselves. */
+const PER_DRIVE = [0, 1, 2, 3, 5, 6, 7, 8];
 
-const AUTHOR_PAGE = "https://www.facebook.com/shuaibquli";
-const CONFETTI = ["#ff3b6b", "#ffb300", "#2ecc71", "#2f7fe0", "#9a5ce0", "#00c2d1"];
-
-/** The first click pops confetti; the next one opens the author's page. */
-function Credit() {
-  const [pieces, setPieces] = useState<React.CSSProperties[]>([]);
-  const popped = useRef(false);
-
-  function click(e: React.MouseEvent<HTMLButtonElement>) {
-    if (popped.current) {
-      popped.current = false;
-      openUrl(AUTHOR_PAGE).catch(console.error);
-      return;
-    }
-    popped.current = true;
-    const box = e.currentTarget.getBoundingClientRect();
-    setPieces(Array.from({ length: 90 }, (_, i) => ({
-      left: box.left + box.width / 2,
-      top: box.top,
-      background: CONFETTI[i % CONFETTI.length],
-      borderRadius: i % 3 ? 2 : "50%",
-      "--x": `${(Math.random() - 0.35) * 420}px`,
-      "--y": `${-80 - Math.random() * 320}px`,
-      "--turn": `${Math.random() * 900 - 450}deg`,
-    } as React.CSSProperties)));
-    setTimeout(() => setPieces([]), 1800);
-  }
-
+/** Light or dark, as one switch. Until it is used, the app follows Windows. */
+function ThemeSwitch({ theme, onChange }: { theme: string; onChange: (t: string) => void }) {
+  const [system, setSystem] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    const query = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => setSystem(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  const dark = theme === "system" ? system : theme === "dark";
   return (
-    <>
-      <button type="button" className="credit" title="Click twice to visit Shuaib Hunzai on Facebook" onClick={click}>
-        Dewako Storage Suite by Shuaib Hunzai
-      </button>
-      {pieces.map((style, i) => <i key={i} className="confetti" style={style} aria-hidden="true" />)}
-    </>
+    <button type="button" role="switch" aria-checked={dark} className="mode" onClick={() => onChange(dark ? "light" : "dark")}>
+      <span className="swap" aria-hidden="true">
+        <Icon name="sun" />
+        <Icon name="moon" />
+      </span>
+      Dark mode
+      <span className="knob" aria-hidden="true" />
+    </button>
   );
 }
 
@@ -634,7 +600,7 @@ export default function App() {
         if (last && (now[0] !== last[0] || now[1] !== last[1])) {
           const added = (now[0] & ~last[0]) || (now[1] & ~last[1]);
           const removed = (last[0] & ~now[0]) || (last[1] & ~now[1]);
-          setPlugged(added ? "🔌 Drive connected" : removed ? "⏏️ Drive removed" : "Drives changed");
+          setPlugged(added ? "Drive connected" : removed ? "Drive removed" : "Drives changed");
           // A removed disk's number can be reused, so its old reading must go.
           const present = now[0];
           setReadings((all) => Object.fromEntries(
@@ -679,71 +645,103 @@ export default function App() {
       <div className="toast" role="status">{plugged && <span key={plugged}>{plugged}</span>}</div>
       <aside>
         <h1 className="brand" aria-label="Dewako Storage Suite">
-          <img src={dewakoLogo} alt="Dewako" />
+          <img className="on-dark" src={logoDark} alt="Dewako" />
+          <img className="on-light" src={logoLight} alt="Dewako" />
           <span>Storage Suite</span>
         </h1>
         {ident && <small className="edition" title={ident.data_dir.Ok ? `Logs and journals: ${ident.data_dir.Ok}` : ident.data_dir.Err}>
           v{ident.version} · {ident.winpe ? "Recovery Environment (WinPE)" : "Windows"}
           {ident.winpe && !ident.data_dir.Ok && <b className="sev-error"> · no log folder chosen</b>}
         </small>}
-        {drives.map((d) => {
-          const s = readings[d.id]?.smart;
-          return (
-            <button key={d.id} className={d === drive ? "on" : ""} data-drive={d.id % 5} onClick={() => setSelected(d.id)}>
-              {d.name}
-              <small>{d.media} · {d.bus} · {size(d.size)}</small>
-              <small>
-                {s || !d.status ? "" : `Windows: ${d.status}`}
-                {s?.temperature != null && `Temperature ${s.temperature} °C`}
-              </small>
-              {/* An empty track means the drive gave no S.M.A.R.T. data to score. */}
-              <span className="bar health">
-                {s && <i style={{ width: `${s.health.percent}%`, background: grade(s.health.percent).color }} />}
-                <b>{s ? `${s.health.percent}% · ${grade(s.health.percent).label.slice(2)}` : readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}</b>
-              </span>
-            </button>
-          );
-        })}
-        <button onClick={refresh} disabled={busy}>{busy ? "Reading…" : "Refresh"}</button>
-        <Credit />
-        <label className="theme">
-          Theme
-          <select value={theme} onChange={(e) => setTheme(e.currentTarget.value)}>
-            <option value="system">Same as Windows</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </label>
-      </aside>
-      <main data-drive={drive ? drive.id % 5 : undefined}>
-        {error && <div className="card">{error}</div>}
-        {drive ? (
-          <>
-            <nav>
-              {TABS.map((t, i) => (
-                <button key={t} className={i === tab ? "on" : ""} onClick={() => setTab(i)}><span aria-hidden="true">{ICONS[i]} </span>{t}{i === 4 && active.length > 0 && ` (${active.length})`}</button>
+        <nav>
+          {GROUPS.map(([group, tabs]) => (
+            <div key={group}>
+              <h3>{group}</h3>
+              {tabs.map((i) => (
+                <button key={i} className={i === tab ? "on" : ""} aria-current={i === tab ? "page" : undefined} onClick={() => setTab(i)}>
+                  <Icon name={ICONS[i]} />{TABS[i]}{i === 4 && active.length > 0 && <em>{active.length}</em>}
+                </button>
               ))}
-            </nav>
-            {tab < 3 && <SaveReport key={drive.id} drive={drive} reading={readings[drive.id]} />}
-            {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} onRead={() => readOnce(drive)} />}
-            {tab === 1 && <SmartTable reading={readings[drive.id]} />}
-            {tab === 2 && <Information drive={drive} />}
-            {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
-            {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
-            {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
-            {tab === 5 && <Recovery key={drive.id} drive={drive} />}
-            {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}
-            {tab === 7 && <HexView key={drive.id} drive={drive} />}
-            {tab === 8 && <SurfaceMap key={drive.id} drive={drive} />}
-            {tab === 9 && <Partitions />}
-            {tab === 10 && <Backup />}
-            {tab === 11 && <Archives onRestore={(p) => { setRestoreArchive(p); setTab(12); }} />}
-            {tab === 12 && <Restore initialArchive={restoreArchive} />}
-          </>
-        ) : (
-          !error && <div className="card">{busy ? "Looking for drives…" : "No drives found."}</div>
+            </div>
+          ))}
+        </nav>
+        <div className="foot">
+          <ThemeSwitch theme={theme} onChange={setTheme} />
+        </div>
+      </aside>
+      <div className="page">
+        {PER_DRIVE.includes(tab) && drives.length > 0 && (
+          <DriveStrip>
+            {drives.map((d) => {
+              const s = readings[d.id]?.smart;
+              const t = s?.temperature;
+              return (
+                <button key={d.id} className={d === drive ? "on" : ""} onClick={() => setSelected(d.id)}>
+                  <span className="name">
+                    <i style={s ? { background: grade(s.health.percent).fill } : undefined} />{d.name}
+                  </span>
+                  <small>{d.media} · {d.bus} · {size(d.size)}</small>
+                  <span className="meter">
+                    <small>Health</small>
+                    <PixelBar value={s?.health.percent ?? 0} label={`Health of ${d.name}`}
+                      color={s && grade(s.health.percent).fill !== "var(--lime)" ? grade(s.health.percent).fill.slice(4, -1) : undefined} />
+                    <small>{s ? `${s.health.percent}%` : "—"}</small>
+                  </span>
+                  <span className="meter">
+                    <small>Temp</small>
+                    <PixelBar value={t != null ? (t / 70) * 100 : 0} label={`Temperature of ${d.name}`}
+                      color={t != null && t >= 45 ? (t < 55 ? "--gold" : "--crit") : undefined} />
+                    <small>{t != null ? `${t} °C` : "—"}</small>
+                  </span>
+                  {!s && (
+                    <small>
+                      {readings[d.id]?.skipped ? "USB: health read on request" : "No health data"}
+                      {d.status && ` · Windows: ${d.status}`}
+                    </small>
+                  )}
+                </button>
+              );
+            })}
+          </DriveStrip>
         )}
-      </main>
+        <main>
+          {error && <div className="card">{error}</div>}
+          {drive ? (
+            <>
+              {(tab < 10) && (
+                <header>
+                  <div>
+                    <h2>{TABS[tab]}</h2>
+                    {PER_DRIVE.includes(tab) && (
+                      <small>{[drive.name, drive.serial && `S/N ${drive.serial}`, drive.firmware && `FW ${drive.firmware}`].filter(Boolean).join(" · ")}</small>
+                    )}
+                  </div>
+                  <div className="actions">
+                    {tab < 3 && <SaveReport key={drive.id} drive={drive} reading={readings[drive.id]} />}
+                    {PER_DRIVE.includes(tab) && <button onClick={refresh} disabled={busy}>{busy ? "Reading…" : "Refresh"}</button>}
+                  </div>
+                </header>
+              )}
+              {tab === 0 && <Overview drive={drive} reading={readings[drive.id]} onRead={() => readOnce(drive)} />}
+              {tab === 1 && <SmartTable reading={readings[drive.id]} />}
+              {tab === 2 && <Information drive={drive} />}
+              {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
+              {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
+              {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
+              {tab === 5 && <Recovery key={drive.id} drive={drive} />}
+              {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}
+              {tab === 7 && <HexView key={drive.id} drive={drive} />}
+              {tab === 8 && <SurfaceMap key={drive.id} drive={drive} />}
+              {tab === 9 && <Partitions />}
+              {tab === 10 && <Backup />}
+              {tab === 11 && <Archives onRestore={(p) => { setRestoreArchive(p); setTab(12); }} />}
+              {tab === 12 && <Restore initialArchive={restoreArchive} />}
+            </>
+          ) : (
+            !error && <div className="card">{busy ? "Looking for drives…" : "No drives found."}</div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

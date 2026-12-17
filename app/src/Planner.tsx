@@ -1,7 +1,8 @@
+import PixelBar from "./PixelBar";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
-import { MIB, firstFit, gaps, mb, share, size, swap, type Span } from "./planMath";
+import { MIB, firstFit, gaps, mb, size, swap, type Span } from "./planMath";
 
 // ---- Shapes the backend sends (src-tauri/src/storage). ----
 
@@ -85,7 +86,7 @@ function Severity({ issues }: { issues: Issue[] }) {
   return (
     <ul className="issues">
       {issues.map((i, n) => (
-        <li key={n} className={`sev-${i.severity}`}>{i.severity === "error" ? "⛔" : i.severity === "warning" ? "⚠" : "ℹ"} {i.message}</li>
+        <li key={n} className={`sev-${i.severity}`}>{i.severity === "error" ? "✕" : i.severity === "warning" ? "⚠" : "ℹ"} {i.message}</li>
       ))}
     </ul>
   );
@@ -163,7 +164,7 @@ function AnalysisView({ a }: { a: Analysis }) {
         <tbody>
           {[...a.partitions].sort((x, y) => x.entry.offset - y.entry.offset).map((p) => (
             <tr key={p.entry.offset}>
-              <td>{p.letter ? `${p.letter}: ` : ""}{p.label || p.entry.kind}{p.locked ? " 🔒" : ""}</td>
+              <td>{p.letter ? `${p.letter}: ` : ""}{p.label || p.entry.kind}{p.locked ? " (locked)" : ""}</td>
               <td>{Math.round(p.entry.offset / MIB)} MB</td>
               <td>{size(p.entry.length)}</td>
               <td title={p.capabilities.map((c) => `${c.level === "supported" ? "✓" : "✗"} ${c.capability}: ${c.how}`).join("\n")}>
@@ -194,7 +195,7 @@ export function RunStatus({ s }: { s: Status }) {
       {s.running && <small>{s.stage}</small>}
       {s.running && p && (
         <>
-          <div className="bar"><i style={{ width: share(p.done, p.total), background: "var(--series)" }} /></div>
+          <PixelBar task live value={p.total > 0 ? (100 * p.done) / p.total : null} label="Plan progress" />
           <small>
             {p.phase === "verifying" ? "Verifying" : "Copying"} {size(p.done)} of {size(p.total)}
             {p.bytes_per_second > 0 && ` · ${(p.bytes_per_second / MIB).toFixed(0)} MB/s · chunks of ${size(p.chunk)}`}
