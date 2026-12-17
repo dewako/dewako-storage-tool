@@ -16,6 +16,8 @@ pub(super) struct Found {
     /// What the last search found, and the volume it was made on.
     files: Vec<Value>,
     from: Option<(u64, String)>,
+    /// Whether that search had to leave something out or unchecked.
+    incomplete: bool,
     /// The indexes into `files` that match the filter.
     matching: Vec<usize>,
 }
@@ -80,7 +82,10 @@ fn found_summary(n: usize, incomplete: bool) -> String {
 }
 
 /// The line above the list: how many are recorded and how many the filter leaves.
-fn count_line(all: usize, total: usize, letter: &str) -> String {
+fn count_line(all: usize, total: usize, letter: &str, incomplete: bool) -> String {
+    if all == 0 && incomplete {
+        return format!("No deleted files found in the searched parts of {letter}:.");
+    }
     let matching = if total == 1 { "match" } else { "matches" };
     let rest = if total > SHOWN { format!("; the first {SHOWN} are shown.") } else { ".".into() };
     format!("{} still recorded on {letter}:, {total} {matching}{rest}", deleted_are(all))
@@ -165,12 +170,12 @@ fn matches(files: &[Value], text: &str) -> Vec<usize> {
 /// Lists the files that match the "contains" box.
 pub(super) fn filter() {
     let want = text(ID_F_FILTER);
-    let Some((lines, total, all, from)) = with(|s| {
+    let Some((lines, total, all, from, incomplete)) = with(|s| {
         let m = matches(&s.found.files, &want);
         let lines: Vec<String> = m.iter().take(SHOWN).map(|&i| file_line(&s.found.files[i])).collect();
         let total = m.len();
         s.found.matching = m;
-        (lines, total, s.found.files.len(), s.found.from.clone())
+        (lines, total, s.found.files.len(), s.found.from.clone(), s.found.incomplete)
     }) else {
         return;
     };
@@ -179,7 +184,7 @@ pub(super) fn filter() {
         ID_F_COUNT,
         &match from {
             None => "Nothing searched yet.".into(),
-            Some((_, l)) => count_line(all, total, &l),
+            Some((_, l)) => count_line(all, total, &l, incomplete),
         },
     );
 }
@@ -259,7 +264,7 @@ pub(super) fn tick() {
     match r {
         Ok(Outcome::Listed(files, warnings, from)) => {
             let n = files.len();
-            with(|s| (s.found.files, s.found.from) = (files, Some(from)));
+            with(|s| (s.found.files, s.found.from, s.found.incomplete) = (files, Some(from), !warnings.is_empty()));
             for w in &warnings {
                 log(&format!("  warning: {w}"));
             }
@@ -336,11 +341,13 @@ mod tests {
         assert!(found_summary(1, true).starts_with("1 deleted file is still recorded. "));
         assert!(found_summary(3, false).starts_with("3 deleted files are still recorded. "));
         assert!(found_summary(3, true).starts_with("3 deleted files are still recorded. "));
-        assert_eq!(count_line(0, 0, "E"), "0 deleted files are still recorded on E:, 0 matches.");
-        assert_eq!(count_line(1, 1, "E"), "1 deleted file is still recorded on E:, 1 match.");
-        assert_eq!(count_line(3, 1, "E"), "3 deleted files are still recorded on E:, 1 match.");
-        assert_eq!(count_line(3, 2, "E"), "3 deleted files are still recorded on E:, 2 matches.");
-        assert!(count_line(5000, 5000, "E").ends_with("5000 matches; the first 3000 are shown."));
+        assert_eq!(count_line(0, 0, "E", false), "0 deleted files are still recorded on E:, 0 matches.");
+        assert_eq!(count_line(0, 0, "E", true), "No deleted files found in the searched parts of E:.");
+        assert_eq!(count_line(1, 1, "E", true), count_line(1, 1, "E", false));
+        assert_eq!(count_line(1, 1, "E", false), "1 deleted file is still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 1, "E", false), "3 deleted files are still recorded on E:, 1 match.");
+        assert_eq!(count_line(3, 2, "E", false), "3 deleted files are still recorded on E:, 2 matches.");
+        assert!(count_line(5000, 5000, "E", false).ends_with("5000 matches; the first 3000 are shown."));
         assert_eq!(recover_question(1, "1 KB", "E", "H"), "Recover 1 deleted file?\n\nUp to 1 KB from E: is copied to H:\\Dewako_Recovered. E: is only read.");
         for n in [0, 3] {
             assert!(recover_question(n, "1 KB", "E", "H").starts_with(&format!("Recover {n} deleted files?\n\n")));
