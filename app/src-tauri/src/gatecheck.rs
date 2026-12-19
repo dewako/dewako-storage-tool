@@ -346,6 +346,33 @@ fn step() {
             println!("{text}{}", String::from_utf8_lossy(&out.stderr));
             assert!(text.contains(" bad=0") && text.contains("chkdsk exit 0"), "files or file system damaged");
         }
+        // An exact clone keeps the source's disk ID: the target must be left offline, and
+        // the source must not change. GATE_ACTION is the target's size in MB.
+        "clone-same-id" => {
+            let source = disk();
+            let mb: u64 = env("GATE_ACTION").parse().unwrap();
+            let target = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).expect("the target");
+            assert!(target["model"].as_str().unwrap_or("").contains("Virtual Disk"));
+            let before = hash(number(&source));
+            crate::clone::start_clone(number(&source), number(&target), target["id"].as_str().unwrap().into(), "ERASE".into(), false, true, Some("exact".into()), None, None, None).unwrap();
+            let started = Instant::now();
+            let done = loop {
+                let s = serde_json::to_value(crate::clone::clone_status()).unwrap();
+                if s["running"] == false {
+                    break s;
+                }
+                assert!(started.elapsed().as_secs() < 900);
+                std::thread::sleep(Duration::from_millis(300));
+            };
+            println!("clone: {}", done["message"]);
+            std::thread::sleep(Duration::from_secs(5));
+            disks().iter().for_each(show);
+            let after = hash(number(&source));
+            println!("source before {before}\n       after  {after}\n  identical={}", before == after);
+            assert_eq!(before, after, "the source changed");
+            let target = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).expect("the target is listed");
+            assert_eq!(target["offline"], true, "a writable copy with the source's ID came online");
+        }
         other => panic!("unknown step {other}"),
     }
     println!("=== {step} PASSED");

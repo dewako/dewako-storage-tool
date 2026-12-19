@@ -438,6 +438,74 @@ The gate tests below ran in a VM booted from the previous ISO (`f70c67f`, `0352d
 
 **Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap.
 
+## Duplicate disks: defect fixed and integration repeated (round 5)
+
+**This section supersedes round 4's "defect found, not fixed".** Product code and ISO: commit `7921a64bea3ca7391eca74baf04774b444c23eaf`, ISO SHA-256 `32d4e1773c4d3b7b2a837150406a1744ec5d1d6553cbd2473953c621bfcc11b0`, built from a fresh clone (`git_uncommitted_changes: false`, `npm ci`, `cargo --locked`, the five tools matching `recovery/desktop-tools.sha256`). Virtual disks only.
+
+### Cause
+Start-up protection brought every disk online write-protected. For the second of two disks with one disk ID (GPT GUID or MBR signature), Windows cannot write a new ID to a protected disk. It then answers the size and partition-table queries with error 19 ("write protected"), and the app took a failed size query to mean "no media" and dropped the disk. Reproduced in the VM with GPT and MBR pairs.
+
+### Fix
+* Of the disks sharing an ID, one comes online write-protected (the one already online, else the lowest number). The others stay offline and read-only, where they are listed with their partitions and the reason.
+* Allowing writing to a held disk leaves it offline. Only "Bring the disk online" onlines it, giving it a new ID. Allowances stay per device.
+* A clone or restore whose target ends with the ID of an online disk leaves the target offline, and a clone no longer onlines a source that was already offline.
+* A disk already hidden this way is taken offline again at the next refresh.
+
+### Duplicate workflow, through the application's own screens
+| Step | Result | Disk hashes (whole disk, inside WinPE) |
+|---|---|---|
+| Listing, GPT and MBR pairs | Second disk listed `[OFFLINE: same ID as disk N]`, read-only | GPT `981E87CC…AC98` both, MBR `C4C5CCAB…D1F` both |
+| Bring online before authorizing | Refused with the reason | unchanged |
+| Allow writing to the held disk | Dialog names the twin; disk stays offline; the twin stays read-only | unchanged |
+| Bring online | New ID, volume mounted | copy became `6AA4070B…6390`; original unchanged |
+| Authorize, replace with another copy under the same number, then apply | Refused; new device, no permission | unchanged |
+| Unplug the online disk, refresh | Held copy opens read-only | unchanged |
+| Plug it back | It is now the one held | unchanged |
+
+### The eight scenarios on the final ISO
+The gate steps call the same operations as the screens (`gatecheck.rs`); the duplicate workflow above used the screens themselves.
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | Bring online without permission | Refused, identical (`981E87CC…`) |
+| 2 | Bring a held duplicate online after allowing | Passed with no step outside the application (`981E87CC…` to `5191D9B9…`) |
+| 3 | Resume an interrupted move | Refused and identical (`2962EFEA…`), then resumed; 300 files match, `chkdsk` clean |
+| 4 | Restore entry after an interrupted format | Refused and identical (`5A982738…`), then restored |
+| 5 | exFAT rollback | Refused and identical on a half-resized disk (`06D580C8…`), then rolled back to `95F9A11E…`; 2000 files match, `chkdsk` clean |
+| 6 | Verify and dismiss on a protected disk | Worked, identical (`A15BA4F7…`); the record was edited to reach this state |
+| 7 | Allow, replace the disk, retry | Refused and identical for bring-online, move, restore entry and rollback |
+| 8 | Existing tests on installed Windows | Offline copy, move, crash during move and exFAT rollback passed **with hand-made preconditions** (the copy set offline, a drive letter assigned, the pending record produced by the harness), so this is not a test of a user workflow |
+| + | Exact clone keeping the source's ID | Target left offline; source identical (`A15BA4F7…`) |
+
+Interrupted operations were made by killing the running process; disks were replaced by hot-removing and adding virtual disks.
+
+### This ISO: boot and recovery
+* Boot only and app open, Secure Boot and BIOS: the source took no writes.
+* Recovery sessions, Secure Boot and BIOS: source unchanged; 14 files written, each matching an original, covering 11 of the 13 manifest entries (the other two: a file that was never deleted, and one made unrecoverable).
+
+### Suites
+`app` 269 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; front-end build; 9 wait tests; `real_disk_attributes` on a new virtual disk; `undelete-check` (copy without its final delete): NTFS 45/45, exFAT 45/45, FAT32 40 good, 2 unverified correct, 1 wrong and flagged, 2 not listed, 0 wrong marked "good".
+
+### Commands
+```powershell
+cargo test --locked --manifest-path app/src-tauri/Cargo.toml -- --skip auto_keeps_threads_unless_overlapped_is_clearly_faster
+cargo test --locked --manifest-path app/src-tauri/Cargo.toml --lib auto_keeps_threads_unless_overlapped_is_clearly_faster
+cargo test --locked --manifest-path winpe/Cargo.toml
+cd app; npm ci; npm run build; node --test tests/*.test.ts
+pwsh -File testing/wait-volume.tests.ps1
+git clone --no-hardlinks --branch fix/winpe-source-protection <repository> clean
+.\recovery\Build-DewakoSuiteMedia.ps1 -ToolsDir <Desktop Tools> -OutputDir <new folder> -WorkDir <new folder>
+```
+Gate steps: `testing/gates/README.md`; the log of every step and hash is in the evidence folder.
+
+### Limitations of duplicate handling
+* Which of two copies is held depends on disk order, not on which is the original. To use the held one without writing to it, disconnect the other and press Refresh.
+* While both are connected the held copy's volumes cannot be browsed or searched for deleted files. Backing up or imaging an offline disk was not tested.
+* Not run in the VM: allowing writes to the online twin while another is held, restore onto a duplicate, three or more copies (unit-tested), recovering a disk that something else brought online and hid, the `dsb` message.
+* On the Disks page the long explanation in a held disk's card is cut off; it is complete on the Partitions page.
+
+**Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap. CI has not run on the local commits.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.

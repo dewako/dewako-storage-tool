@@ -138,3 +138,8 @@ A separate reviewer read the code (nothing was run). Each claim was checked agai
 | Open questions the reviewer could not answer from code | Whether opening a volume with access 0 mounts it, whether a lock on a source volume writes, and whether WinPE keeps removable media offline remain **unverified**; see `PHYSICAL_VALIDATION.md` |
 
 Round 4 ran the new gates through real operations in a VM; see `PHASE_1_CLOSURE.md`, which also records a defect found there: a duplicate disk is not listed once protection has brought it online.
+
+## Disks sharing a disk ID (round 5)
+
+A disk and its copy cannot both be online. Brought online while write-protected, the second is shown by Windows with no size and no partitions (error 19), so protection keeps it **offline and read-only** instead; `protect::held_for_twin` decides by partition style and disk ID alone, never by serial or size. It becomes writable only after the person allows writing to that very device, and comes online only through "Bring the disk online", which gives it a new ID. This supersedes the round 4 note that a duplicate is not listed. Tests, results and limitations: `PHASE_1_CLOSURE.md`, round 5.
+
