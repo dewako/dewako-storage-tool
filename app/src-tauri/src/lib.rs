@@ -18,6 +18,8 @@ mod diskio;
 #[cfg(windows)]
 mod overlapped;
 #[cfg(all(test, windows))]
+mod gatecheck;
+#[cfg(all(test, windows))]
 mod iobench;
 #[cfg(all(test, windows))]
 mod ioring;
