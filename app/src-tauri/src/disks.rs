@@ -625,6 +625,8 @@ struct Facts {
     containers: Vec<(u64, u64)>,
     /// Windows keeps the disk offline: its volumes are not mounted.
     offline: bool,
+    /// The partition table query was answered, so `style` and `windows_id` mean something.
+    table_read: bool,
 }
 
 /// Decodes the driver replies for one disk.
@@ -658,6 +660,7 @@ fn decode(descriptor: &[u8], geometry: &[u8], layout: Option<&[u8]>, writable: b
         ..Facts::default()
     };
     let Some(l) = layout else { return facts };
+    facts.table_read = true;
     match le32(l, 0) {
         0 => {
             facts.style = "MBR";
@@ -1236,6 +1239,49 @@ impl crate::protect::DiskControl for RealDisk {
     fn set_readonly(&mut self, on: bool) -> std::io::Result<()> {
         set_attribute(&attribute_handle(self.0.into())?, DISK_ATTRIBUTE_READ_ONLY, on)
     }
+    fn held(&mut self) -> bool {
+        let tables = tables();
+        tables.iter().find(|t| t.number == self.0).is_some_and(|me| crate::protect::held_for_twin(me, &tables))
+    }
+}
+
+/// Every disk's partition-table ID and whether it is offline.
+#[cfg(windows)]
+fn tables() -> Vec<crate::protect::Table> {
+    sys::disk_numbers(MAX_DISKS)
+        .into_iter()
+        .filter_map(|number| {
+            let f = read_disk(number)?;
+            // Every disk with a readable table has a style; "RAW" with no answer to the
+            // table query cannot be told apart from a copy.
+            let id = f.table_read.then(|| (f.style, f.windows_id.clone()));
+            Some(crate::protect::Table { number, id, offline: f.offline })
+        })
+        .collect()
+}
+
+/// Another online disk has this disk's ID, so Windows must not be asked to online it.
+#[cfg(windows)]
+pub(crate) fn online_twin(number: u32) -> bool {
+    let tables = tables();
+    let Some(me) = tables.iter().find(|t| t.number == number) else { return false };
+    let as_offline = crate::protect::Table { number: u32::MAX, id: me.id.clone(), offline: true };
+    let others: Vec<_> = tables.into_iter().filter(|t| t.number != number && !t.offline).collect();
+    crate::protect::held_for_twin(&as_offline, &others)
+}
+
+/// A disk that was brought online while protected although a twin was: Windows answers
+/// its size query with "write protected" and it vanishes from the list. Offline, it
+/// answers again.
+#[cfg(windows)]
+fn unhide(number: u32) {
+    let Ok(disk) = sys::query_handle(&format!(r"\\.\PhysicalDrive{number}")) else { return };
+    let size = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256);
+    if size.is_err_and(|e| e.raw_os_error() == Some(19)) {
+        if let Ok(disk) = attribute_handle(number.into()) {
+            let _ = set_offline(&disk, true);
+        }
+    }
 }
 
 /// The recovery environment starts with every disk offline, so that Windows mounts
@@ -1245,11 +1291,13 @@ impl crate::protect::DiskControl for RealDisk {
 pub fn mount_read_only() -> Vec<String> {
     use crate::protect::Protection;
     let mut problems = Vec::new();
+    sys::disk_numbers(MAX_DISKS).into_iter().for_each(unhide);
     for number in sys::disk_numbers(MAX_DISKS) {
         // Read for each disk: another program may have just been allowed to write one.
         match crate::protect::protect(&mut RealDisk(number), &crate::protect::allowed()) {
             Some(Protection::Offline) => problems.push(format!("Disk {number} could not be write-protected and was left offline.")),
             Some(Protection::Unprotected) => problems.push(format!("Disk {number} could not be write-protected. Its volumes are not opened.")),
+            Some(Protection::Duplicate) => problems.push(format!("Disk {number} has the same disk ID as another disk and is kept offline. See the Disks page.")),
             _ => {}
         }
     }
@@ -1260,6 +1308,58 @@ pub fn mount_read_only() -> Vec<String> {
 #[cfg(windows)]
 pub fn hidden_letters() -> Vec<String> {
     scan().hidden
+}
+
+/// Each question `read_disk` asks, with Windows' answer, for the integration checks.
+#[cfg(all(test, windows))]
+pub(crate) fn probe() {
+    for number in sys::disk_numbers(MAX_DISKS) {
+        let Ok(disk) = sys::query_handle(&format!(r"\\.\PhysicalDrive{number}")) else {
+            println!("disk {number}: cannot be opened");
+            continue;
+        };
+        let mut line = format!("disk {number}:");
+        for (name, code, input, size) in [
+            ("property", IOCTL_STORAGE_QUERY_PROPERTY, vec![0u8; 12], 1024),
+            ("geometry", IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, Vec::new(), 256),
+            ("layout", IOCTL_DISK_GET_DRIVE_LAYOUT_EX, Vec::new(), 64 * 1024),
+            ("writable", IOCTL_DISK_IS_WRITABLE, Vec::new(), 0),
+            ("attributes", IOCTL_DISK_GET_DISK_ATTRIBUTES, Vec::new(), 16),
+            ("verify", IOCTL_STORAGE_CHECK_VERIFY2, Vec::new(), 4),
+        ] {
+            match sys::ioctl(&disk, code, &input, size) {
+                Ok(o) if name == "layout" => line.push_str(&format!(" layout=style {} count {} id {}", le32(&o, 0), le32(&o, 4), o[8..24].iter().map(|b| format!("{b:02x}")).collect::<String>())),
+                Ok(o) if name == "attributes" => line.push_str(&format!(" attributes={}", le64(&o, 8))),
+                Ok(_) => line.push_str(&format!(" {name}=ok")),
+                Err(e) => line.push_str(&format!(" {name}=ERR({:?})", e.raw_os_error())),
+            }
+        }
+        println!("{line} listed={}", read_disk(number).is_some());
+    }
+}
+
+/// After a clone or restore: in the recovery environment a disk that now has the same
+/// ID as an online one is not brought online, where Windows would rewrite that ID on
+/// its own, or show the disk with nothing on it.
+pub(crate) fn must_stay_offline(number: u32) -> bool {
+    #[cfg(windows)]
+    return crate::environment::is_winpe() && online_twin(number);
+    #[cfg(not(windows))]
+    {
+        let _ = number;
+        false
+    }
+}
+
+/// Whether Windows keeps the disk offline right now.
+pub(crate) fn is_offline(number: u32) -> bool {
+    #[cfg(windows)]
+    return read_disk(number).is_some_and(|f| f.offline);
+    #[cfg(not(windows))]
+    {
+        let _ = number;
+        false
+    }
 }
 
 /// Removes a disk's write protection until restart, remounting its volumes. The person
@@ -1278,15 +1378,18 @@ pub fn allow_writing(number: u32, seen: &str) -> Result<(), String> {
     }
     // Recorded first, so a program scanning during the remount leaves the disk alone.
     crate::protect::allow(&id).map_err(fail)?;
+    // A copy of an online disk stays offline: brought online, Windows would rewrite its
+    // disk ID on its own. "Bring the disk online" does that, when asked.
+    let copy = online_twin(number);
     // A card or stick may refuse to go offline; what counts is the state afterwards.
     let off = set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, true);
     let cleared = set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, false);
-    let on = set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false);
+    let on = if copy { Ok(()) } else { set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false) };
     let now = read_disk(number).ok_or_else(other)?;
     if now.identity.as_deref() != Some(id.as_str()) {
         return Err(other());
     }
-    if now.offline || now.readonly {
+    if now.offline != copy || now.readonly {
         let why = [off, cleared, on].into_iter().filter_map(|r| r.err()).map(|e| e.to_string()).collect::<Vec<_>>();
         return Err(format!("Disk {number} is still {}. {}", if now.offline { "offline" } else { "write-protected" }, why.join(" ")));
     }

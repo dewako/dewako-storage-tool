@@ -499,7 +499,11 @@ mod ui {
             env::style_text(d["style"].as_str().unwrap_or(""), d["id"].as_str().unwrap_or(""), d["partitions"].as_array().map_or(0, |p| p.len())),
             if d["system"] == true { if env::is_winpe() { "  [recovery media: protected]" } else { "  [Windows disk: protected]" } } else { "" },
             if d["unprotected"] == true { "  [NOT write-protected: not opened]" } else if d["readonly"] == true { "  [read-only]" } else { "" },
-        ) + if d["offline"] == true { "  [OFFLINE]" } else { "" }
+        ) + &match (d["offline"] == true, d["duplicate_of"].as_u64()) {
+            (true, Some(n)) => format!("  [OFFLINE: same ID as disk {n}]"),
+            (true, None) => "  [OFFLINE]".into(),
+            _ => String::new(),
+        }
     }
 
     fn part_line(p: &Value) -> String {
@@ -533,7 +537,8 @@ mod ui {
             return None;
         }
         Some(match d["duplicate_of"].as_u64() {
-            Some(n) => format!("OFFLINE: same disk ID as disk {n} (an exact copy), so its partitions get no drive letter and new ones do not show up. Choose \"Bring the disk online\"."),
+            Some(n) if d["readonly"] == true => format!("OFFLINE: same disk ID as disk {n}, so it is not opened. To use it: Disks page, Allow writing, then \"Bring the disk online\" (gives it a new ID). To read it unchanged: disconnect disk {n}, then Refresh."),
+            Some(n) => format!("OFFLINE: same disk ID as disk {n}. Choose \"Bring the disk online\": it gets a new ID."),
             None => "OFFLINE: its partitions get no drive letter. Choose \"Bring the disk online\".".into(),
         })
     }
@@ -589,7 +594,11 @@ mod ui {
         let protected: Vec<Value> = with(|s| s.disks.iter().filter(|d| d["readonly"] == true).cloned().collect()).unwrap_or_default();
         let Some(d) = combo_sel(ID_D_WRITE).and_then(|i| protected.get(i)) else { return error("No disk is write-protected.") };
         let Some(number) = d["number"].as_u64() else { return };
-        if !warn(&format!("Allow writing to disk {number}?\n\n{}\n\nWindows then writes to it, also on its own: just mounting an NTFS volume can destroy deleted files on it. Never do this to a disk you want to recover files from. It lasts until restart.", disk_line(d)), "Allow writing") {
+        let copy = match (d["offline"] == true, d["duplicate_of"].as_u64()) {
+            (true, Some(n)) => format!("\n\nIt has the same disk ID as disk {n}. It stays offline until you choose \"Bring the disk online\" on the Partitions page."),
+            _ => String::new(),
+        };
+        if !warn(&format!("Allow writing to disk {number}?\n\n{}{copy}\n\nWindows then writes to it, also on its own: just mounting an NTFS volume can destroy deleted files on it. Never do this to a disk you want to recover files from. It lasts until restart.", disk_line(d)), "Allow writing") {
             return;
         }
         let done = ops::allow_writing(number as u32, d["instance"].as_str().unwrap_or(""));

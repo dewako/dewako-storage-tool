@@ -275,6 +275,9 @@ pub(crate) fn with_new_ids(layout: &[u8], fresh: &mut dyn FnMut() -> [u8; 16]) -
 pub fn bring_online(disk_number: u32, windows_id: &str, new_id: bool) -> Result<(), String> {
     // Online without the read-only attribute lets Windows mount, and so write to, the disk.
     disks::write_allowed(disk_number)?;
+    if !new_id && crate::environment::is_winpe() && disks::online_twin(disk_number) {
+        return Err("Another online disk has the same disk ID. Press Refresh and try again.".into());
+    }
     let disk = open_disk(disk_number)?;
     let layout = read_layout(&disk)?;
     if layout.len() < HEAD || le32(&layout, 0) > 1 {

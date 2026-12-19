@@ -1924,7 +1924,7 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
     drop(locks);
     let _ = crate::disks::reread(&dev.file);
     if whole {
-        let online = crate::disks::set_offline(&dev.file, false).is_ok();
+        let online = !crate::disks::must_stay_offline(req.target) && crate::disks::set_offline(&dev.file, false).is_ok();
         let _ = crate::disks::reread(&dev.file);
         if !online {
             note("Windows kept the destination offline (another disk may have the same ID). Bring it online in Disk Management.");

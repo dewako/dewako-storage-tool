@@ -210,7 +210,11 @@ fn main() {
                 fail("Not confirmed. Nothing was changed.");
             }
             app_lib::ops::allow_writing(disk, &instance).unwrap_or_else(|e| fail(e));
-            println!("Disk {disk} is writable until restart.");
+            if app_lib::ops::layout().as_array().into_iter().flatten().any(|d| d["number"] == disk && d["offline"] == true) {
+                println!("Writing to disk {disk} is allowed until restart. It stays offline (same disk ID as another disk): bring it online in the recovery window.");
+            } else {
+                println!("Disk {disk} is writable until restart.");
+            }
         }
         "info" => info(args.get(1).unwrap_or_else(|| usage())),
         "verify" => {

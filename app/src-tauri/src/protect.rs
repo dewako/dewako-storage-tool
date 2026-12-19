@@ -21,12 +21,16 @@ pub trait DiskControl {
     fn state(&mut self) -> Option<State>;
     fn set_offline(&mut self, on: bool) -> io::Result<()>;
     fn set_readonly(&mut self, on: bool) -> io::Result<()>;
+    /// Whether this disk must stay offline because another one has its disk ID.
+    fn held(&mut self) -> bool;
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Protection {
     /// Online and confirmed write-protected.
     Protected,
+    /// Offline because another connected disk has the same disk ID.
+    Duplicate,
     /// The person allowed writing to it.
     Allowed,
     /// Could not be confirmed, so it was left offline: nothing on it can be mounted.
@@ -41,6 +45,13 @@ pub fn protect(disk: &mut dyn DiskControl, allowed: &HashSet<String>) -> Option<
     if now.id.as_ref().is_some_and(|id| allowed.contains(id)) {
         return Some(Protection::Allowed);
     }
+    // Online while protected, Windows cannot give a copy an ID of its own and shows it
+    // with no size and no partitions. So it stays offline, where it can still be read.
+    if disk.held() {
+        let offline = now.offline || disk.set_offline(true).is_ok();
+        let _ = now.readonly || disk.set_readonly(true).is_ok();
+        return Some(if offline { Protection::Duplicate } else { Protection::Unprotected });
+    }
     if now.readonly && !now.offline {
         return Some(Protection::Protected);
     }
@@ -54,6 +65,31 @@ pub fn protect(disk: &mut dyn DiskControl, allowed: &HashSet<String>) -> Option<
         return Some(if disk.set_offline(true).is_ok() { Protection::Offline } else { Protection::Unprotected });
     }
     Some(if offline { Protection::Offline } else { Protection::Unprotected })
+}
+
+/// What decides whether two disks are taken for the same one.
+pub struct Table {
+    pub number: u32,
+    /// Partition style and disk ID (GPT GUID or MBR signature); None if it cannot be
+    /// read. Serial numbers and sizes play no part: Windows goes by this ID alone.
+    pub id: Option<(&'static str, String)>,
+    pub offline: bool,
+}
+
+/// Whether the disk `me` stays offline. Of the disks sharing an ID, one that is already
+/// online keeps its place; if none is, the lowest number goes first. The answer does not
+/// change while another program has a disk offline for a moment. A disk whose ID cannot
+/// be read is held: it might be a copy.
+pub fn held_for_twin(me: &Table, others: &[Table]) -> bool {
+    let Some((style, id)) = &me.id else { return me.offline };
+    // A blank or uninitialised disk has no ID to clash with.
+    if id.is_empty() || id == "0" {
+        return false;
+    }
+    others
+        .iter()
+        .filter(|o| o.number != me.number && o.id.as_ref().is_some_and(|(s, i)| s == style && i.eq_ignore_ascii_case(id)))
+        .any(|o| if me.offline { !o.offline || o.number < me.number } else { !o.offline && o.number < me.number })
 }
 
 /// What an allowance is recorded as: the device object Windows made when this disk
@@ -180,6 +216,7 @@ mod tests {
         fail_readonly: bool,
         ignores_readonly: bool,
         missing: bool,
+        held: bool,
         id: Option<String>,
     }
 
@@ -194,6 +231,10 @@ mod tests {
             self.offline = on;
             Ok(())
         }
+        fn held(&mut self) -> bool {
+            self.held
+        }
+
         fn set_readonly(&mut self, on: bool) -> io::Result<()> {
             if self.fail_readonly {
                 return Err(io::Error::other("not supported"));
@@ -208,6 +249,82 @@ mod tests {
     fn run(mut disk: Fake) -> (Option<Protection>, bool, bool) {
         let p = protect(&mut disk, &HashSet::new());
         (p, disk.offline, disk.readonly)
+    }
+
+    #[test]
+    fn a_held_copy_ends_offline_and_read_only_and_is_never_brought_online() {
+        for (offline, readonly) in [(true, false), (true, true), (false, false), (false, true)] {
+            let disk = Fake { offline, readonly, held: true, fail_online: true, ..Fake::default() };
+            assert_eq!(run(disk), (Some(Protection::Duplicate), true, true), "offline {offline}, read-only {readonly}");
+        }
+        // Refusing to go offline is reported, not taken for held.
+        let stuck = Fake { held: true, fail_offline: true, ..Fake::default() };
+        assert_eq!(run(stuck).0, Some(Protection::Unprotected));
+    }
+
+    #[test]
+    fn an_allowed_copy_is_left_offline_and_the_allowance_is_its_own() {
+        let mut copy = Fake { offline: true, held: true, id: Some("copy".into()), ..Fake::default() };
+        assert_eq!(protect(&mut copy, &HashSet::from(["copy".to_string()])), Some(Protection::Allowed));
+        assert!(copy.offline && !copy.readonly, "nothing was touched");
+        // Its twin has another device, so another identity: the allowance does not carry.
+        let mut other = Fake { offline: true, held: true, id: Some("original".into()), ..Fake::default() };
+        assert_eq!(protect(&mut other, &HashSet::from(["copy".to_string()])), Some(Protection::Duplicate));
+    }
+
+    const GPT_A: &str = "{8b26af0b-d813-4a72-aee1-58ddb2e1bf4b}";
+
+    fn table(number: u32, style: &'static str, id: &str, offline: bool) -> Table {
+        Table { number, id: Some((style, id.to_string())), offline }
+    }
+
+    /// Processes disks in number order, as `mount_read_only` does, and returns which
+    /// stayed offline.
+    fn start_up(mut disks: Vec<Table>) -> Vec<u32> {
+        for i in 0..disks.len() {
+            let held = held_for_twin(&disks[i], &disks);
+            disks[i].offline = held;
+        }
+        disks.iter().filter(|d| d.offline).map(|d| d.number).collect()
+    }
+
+    #[test]
+    fn of_disks_sharing_an_id_only_one_comes_online() {
+        assert_eq!(start_up(vec![table(1, "GPT", GPT_A, true), table(2, "GPT", &GPT_A.to_uppercase(), true)]), [2]);
+        assert_eq!(start_up(vec![table(0, "MBR", "1234567", true), table(3, "MBR", "1234567", true)]), [3]);
+        assert_eq!(start_up(vec![table(1, "GPT", GPT_A, true), table(2, "GPT", GPT_A, true), table(3, "GPT", GPT_A, true)]), [2, 3]);
+        // Different IDs, or the same digits in another style, are not copies.
+        assert_eq!(start_up(vec![table(1, "MBR", "1", true), table(2, "MBR", "2", true), table(3, "GPT", "1", true)]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn blank_disks_of_one_size_and_no_serial_are_not_copies_of_each_other() {
+        // Serial and size are not part of the comparison; uninitialised disks have no ID.
+        let blank = |n| table(n, "RAW", "", true);
+        let unsigned = |n| table(n, "MBR", "0", true);
+        assert_eq!(start_up(vec![blank(1), blank(2), unsigned(3), unsigned(4)]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_disk_number_taken_over_by_a_copy_does_not_displace_the_online_disk() {
+        // Disk 2 is online; a copy arrives under the lower, freed number 1.
+        let both = [table(2, "GPT", GPT_A, false), table(1, "GPT", GPT_A, true)];
+        assert!(held_for_twin(&both[1], &both));
+        assert!(!held_for_twin(&both[0], &both));
+    }
+
+    #[test]
+    fn replacing_or_removing_a_disk_releases_or_holds_by_what_is_there_now() {
+        // The original is pulled: the held copy is alone and may come online.
+        assert_eq!(start_up(vec![table(2, "GPT", GPT_A, true)]), Vec::<u32>::new());
+        // While another program has the first disk offline for a moment, the second
+        // still waits behind it.
+        let moment = [table(1, "GPT", GPT_A, true), table(2, "GPT", GPT_A, true)];
+        assert!(held_for_twin(&moment[1], &moment));
+        assert!(!held_for_twin(&moment[0], &moment));
+        // A table that cannot be read leaves an offline disk where it is.
+        let unread = Table { number: 1, id: None, offline: true };
+        assert!(held_for_twin(&unread, &[]));
     }
 
     #[test]

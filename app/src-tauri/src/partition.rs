@@ -110,6 +110,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         return Err("This disk holds Windows, so that is not offered for it.".into());
     }
     if disk["readonly"].as_bool() != Some(false) {
+        if disk["offline"] == true && !disk["duplicate_of"].is_null() {
+            return Err(offline_reason(disk) + " Allow writing to it first (Disks page) to bring it online.");
+        }
         return Err("This disk is read-only.".into());
     }
     if let Some(reason) = disk["managed"].as_str().filter(|r| !r.is_empty()) {
@@ -334,7 +337,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
 /// Why Windows keeps the disk offline, in plain words.
 fn offline_reason(disk: &Value) -> String {
     match disk["duplicate_of"].as_u64() {
-        Some(n) => format!("Windows keeps this disk offline because it has the same disk ID as disk {n}: it is an exact copy of it."),
+        Some(n) => format!("This disk is kept offline because it has the same disk ID as disk {n}."),
         None => "Windows keeps this disk offline.".into(),
     }
 }

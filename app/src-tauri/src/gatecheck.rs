@@ -81,7 +81,7 @@ fn refused(n: u32, what: &str, call: impl FnOnce() -> Result<String, String>) {
     println!("{what}: {result:?}");
     println!("  before {before}\n  after  {after}\n  identical={}", before == after);
     let why = result.expect_err("must be refused");
-    assert!(why.contains("write-protected") || why.contains("read-only"), "refused for another reason: {why}");
+    assert!(why.contains("write-protected") || why.contains("read-only") || why.contains("Allow writing to it first"), "refused for another reason: {why}");
     assert_eq!(before, after, "a refused operation changed the disk");
 }
 
@@ -157,6 +157,8 @@ fn step() {
             disks().iter().for_each(show);
         }
         "list" => disks().iter().for_each(show),
+        // What Windows answers for every disk, query by query.
+        "probe" => crate::disks::probe(),
         "hash" => println!("hash {}", hash(number(&disk()))),
         "allow" => {
             let d = disk();
