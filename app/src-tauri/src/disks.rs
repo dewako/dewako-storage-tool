@@ -762,7 +762,10 @@ fn read_disk(number: u32) -> Option<Facts> {
     let facts = decode(&descriptor, &geometry, layout.as_deref(), writable, seek);
     let device = sys::device_object(&format!("PhysicalDrive{number}"));
     let identity = crate::protect::identity(device.as_deref(), changes, &facts.serial, facts.size);
-    Some(Facts { offline, protected: crate::protect::confirmed_readonly(attributes, asked), identity, ..facts })
+    // Just after a disk comes online write-protected, the writability query can still say
+    // yes. What Windows confirmed counts, so the engine's read-only checks see it too.
+    let protected = crate::protect::confirmed_readonly(attributes, asked);
+    Some(Facts { offline, protected, readonly: facts.readonly || protected, identity, ..facts })
 }
 
 /// Where a volume lives: (disk, starting offset) for each piece of it.
