@@ -142,6 +142,21 @@ pub fn volume_state(query: Result<u32, i32>) -> VolumeState {
     }
 }
 
+/// Whether the recovery environment treats a disk as read-only until the person allows
+/// writing to it. Unlike `unprotected` this includes a disk left offline: offline stops
+/// volumes mounting, but raw writes and "bring it online" would still go through.
+pub fn needs_allowance(winpe: bool, slow: bool, protected: bool, allowed: bool) -> bool {
+    winpe && !allowed && (slow || !protected)
+}
+
+/// The disks whose volumes must not be opened: those not known to be safe, and any disk
+/// that volumes say they live on but that answered nothing at all.
+pub fn closed_set(disks: &[(u32, bool)], volume_disks: impl IntoIterator<Item = u32>) -> HashSet<u32> {
+    let mut closed: HashSet<u32> = disks.iter().filter(|d| d.1).map(|d| d.0).collect();
+    closed.extend(volume_disks.into_iter().filter(|n| !disks.iter().any(|d| d.0 == *n)));
+    closed
+}
+
 /// Whether a volume may be opened. `disks` are those it lives on (none if Windows does
 /// not say), `closed` the disks that are not safe, `optical` whether it is a CD or DVD.
 pub fn may_open(disks: &[u32], closed: &HashSet<u32>, optical: bool) -> bool {
@@ -356,6 +371,24 @@ mod tests {
         assert_eq!(set[24..], [0; 16]);
         let clear = attribute_request(OFFLINE, false);
         assert_eq!((&clear[8..16], &clear[16..24]), (&0u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
+    }
+
+    #[test]
+    fn an_offline_or_unconfirmed_disk_is_read_only_until_allowed() {
+        // winpe, slow, protected, allowed
+        assert!(needs_allowance(true, false, false, false), "offline or online, not confirmed protected");
+        assert!(needs_allowance(true, true, true, false), "a disk that did not answer counts as unconfirmed");
+        assert!(!needs_allowance(true, false, true, false), "confirmed protected: already read-only by the kernel");
+        assert!(!needs_allowance(true, false, false, true), "allowed");
+        assert!(!needs_allowance(false, true, false, false), "not the recovery environment");
+    }
+
+    #[test]
+    fn a_disk_that_answered_nothing_closes_the_volumes_that_name_it() {
+        let closed = closed_set(&[(0, false), (1, true)], [0, 1, 7, 7]);
+        assert_eq!(closed, HashSet::from([1, 7]));
+        assert!(!may_open(&[7], &closed, false));
+        assert!(may_open(&[0], &closed, false));
     }
 
     #[test]

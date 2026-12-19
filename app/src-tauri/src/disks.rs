@@ -850,7 +850,8 @@ fn scan() -> Scan {
     // environment, only volumes of write-protected or allowed disks are kept.
     let (mut volumes, mut hidden) = (volumes, Vec::new());
     if crate::environment::is_winpe() {
-        let closed: std::collections::HashSet<u32> = disks.iter().filter(|(_, f)| f.as_ref().is_none_or(unprotected)).map(|(n, _)| *n).collect();
+        let flags: Vec<(u32, bool)> = disks.iter().map(|(n, f)| (*n, f.as_ref().is_none_or(unprotected))).collect();
+        let closed = crate::protect::closed_set(&flags, volumes.iter().flat_map(|v| v.extents.iter().map(|e| e.0)));
         volumes.retain(|v| {
             let on: Vec<u32> = v.extents.iter().map(|e| e.0).collect();
             let name = sys::wide(&v.path);
@@ -980,7 +981,33 @@ fn unprotected(f: &Facts) -> bool {
 /// Whether a disk is shown as read-only. An unprotected disk in the recovery environment
 /// is, so that nothing offers to write to it.
 fn shown_readonly(f: &Facts) -> bool {
-    f.readonly || (crate::environment::is_winpe() && unprotected(f))
+    f.readonly || crate::protect::needs_allowance(crate::environment::is_winpe(), f.slow, f.protected, allowed(f))
+}
+
+fn allowed(f: &Facts) -> bool {
+    f.identity.as_ref().is_some_and(|id| crate::protect::allowed().contains(id))
+}
+
+/// Only Windows has the recovery environment.
+#[cfg(not(windows))]
+pub(crate) fn write_allowed(_number: u32) -> Result<(), String> {
+    Ok(())
+}
+
+/// Before any raw write to a disk in the recovery environment: the person must have
+/// allowed writing to this very device. The kernel's read-only attribute is the second
+/// line; a disk left offline has none.
+#[cfg(windows)]
+pub(crate) fn write_allowed(number: u32) -> Result<(), String> {
+    if !crate::environment::is_winpe() {
+        return Ok(());
+    }
+    let facts = read_disk(number).ok_or(format!("Disk {number} did not answer, so it is not written."))?;
+    if allowed(&facts) {
+        Ok(())
+    } else {
+        Err(format!("Disk {number} is write-protected. Allow writing to it first (Disks page), then try again."))
+    }
 }
 
 pub fn list() -> Value {
