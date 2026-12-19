@@ -273,6 +273,11 @@ pub(crate) fn with_new_ids(layout: &[u8], fresh: &mut dyn FnMut() -> [u8; 16]) -
 /// drive letter get one.
 #[cfg(windows)]
 pub fn bring_online(disk_number: u32, windows_id: &str, new_id: bool) -> Result<(), String> {
+    // Online without the read-only attribute lets Windows mount, and so write to, the disk.
+    disks::write_allowed(disk_number)?;
+    if !new_id && crate::environment::is_winpe() && disks::online_twin(disk_number) {
+        return Err("Another online disk has the same disk ID. Press Refresh and try again.".into());
+    }
     let disk = open_disk(disk_number)?;
     let layout = read_layout(&disk)?;
     if layout.len() < HEAD || le32(&layout, 0) > 1 {
@@ -590,6 +595,7 @@ pub fn exfat_rollback(id: &str) -> Result<String, String> {
     if layout_id(&layout) != undo.disk_id {
         return Err(format!("Disk {} is not the disk this record was made on. Connect that disk and try again.", undo.disk));
     }
+    disks::write_allowed(undo.disk)?;
     let sector = sector_size(&disk)?;
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).map_err(|e| format!("Could not read the disk size: {e}"))?;
     let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);

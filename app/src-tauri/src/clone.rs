@@ -565,7 +565,10 @@ pub fn start_clone(
     } else {
         (None, String::new())
     };
-    let freeze = if pair.freeze { Some(open_disk(source, "source")?) } else { None };
+    // In the recovery environment a source that is already offline stays so afterwards:
+    // it may be a held copy, which must not come online.
+    let held = crate::environment::is_winpe() && crate::disks::is_offline(source);
+    let freeze = if pair.freeze && !held { Some(open_disk(source, "source")?) } else { None };
     if let Some(disk) = &freeze {
         flush_volumes(source);
         take_offline(disk, "source")?;
@@ -752,7 +755,8 @@ pub fn start_clone(
         if let Some(disk) = &freeze {
             bring_online(disk);
         }
-        let online = bring_online(&dst);
+        let _ = crate::disks::reread(&dst);
+        let online = !crate::disks::must_stay_offline(target) && bring_online(&dst);
         let finished = result.as_ref().is_ok_and(|m| m.starts_with("Finished."));
         let mut entry = journal.into_inner();
         entry.target_table = table_id(&dst);

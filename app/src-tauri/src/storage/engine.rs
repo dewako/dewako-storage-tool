@@ -750,6 +750,10 @@ fn recover(mut rec: Record, action: &str) -> Result<String, String> {
     }
     let (n, _, _) = locate(&rec).ok_or("The disk is not connected.")?;
     rec.disk.number = n;
+    // Resuming or restoring writes the disk; only looking and closing the record do not.
+    if !matches!(action, "verify" | "dismiss") {
+        crate::disks::write_allowed(n)?;
+    }
     match action {
         "verify" => {
             verify(&rec)?;

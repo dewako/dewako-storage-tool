@@ -77,6 +77,8 @@ param(
     [switch]$HostStorageDrivers,
     [string]$WebView2Runtime,
     [switch]$NoDiagnostics,
+    # Where the prebuilt diagnostic programs are; each must match desktop-tools.sha256.
+    [string]$ToolsDir,
     [switch]$Network,
     [switch]$DebugLog,
     [ValidateSet('max', 'fast', 'none')][string]$Compression = 'max',
@@ -158,7 +160,8 @@ if (-not $SkipBuild) {
     Push-Location $winpe
     try {
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
-        Run 'cargo' @('build', '--release')
+        # --locked: exactly the dependency versions committed in Cargo.lock.
+        Run 'cargo' @('build', '--release', '--locked')
     } finally { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue; Pop-Location }
 }
 $programs = [ordered]@{
@@ -168,7 +171,7 @@ $programs = [ordered]@{
 }
 foreach ($p in $programs.GetEnumerator()) { if (-not (Test-Path $p.Value)) { Fail "$($p.Value) is missing: build it first (or leave out -SkipBuild)." } }
 
-$toolsDir = Join-Path $repo 'Desktop Tools'
+if (-not $ToolsDir) { $ToolsDir = Join-Path $repo 'Desktop Tools' }
 $tools = [ordered]@{
     'PC Info'       = 'DewakoPCInfo.exe'
     'Screen Test'   = 'DewakoScreenTester.exe'
@@ -177,7 +180,17 @@ $tools = [ordered]@{
     'Sound Test'    = 'Dewako Audio Test.exe'
 }
 if (-not $NoDiagnostics) {
-    foreach ($t in $tools.GetEnumerator()) { if (-not (Test-Path (Join-Path $toolsDir $t.Value))) { Fail "Desktop Tools\$($t.Value) ($($t.Key)) is missing." } }
+    # These are prebuilt and not in the repository, so only the exact files listed there go in.
+    $pinned = @{}
+    foreach ($line in Get-Content (Join-Path $PSScriptRoot 'desktop-tools.sha256')) {
+        if ($line -match '^([0-9A-Fa-f]{64})  (.+)$') { $pinned[$Matches[2]] = $Matches[1] }
+    }
+    foreach ($t in $tools.GetEnumerator()) {
+        $file = Join-Path $ToolsDir $t.Value
+        if (-not (Test-Path $file)) { Fail "$file ($($t.Key)) is missing." }
+        if (-not $pinned[$t.Value]) { Fail "$($t.Value) has no hash in recovery\desktop-tools.sha256." }
+        if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $pinned[$t.Value]) { Fail "$file is not the program listed in recovery\desktop-tools.sha256." }
+    }
 }
 
 # ============================================================ 3. copype
@@ -266,7 +279,7 @@ try {
     if (-not $NoDiagnostics) {
         $td = New-Item -ItemType Directory -Force (Join-Path $suite 'Tools')
         foreach ($t in $tools.GetEnumerator()) {
-            $src = Join-Path $toolsDir $t.Value
+            $src = Join-Path $ToolsDir $t.Value
             $dst = Join-Path $td $t.Value
             Copy-Item $src $dst
             if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) { throw "$($t.Value) changed while copying." }
@@ -281,6 +294,23 @@ try {
     (Get-Content (Join-Path $PSScriptRoot 'winpe\Unattend.xml') -Raw).Replace('{{NETWORK}}', $net) | Set-Content $unattend -Encoding UTF8
     $startnet = (Get-Content (Join-Path $PSScriptRoot 'winpe\startnet.cmd') -Raw).Replace("`r`n", "`n").Replace("`n", "`r`n").Replace('{{VERSION}}', $version).Replace('{{DEBUG}}', $(if ($DebugLog) { '1' } else { '0' }))
     Set-Content -Path (Join-Path $mount 'Windows\System32\startnet.cmd') -Value $startnet -Encoding ASCII
+
+    # --- source protection: Windows PE mounts every NTFS volume read-write at start and
+    # NTFS then writes its own records into free space, destroying deleted files. With the
+    # SAN policy "offline all" the disks stay offline until the suite brings each one
+    # online write protected. Removable media (USB sticks, cards) are not covered by it.
+    Step 'Setting the disk policy: every disk starts offline'
+    reg.exe load HKLM\DewakoPE (Join-Path $mount 'Windows\System32\config\SYSTEM') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The image registry could not be opened.' }
+    try {
+        $key = 'HKLM\DewakoPE\ControlSet001\Services\partmgr\Parameters'
+        reg.exe add $key /v SanPolicy /t REG_DWORD /d 3 /f | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not ((reg.exe query $key /v SanPolicy) -match '0x3')) { throw 'The disk policy was not set.' }
+    } finally {
+        [gc]::Collect(); Start-Sleep -Seconds 1
+        reg.exe unload HKLM\DewakoPE | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'The image registry could not be closed.' }
 
     # --- wallpaper
     $wall = Join-Path $mount 'Windows\System32\winpe.jpg'
@@ -351,7 +381,7 @@ if ($WebView2Runtime) {
 }
 $hashes = [ordered]@{}
 foreach ($p in $programs.GetEnumerator()) { $hashes[$p.Key] = (Get-FileHash $p.Value -Algorithm SHA256).Hash }
-if (-not $NoDiagnostics) { foreach ($t in $tools.GetEnumerator()) { $hashes["Tools\$($t.Value)"] = (Get-FileHash (Join-Path $toolsDir $t.Value) -Algorithm SHA256).Hash } }
+if (-not $NoDiagnostics) { foreach ($t in $tools.GetEnumerator()) { $hashes["Tools\$($t.Value)"] = (Get-FileHash (Join-Path $ToolsDir $t.Value) -Algorithm SHA256).Hash } }
 $git = (git -C $repo rev-parse --short HEAD 2>$null)
 $dirty = [bool](git -C $repo status --porcelain 2>$null)
 $info = [ordered]@{

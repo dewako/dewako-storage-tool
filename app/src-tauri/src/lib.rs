@@ -6,6 +6,7 @@ mod pdfreport;
 mod clone;
 mod bootfix;
 mod disks;
+mod protect;
 mod details;
 mod native;
 mod fsformat;
@@ -16,6 +17,8 @@ mod fastcopy;
 mod diskio;
 #[cfg(windows)]
 mod overlapped;
+#[cfg(all(test, windows))]
+mod gatecheck;
 #[cfg(all(test, windows))]
 mod iobench;
 #[cfg(all(test, windows))]
@@ -135,6 +138,39 @@ pub mod ops {
     /// "resume" (runs on its own thread), "verify", "restore-entry" or "dismiss".
     pub fn operation_recover(id: String, action: String) -> Result<String, String> {
         crate::storage::engine::operation_recover(id, action)
+    }
+
+    /// In the recovery environment, brings the disks it started offline online write
+    /// protected. Does nothing elsewhere. Returns what could not be done.
+    pub fn mount_read_only() -> Vec<String> {
+        #[cfg(windows)]
+        if crate::environment::is_winpe() {
+            let problems = crate::disks::mount_read_only();
+            // Volumes and their letters appear a moment after the disk does.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return problems;
+        }
+        Vec::new()
+    }
+
+    /// Drive letters that must not be opened: their disk is not confirmed write-protected.
+    pub fn hidden_letters() -> Vec<String> {
+        #[cfg(windows)]
+        return crate::disks::hidden_letters();
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
+    /// Removes a disk's write protection until restart. Ask the person first, about the
+    /// device whose layout "instance" is passed here.
+    pub fn allow_writing(disk: u32, instance: &str) -> Result<(), String> {
+        #[cfg(windows)]
+        return crate::disks::allow_writing(disk, instance);
+        #[cfg(not(windows))]
+        {
+            let _ = (disk, instance);
+            Err("Only Windows is supported so far.".into())
+        }
     }
 
     /// Deleted files the file table of volume `letter` still names: {files: [{id, folder,
