@@ -103,6 +103,13 @@ pub fn identity(device: Option<&str>, media_changes: Option<u32>, serial: &str, 
     Some(Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The write gate's decision. Outside the recovery environment Windows is in charge;
+/// inside it only the very device the person allowed is written, and a device that
+/// cannot be identified never.
+pub fn may_write(winpe: bool, identity: Option<&str>, allowed: &HashSet<String>) -> bool {
+    !winpe || identity.is_some_and(|id| allowed.contains(id))
+}
+
 /// Kept on the RAM disk: shared by the suite's programs and gone at restart. One empty
 /// file for each allowance, named by it, so programs writing at once cannot lose one.
 fn store() -> PathBuf {
@@ -506,6 +513,20 @@ mod tests {
         assert_eq!(closed, HashSet::from([1, 7]));
         assert!(!may_open(&[7], &closed, false));
         assert!(may_open(&[0], &closed, false));
+    }
+
+    #[test]
+    fn only_the_very_device_that_was_allowed_may_be_written() {
+        let original = identity(Some(r"\Device\Harddisk2\DR5"), Some(1), "S1", 500).unwrap();
+        let allowed = HashSet::from([original.clone()]);
+        assert!(may_write(true, Some(&original), &allowed));
+        // A replacement with the same number, serial, size and even content has another
+        // device object; so has the same disk plugged in again.
+        for device in [r"\Device\Harddisk2\DR6", r"\Device\Harddisk3\DR7"] {
+            assert!(!may_write(true, identity(Some(device), Some(1), "S1", 500).as_deref(), &allowed));
+        }
+        assert!(!may_write(true, None, &allowed), "not identifiable");
+        assert!(may_write(false, None, &HashSet::new()), "installed Windows is not gated here");
     }
 
     #[test]

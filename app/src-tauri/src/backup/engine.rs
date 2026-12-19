@@ -916,6 +916,9 @@ pub fn backup_start(request: BackupRequest) -> Result<String, String> {
         return Err("Choose a folder for the restore test's temporary virtual disk.".into());
     }
     let path = PathBuf::from(&request.destination);
+    if let Some(folder) = path.parent() {
+        crate::disks::authorize_path(&folder.to_string_lossy())?;
+    }
     let title = format!("Backup to {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let mut stored = request.clone();
     stored.password = None;
@@ -2020,6 +2023,7 @@ fn stage_fit(a: &mut Archive, m: &Manifest, idx: &[IndexEntry], f: &restore::Fit
     v.detach()?;
     v.attach(false, false)?;
     let n = v.number()?;
+    crate::disks::allow_own_disk(n)?;
     let mut volume = String::new();
     for _ in 0..80 {
         if let Ok(d) = layout_disk(n) {

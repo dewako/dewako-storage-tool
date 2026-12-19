@@ -220,7 +220,7 @@ fn step() {
             let d = disk();
             let n = number(&d);
             let offset = first_data_partition(&d)["offset"].as_u64().unwrap();
-            let handle = crate::native::open_disk(n).unwrap();
+            let handle = crate::native::open_layout(n).unwrap();
             kill_when("format-child", || {
                 let Ok(layout) = crate::native::read_layout(&handle) else { return false };
                 let count = crate::native::le32(&layout, 4) as usize;
@@ -298,7 +298,7 @@ fn step() {
             // a rollback has something to put back.
             let d = disk();
             let offset = first_data_partition(&d)["offset"].as_u64().unwrap();
-            let handle = crate::native::open_disk(number(&d)).unwrap();
+            let handle = crate::native::open_layout(number(&d)).unwrap();
             let boot = || {
                 let mut sector = vec![0u8; 8192];
                 let start = (sector.as_ptr() as usize).wrapping_neg() % 4096;

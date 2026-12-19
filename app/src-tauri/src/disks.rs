@@ -347,13 +347,43 @@ pub(crate) mod sys {
         crate::protect::volume_state(query)
     }
 
-    /// The device object behind a name such as PhysicalDrive1.
-    pub fn device_object(name: &str) -> Option<String> {
-        let name = wide(name);
-        let mut target = [0u16; 260];
+    /// The kernel name of what a handle is open on: for a disk, the device object
+    /// Windows made when it arrived (`\Device\Harddisk5\DR351`). Asked of the handle,
+    /// so it cannot answer for a disk that took over the number.
+    pub fn handle_name(file: &File) -> Option<String> {
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQueryObject(handle: *mut c_void, class: u32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
+        }
+        // ObjectNameInformation: a UNICODE_STRING (length, maximum, pointer) and its text.
+        let mut buffer = [0u64; 256];
+        let mut returned = 0u32;
+        // SAFETY: the buffer is 8-byte aligned and passed with its size in bytes.
+        let status = unsafe {
+            NtQueryObject(file.as_raw_handle().cast(), 1, buffer.as_mut_ptr().cast(), std::mem::size_of_val(&buffer) as u32, &mut returned)
+        };
+        let length = (buffer[0] & 0xFFFF) as usize / 2;
+        if status != 0 || length == 0 {
+            return None;
+        }
+        let at = buffer[1] as *const u16;
+        // SAFETY: on success the string's pointer and length lie inside `buffer`.
+        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(at, length) }))
+    }
+
+    /// The mount point of the volume `path` is on, such as `D:\` or a volume name.
+    pub fn volume_root(path: &str) -> Option<String> {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetVolumePathNameW(file: *const u16, root: *mut u16, length: u32) -> i32;
+        }
+        if path.starts_with(r"\\?\Volume{") {
+            return Some(path.to_string());
+        }
+        let mut root = [0u16; 260];
+        let name = wide(path);
         // SAFETY: a NUL-terminated name; the buffer is passed with its length.
-        let n = unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
-        (n != 0).then(|| text(&target)).filter(|t| !t.is_empty())
+        (unsafe { GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) } != 0).then(|| text(&root)).filter(|r| !r.is_empty())
     }
 
     pub fn set_label(root: &str, label: &str) -> std::io::Result<()> {
@@ -763,8 +793,7 @@ fn read_disk(number: u32) -> Option<Facts> {
         .filter(|r| r.len() > 8)
         .map(|r| r[8] != 0);
     let facts = decode(&descriptor, &geometry, layout.as_deref(), writable, seek);
-    let device = sys::device_object(&format!("PhysicalDrive{number}"));
-    let identity = crate::protect::identity(device.as_deref(), changes, &facts.serial, facts.size);
+    let identity = crate::protect::identity(sys::handle_name(&disk).as_deref(), changes, &facts.serial, facts.size);
     // Just after a disk comes online write-protected, the writability query can still say
     // yes. What Windows confirmed counts, so the engine's read-only checks see it too.
     let protected = crate::protect::confirmed_readonly(attributes, asked);
@@ -991,26 +1020,123 @@ fn allowed(f: &Facts) -> bool {
     f.identity.as_ref().is_some_and(|id| crate::protect::allowed().contains(id))
 }
 
-/// Only Windows has the recovery environment.
-#[cfg(not(windows))]
-pub(crate) fn write_allowed(_number: u32) -> Result<(), String> {
-    Ok(())
+/// For the replacement tests: waits before a handle that writes is opened, after the
+/// operation has already looked at the disk, so the disk can be swapped in between.
+#[cfg(all(test, windows))]
+pub(crate) fn test_pause() {
+    if let Some(seconds) = std::env::var("GATE_PAUSE").ok().and_then(|s| s.parse().ok()) {
+        println!("pausing {seconds} s before opening the disk for writing");
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+    }
 }
 
-/// Before any raw write to a disk in the recovery environment: the person must have
-/// allowed writing to this very device. The kernel's read-only attribute is the second
-/// line; a disk left offline has none.
+#[cfg(windows)]
+const BUS_FILE_BACKED_VIRTUAL: u32 = 15;
+
+/// The allowance identity of the disk a handle is open on, asked entirely of that handle.
+#[cfg(windows)]
+fn handle_identity(disk: &File) -> Option<String> {
+    let changes = sys::ioctl(disk, IOCTL_STORAGE_CHECK_VERIFY2, &[], 4).ok().filter(|c| c.len() >= 4).map(|c| le32(&c, 0));
+    let descriptor = sys::ioctl(disk, IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 1024).ok()?;
+    let geometry = sys::ioctl(disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).ok()?;
+    let serial = text_at(&descriptor, le32(&descriptor, 24));
+    crate::protect::identity(sys::handle_name(disk).as_deref(), changes, &serial, le64(&geometry, 24))
+}
+
+/// The backend's write gate. In the recovery environment the person must have allowed
+/// writing to the very device `disk` is open on. A handle stays on its device: if that
+/// disk is pulled, writing fails; it never reaches whatever took the number. Whether the
+/// disk is offline or read-only plays no part: an offline disk accepts raw writes.
+#[cfg(windows)]
+pub(crate) fn authorize(disk: &File, number: u32) -> Result<(), String> {
+    let id = if crate::environment::is_winpe() { handle_identity(disk) } else { None };
+    if crate::protect::may_write(crate::environment::is_winpe(), id.as_deref(), &crate::protect::allowed()) {
+        Ok(())
+    } else {
+        Err(format!("Disk {number} is write-protected. Allow writing to it first (Disks page), then try again."))
+    }
+}
+
+/// Opens a disk only to ask whether it may be written, for an early and clear refusal.
+/// Every handle that writes is authorized again where it is opened.
 #[cfg(windows)]
 pub(crate) fn write_allowed(number: u32) -> Result<(), String> {
     if !crate::environment::is_winpe() {
         return Ok(());
     }
-    let facts = read_disk(number).ok_or(format!("Disk {number} did not answer, so it is not written."))?;
-    if allowed(&facts) {
-        Ok(())
-    } else {
-        Err(format!("Disk {number} is write-protected. Allow writing to it first (Disks page), then try again."))
+    let disk = attribute_handle(number.into()).map_err(|e| format!("Disk {number} did not answer, so it is not written: {e}"))?;
+    authorize(&disk, number)
+}
+
+/// The same gate for what writes through a volume: every disk the volume says it is on.
+#[cfg(windows)]
+pub(crate) fn authorize_volume(volume: &File) -> Result<(), String> {
+    if !crate::environment::is_winpe() {
+        return Ok(());
     }
+    let extents = sys::ioctl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 32)
+        .map_err(|e| format!("Windows would not say which disk this volume is on, so it is not written: {e}"))?;
+    let count = le32(&extents, 0) as usize;
+    if count == 0 {
+        return Err("This volume is on no disk, so it is not written.".into());
+    }
+    (0..count).try_for_each(|i| write_allowed(le32(&extents, 8 + 24 * i)))
+}
+
+/// Before a tool that takes only a name (a drive letter, a volume path, a folder) writes.
+/// The check is made through a handle on the volume there now; the tool then opens the
+/// name itself, so this cannot bind the tool to that device. A replacement disk that
+/// arrives in between is offline, with no volume or letter, until it is mounted read-only.
+#[cfg(windows)]
+pub(crate) fn authorize_path(path: &str) -> Result<(), String> {
+    if !crate::environment::is_winpe() {
+        return Ok(());
+    }
+    let root = sys::volume_root(path).ok_or(format!("Windows would not say which volume {path} is on, so it is not written."))?;
+    // A network share is no local disk.
+    if root.starts_with(r"\\") && !root.starts_with(r"\\?\") {
+        return Ok(());
+    }
+    let root = root.trim_end_matches('\\');
+    let device = if root.len() == 2 { format!(r"\\.\{root}") } else { root.to_string() };
+    let volume = sys::query_handle(&device).map_err(|e| format!("Could not open {root} to check it: {e}"))?;
+    authorize_volume(&volume)
+}
+
+/// Allows the virtual disk the app has just attached for its own scratch work.
+#[cfg(windows)]
+pub(crate) fn allow_own_disk(number: u32) -> Result<(), String> {
+    if !crate::environment::is_winpe() {
+        return Ok(());
+    }
+    let disk = attribute_handle(number.into()).map_err(|e| format!("Could not open the temporary virtual disk: {e}"))?;
+    if sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 1024).ok().map(|d| le32(&d, 28)) != Some(BUS_FILE_BACKED_VIRTUAL) {
+        return Err(format!("Disk {number} is not a virtual disk."));
+    }
+    let id = handle_identity(&disk).ok_or("The temporary virtual disk cannot be identified.")?;
+    crate::protect::allow(&id).map_err(|e| format!("Could not record the temporary virtual disk: {e}"))
+}
+
+/// Only Windows has the recovery environment.
+#[cfg(not(windows))]
+pub(crate) fn authorize(_: &File, _: u32) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn write_allowed(_: u32) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn authorize_volume(_: &File) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn authorize_path(_: &str) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn allow_own_disk(_: u32) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn list() -> Value {
@@ -1190,6 +1316,7 @@ pub fn lock_volume(path: &str, overwrite: bool) -> Result<File, String> {
 
 #[cfg(windows)]
 pub fn set_label(root: &str, label: &str) -> Result<(), String> {
+    authorize_path(root)?;
     let (root, label) = (root.to_string(), label.to_string());
     with_limit(format!("volume {root}"), move || sys::set_label(&root, &label))
         .ok_or("The volume did not answer.")?
@@ -1219,7 +1346,7 @@ fn set_attribute(disk: &File, attribute: u64, on: bool) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn attribute_handle(number: u64) -> std::io::Result<File> {
+pub(crate) fn attribute_handle(number: u64) -> std::io::Result<File> {
     std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\PhysicalDrive{number}"))
 }
 
@@ -1371,8 +1498,8 @@ pub fn allow_writing(number: u32, seen: &str) -> Result<(), String> {
     let other = || format!("Disk {number} is not the disk you were asked about: it was removed or replaced. Press Refresh and try again.");
     // Opened first: the handle stays on this device even if the number is taken over.
     let disk = attribute_handle(number.into()).map_err(fail)?;
-    let facts = read_disk(number).ok_or_else(other)?;
-    let id = facts.identity.ok_or(format!("Disk {number} cannot be identified reliably, so writing to it cannot be allowed."))?;
+    // Identified through the handle whose attributes are about to change.
+    let id = handle_identity(&disk).ok_or(format!("Disk {number} cannot be identified reliably, so writing to it cannot be allowed."))?;
     if id != seen {
         return Err(other());
     }

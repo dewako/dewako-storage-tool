@@ -507,6 +507,10 @@ fn apply(request: Request) -> Result<(), String> {
             .ok_or("The partition changed. Refresh and try again.")?;
         return crate::disks::set_label(volume, request.label.as_deref().unwrap_or(""));
     }
+    // The storage service takes a disk number, which nothing can hold to one device.
+    if crate::environment::is_winpe() {
+        return Err("This change goes through Windows' storage service, which cannot be tied to the disk you allowed, so it is not offered in the recovery environment.".into());
+    }
     // P_PART is cleared unless this request names a partition.
     let mut all = vec![("P_PART", String::new()), ("P_AT", String::new())];
     all.extend(env);
@@ -590,6 +594,7 @@ pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
         if disk["system"] != false || disk["readonly"] != false {
             return Err("This disk is protected, so nothing on it is repaired.".into());
         }
+        crate::disks::authorize_path(&format!(r"{letter}:\"))?;
         if crate::storage::engine::hibernated(part["volume"].as_str().unwrap_or("")) {
             return Err(crate::storage::planner::HIBERNATED.into());
         }
@@ -624,6 +629,9 @@ pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
 pub fn partition_tool(letter: String, tool: String) -> Result<String, String> {
     let layout = disk_layout()?;
     let command = tool_script(&letter, &tool, &layout)?;
+    if tool != "check" && crate::environment::is_winpe() {
+        return Err("That tool is not offered in the recovery environment.".into());
+    }
     if tool == "check" && !["NTFS", "ReFS"].contains(&fs_of(&letter, &layout).as_str()) {
         let mut command = std::process::Command::new("chkdsk.exe");
         command.arg(format!("{letter}:"));

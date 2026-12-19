@@ -405,14 +405,18 @@ pub(crate) fn finish<T: Read + Write + Seek>(
 // ---- Windows side ----
 
 fn open_disk(id: u32, what: &str) -> Result<File, String> {
-    OpenOptions::new()
+    #[cfg(test)]
+    crate::disks::test_pause();
+    let disk = OpenOptions::new()
         .read(true)
         .write(true)
         .open(format!(r"\\.\PhysicalDrive{id}"))
         .map_err(|e| match e.kind() {
             ErrorKind::PermissionDenied => "Cloning needs administrator rights.".into(),
             _ => format!("Could not open the {what} disk: {e}"),
-        })
+        })?;
+    crate::disks::authorize(&disk, id)?;
+    Ok(disk)
 }
 
 /// Offline until the next restart at most: Windows unmounts the disk's volumes, so
@@ -568,7 +572,12 @@ pub fn start_clone(
     // In the recovery environment a source that is already offline stays so afterwards:
     // it may be a held copy, which must not come online.
     let held = crate::environment::is_winpe() && crate::disks::is_offline(source);
-    let freeze = if pair.freeze && !held { Some(open_disk(source, "source")?) } else { None };
+    // Only its attributes change, so this is not a handle that writes data.
+    let freeze = if pair.freeze && !held {
+        Some(crate::disks::attribute_handle(source.into()).map_err(|e| format!("Could not open the source disk: {e}"))?)
+    } else {
+        None
+    };
     if let Some(disk) = &freeze {
         flush_volumes(source);
         take_offline(disk, "source")?;

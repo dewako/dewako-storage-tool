@@ -273,8 +273,8 @@ pub(crate) fn with_new_ids(layout: &[u8], fresh: &mut dyn FnMut() -> [u8; 16]) -
 /// drive letter get one.
 #[cfg(windows)]
 pub fn bring_online(disk_number: u32, windows_id: &str, new_id: bool) -> Result<(), String> {
-    // Online without the read-only attribute lets Windows mount, and so write to, the disk.
-    disks::write_allowed(disk_number)?;
+    // Online without the read-only attribute lets Windows mount, and so write to, the
+    // disk; `open_disk` therefore refuses a disk that was not allowed.
     if !new_id && crate::environment::is_winpe() && disks::online_twin(disk_number) {
         return Err("Another online disk has the same disk ID. Press Refresh and try again.".into());
     }
@@ -595,7 +595,6 @@ pub fn exfat_rollback(id: &str) -> Result<String, String> {
     if layout_id(&layout) != undo.disk_id {
         return Err(format!("Disk {} is not the disk this record was made on. Connect that disk and try again.", undo.disk));
     }
-    disks::write_allowed(undo.disk)?;
     let sector = sector_size(&disk)?;
     let geometry = sys::ioctl(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).map_err(|e| format!("Could not read the disk size: {e}"))?;
     let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
@@ -690,6 +689,8 @@ pub fn grow_last(disk_number: u32) -> Result<String, String> {
 /// disk must not be open: Windows refuses the change while it is.
 #[cfg(windows)]
 pub fn show_volumes(disk_number: u32) -> Result<(), String> {
+    // Unhiding a partition changes the table through the volume.
+    disks::write_allowed(disk_number)?;
     use std::os::windows::fs::OpenOptionsExt;
     const GET_ATTRIBUTES: u32 = 0x0056_0038; // IOCTL_VOLUME_GET_GPT_ATTRIBUTES
     const SET_ATTRIBUTES: u32 = 0x0056_0034; // IOCTL_VOLUME_SET_GPT_ATTRIBUTES
@@ -700,7 +701,7 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
     let open = |number: u32| std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(device(number));
     // A hidden volume has no name yet, so its device is what shows it was added.
     let (numbers, mbr) = loop {
-        let layout = read_layout(&open_disk(disk_number)?)?;
+        let layout = read_layout(&open_layout(disk_number)?)?;
         let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
         let numbers: Vec<u32> = (0..count)
             .map(|i| &layout[HEAD + ENTRY * i..])
@@ -785,7 +786,7 @@ pub(crate) fn remount(target: &Target, letters: &[String]) -> Result<String, Str
 /// and creates a new partition of that size in the space it gave up.
 #[cfg(windows)]
 pub fn split(target: &Target, size: u64, fs: &str, label: &str) -> Result<(), String> {
-    let layout = read_layout(&open_disk(target.disk)?)?;
+    let layout = read_layout(&open_layout(target.disk)?)?;
     let index = find(&layout, target)?;
     let end = target.offset + le64(&layout, HEAD + ENTRY * index + 16);
     // The shrunk partition ends on a 1 MiB boundary, so the new one starts right there.
@@ -861,9 +862,24 @@ pub(crate) fn letters_later(target: Target, letters: Vec<String>) {
 #[cfg(windows)]
 pub(crate) fn open_disk(number: u32) -> Result<File, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    #[cfg(test)]
+    crate::disks::test_pause();
+    let disk = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .share_mode(3)
+        .open(format!(r"\\.\PhysicalDrive{number}"))
+        .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))?;
+    disks::authorize(&disk, number)?;
+    Ok(disk)
+}
+
+/// A handle that can only read, for looking at a table. Writing through it fails.
+#[cfg(windows)]
+pub(crate) fn open_layout(number: u32) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
         .share_mode(3)
         .open(format!(r"\\.\PhysicalDrive{number}"))
         .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))
@@ -1067,6 +1083,7 @@ extern "system" fn format_callback(command: u32, _action: u32, info: *mut std::f
 
 #[cfg(windows)]
 fn format_ex(volume: &str, fs: &str, label: &str) -> Result<(), String> {
+    disks::authorize_path(volume)?;
     type FormatEx = unsafe extern "system" fn(
         root: *const u16,
         media: u32,

@@ -83,7 +83,18 @@ fn reopen(file: &File, path: Option<&str>, write: bool) -> std::io::Result<Owned
     if handle == INVALID || handle.is_null() {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(Owned(handle))
+    let owned = Owned(handle);
+    // Opening by path goes by the disk number, which a replacement can have taken over.
+    // The new handle must be on the very device `file`, which was authorized, is on.
+    if path.is_some() {
+        // SAFETY: `owned` holds an open handle, borrowed here and not closed by the File.
+        let new = std::mem::ManuallyDrop::new(unsafe { <File as std::os::windows::io::FromRawHandle>::from_raw_handle(owned.0.cast()) });
+        let names = (crate::disks::sys::handle_name(file), crate::disks::sys::handle_name(&new));
+        if names.0.is_none() || names.0 != names.1 {
+            return Err(std::io::Error::other("the disk was removed or replaced"));
+        }
+    }
+    Ok(owned)
 }
 
 /// Page-aligned memory, which satisfies every disk's alignment requirement.

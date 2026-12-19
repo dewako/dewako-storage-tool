@@ -521,6 +521,7 @@ fn run_suite(o: Options) -> Result<String, String> {
                 return Err(format!("{letter}: has {} MB free; the test needs {} MB plus 512 MB to spare.", free / MB, size / MB));
             }
             file_path = format!(r"{letter}:\DewakoSpeedTest-{}.tmp", std::process::id());
+            crate::disks::authorize_path(&file_path[..3])?;
             let file = create_file(&file_path, size).map_err(|e| format!("Could not create the test file {file_path}: {e}"))?;
             (file, (0, size), format!("test file on {letter}: ({} MB)", size / MB))
         }

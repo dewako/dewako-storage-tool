@@ -55,6 +55,8 @@ pub(crate) fn open_read(number: u32) -> Result<Disk, String> {
 /// Opens a disk to write data, with every write going through the drive's cache.
 pub(crate) fn open_write(number: u32) -> Result<Disk, String> {
     use std::os::windows::fs::OpenOptionsExt;
+    #[cfg(test)]
+    crate::disks::test_pause();
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -62,6 +64,7 @@ pub(crate) fn open_write(number: u32) -> Result<Disk, String> {
         .custom_flags(0x8000_0000) // FILE_FLAG_WRITE_THROUGH
         .open(format!(r"\\.\PhysicalDrive{number}"))
         .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))?;
+    crate::disks::authorize(&file, number)?;
     let (sector, length) = geometry(&file)?;
     Ok(Disk { file, length, sector })
 }
@@ -330,7 +333,7 @@ fn snapshot(layout: &[u8]) -> Vec<PartSnapshot> {
 }
 
 fn fresh(number: u32) -> Result<(File, Vec<u8>), String> {
-    let disk = native::open_disk(number)?;
+    let disk = native::open_layout(number)?;
     let layout = native::read_layout(&disk)?;
     Ok((disk, layout))
 }
@@ -526,7 +529,8 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
     let x = rec.after.clone().ok_or("The record is incomplete.")?;
     let fs_kind = FsKind::from_name(&rec.fs);
     if rec.stage == "planned" {
-        let (disk, layout) = fresh(n)?;
+        let disk = native::open_disk(n)?;
+        let layout = native::read_layout(&disk)?;
         let target = Target { disk: n, number: b.number, offset: b.offset, windows_id: rec.disk.windows_id.clone() };
         let index = native::find(&layout, &target)?;
         if !native::gpt(&layout) && index >= 4 {
@@ -765,7 +769,11 @@ fn recover(mut rec: Record, action: &str) -> Result<String, String> {
         }
         "restore-entry" => {
             let b = rec.before.clone().ok_or("The record is incomplete.")?;
-            let (disk, layout) = fresh(n)?;
+            let disk = native::open_disk(n)?;
+            let layout = native::read_layout(&disk)?;
+            if !native::layout_id(&layout).eq_ignore_ascii_case(&rec.disk.windows_id) {
+                return Err("The disk changed. Refresh and try again.".into());
+            }
             let sector = native::sector_size(&disk)?;
             let fs = match probe(n, b.offset) {
                 FsKind::Fat32 => "FAT32",
