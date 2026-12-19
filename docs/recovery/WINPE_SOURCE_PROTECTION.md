@@ -27,7 +27,7 @@ Booting the recovery ISO built from `59531c7` changed NTFS volumes with the app 
 | Clone | refused until allowed; engine also refuses read-only | refused; declined; accepted |
 | Partition changes | refused until allowed; engine and planner refuse read-only | create: declined and accepted |
 | `chkdsk` repair | refused until allowed | no |
-| Interrupted jobs (continue) | engine checks and the kernel's read-only attribute | no |
+| Interrupted jobs (continue, exFAT rollback, "bring the disk online") | the allowance (`write_allowed`, added after the independent review below) and the kernel's read-only attribute | unit-tested only; not run in the VM |
 | `dsb` | same start-up protection; `allow-writing` asks for typed ALLOW | no |
 | Command prompt, BitLocker tools, bundled diagnostic tools | kernel read-only attribute only (see below) | no |
 
@@ -122,3 +122,19 @@ cargo test --locked --manifest-path app/src-tauri/Cargo.toml -- --skip auto_keep
 $env:DEWAKO_TEST_DISK='2'; $env:DEWAKO_TEST_MODEL='CardReader'; cargo test --manifest-path app/src-tauri/Cargo.toml --lib real_protect_disk -- --ignored --nocapture
 node --test tests/*.test.ts                     # in app/
 ```
+
+## Independent review of the write paths (round 3)
+
+A separate reviewer read the code (nothing was run). Each claim was checked against the code before acting.
+
+| Finding | Result |
+|---|---|
+| P1: "Bring the disk online" (Partitions) brought an offline disk online writable | **Confirmed and fixed.** `native::bring_online` now requires the allowance for that device (`disks::write_allowed`). A disk that protection left offline is also shown read-only until allowed (`needs_allowance`), so the page refuses it first |
+| P2: a disk whose query returned nothing was dropped and its volumes stayed open | **Confirmed and fixed.** `protect::closed_set` also closes any disk that volumes name but that is not in the list. Unit-tested |
+| P2: journal recovery (`restore-entry`, `resume`) and exFAT rollback wrote with no gate beyond the kernel attribute; this document said "engine checks" | **Confirmed and fixed.** Both now need the allowance; "verify" and "dismiss" do not write. The old wording was unsupported |
+| P2: the installed-Windows app has no source protection | **True, by design and not changed.** There is no SAN policy or read-only mount outside the recovery environment. See the limitations in `PHASE_1_CLOSURE.md` |
+| P2: the app's own disk id (serial, size, signature) can collide for blank disks | **True, not changed.** WinPE uses the stronger device identity; the installed app does not |
+| P3 items (`is_winpe()` false disables filtering; command prompt and `manage-bde` touch hidden volumes; races between letter mask and scan; allowance recorded before the disk is made writable) | **Noted, not changed.** Recorded as limitations |
+| Open questions the reviewer could not answer from code | Whether opening a volume with access 0 mounts it, whether a lock on a source volume writes, and whether WinPE keeps removable media offline remain **unverified**; see `PHYSICAL_VALIDATION.md` |
+
+The new gates are covered by unit tests (the decision functions), **not** by a VM run that tries to write; the earlier VM matrix covers the unchanged paths.

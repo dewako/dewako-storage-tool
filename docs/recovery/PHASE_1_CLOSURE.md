@@ -382,6 +382,32 @@ The bot's two findings on `ee01f41`:
 
 Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 24 passed, 1 ignored; Node 35; front-end build passed; 9 of 9 wait tests. The virtual-volume check and the VM were not run again: `wait-volume.ps1` and the recovery code did not change. The ISO from `fd1d658` was **not** rebuilt.
 
+## Source-disk protection: review round 3 and remaining limitations (pull request 3)
+
+Code at `f70c67f`; ISO `0352dce1663e0c8ae3be2aace5134325bfc3fcededad8a69c9a69abf10bf5e3f` (built from that commit; the programs inside are listed in its `SHA256SUMS.txt`). Details: `WINPE_SOURCE_PROTECTION.md`; the owner's hardware procedure: `PHYSICAL_VALIDATION.md`.
+
+**What changed in this round.** An independent read of every write path found three real gaps, all fixed: "Bring the disk online" could bring a disk that protection had left offline online writable; journal recovery and exFAT rollback wrote with only the kernel attribute standing in the way; and a disk that answered no query was dropped from the list, leaving its volumes open. Raw writes now need the per-device allowance, and unanswered disks close their volumes. Two helper scripts for physical tests were added under `testing/physical/` (`prepare-test-media.ps1`, `hash-disk.ps1`).
+
+**Verified (virtual machines and this PC only).**
+* `app` 263 passed (37 ignored) plus the timing test; `winpe` 25 passed (1 ignored); Node 37; front-end build; 9 of 9 wait tests. Folders the tests delete from were new and inside this run.
+* Final ISO, source disk hash `2D06E9D8…E663` identical before and after: boot only and app open, UEFI with Secure Boot and BIOS.
+* Earlier rounds on the previous ISO (same protection code before this round's gates): recoveries from all volumes (11 of 11 match), hot-swap refusal, test variant with writable arrival. **Not repeated on this ISO**: recovery sessions, hot-swap, clone, backup, restore, partition create.
+* `hash-disk.ps1` agrees with PowerShell 7 and Python hashers on a virtual disk and runs inside WinPE; `prepare-test-media.ps1` refuses the system disk, an NVMe disk and a 2 TB USB disk (`-CheckOnly`) and works on a new virtual disk.
+
+**Not verified.**
+* Physical USB sticks and memory cards at WinPE boot. This is the main open question; no virtual machine can present them. Tests T1 to T7 in `PHYSICAL_VALIDATION.md` need the owner and disposable media.
+* A physical PC, physical hot-swap, and that a new arrival always gets a new device name (observed only with virtual disks; undocumented).
+* The new gates (online, journal recovery, exFAT rollback) are unit-tested through their decision functions only; no VM run tries to write through them.
+* BitLocker, dirty or hibernated NTFS, dynamic disks, Storage Spaces, 4K sectors, `chkdsk` repair, interrupted-job resume, `dsb` under protection.
+
+**Known limitations, not fixed.**
+* The installed Windows app has no source protection: no offline policy, no read-only mount, no volume filter. It only refuses a recovery destination on the source disk and requires a writable, non-system target for restore, clone and partition changes. Backup does not refuse a destination on the source; the speed test, `defrag` ("optimize") and TestDisk can write to a chosen volume. Windows itself writes to mounted NTFS. Run recovery from the boot media.
+* In the recovery environment the command prompt, bundled tools and `manage-bde` can still write to a disk that stays writable, and `diskpart` can clear the read-only attribute. Protection holds for the programs of this suite.
+* The app's own disk id (serial, size, signature) can collide for blank equal-size disks; the stronger device identity is used only for the WinPE allowance.
+* `is_winpe()` false (or `DEWAKO_WINPE=0`) turns filtering off. Smaller races between the letter mask and the scan, and the allowance being recorded just before the disk is made writable, are noted in the review table.
+* Whether opening a volume with no access rights mounts it, and whether a lock on a source volume writes, are unknown; the VM runs found no change.
+* Only my own independent reviews so far (code read by a subagent, run by me). The bot review of the pull request never ran (plan limit).
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
