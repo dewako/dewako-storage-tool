@@ -1,6 +1,6 @@
 # WinPE source protection: findings, fix and evidence (2026-12-17)
 
-Branch `fix/winpe-source-protection` from `main` `8825c1f` (unchanged when last checked). Code and ISO: commit `5741ef63`; later commits change only this file. Local only: not pushed or merged. Phase 2 not started.
+Branch `fix/winpe-source-protection` from `main` `8825c1f`. Opened as pull request #3 at `ffcbb44`. This update (code and ISO: `a384c0f`; later commits change only this file) is local until the owner approves a push. Nothing is merged. Phase 2 not started.
 
 ## The defect
 
@@ -11,7 +11,7 @@ Booting the recovery ISO built from `59531c7` changed NTFS volumes with the app 
 1. The media build sets `SanPolicy=3` in the boot image and fails if it cannot: disks start offline.
 2. The programs bring each disk online **write-protected**, and check that it says so.
 3. Fail closed: a disk that cannot be confirmed write-protected is left offline; one that cannot be taken offline either has its volumes left out of every list and is shown as read-only, so nothing opens or offers to write to it.
-4. Writing needs a confirmation (Disks page, log folder, recovery destination, `dsb allow-writing N`); it lasts until restart and is recorded per disk (number, serial, size). Volumes are remounted and checked.
+4. Writing needs a confirmation (Disks page, log folder, recovery destination, `dsb allow-writing N`); it lasts until restart and is recorded for that device: the device object Windows made when it arrived, its media change count, serial and size. The person is asked about one device; if it was replaced meanwhile, the unlock is refused. Volumes are remounted and checked, and one that cannot be asked is not taken to be writable.
 5. A file from reused space is not reported as recovered; unverifiable files are counted; each copy is read back.
 6. A volume Windows cannot read is marked "CANNOT BE SEARCHED" with the reason.
 
@@ -31,9 +31,21 @@ Booting the recovery ISO built from `59531c7` changed NTFS volumes with the app 
 | `dsb` | same start-up protection; `allow-writing` asks for typed ALLOW | no |
 | Command prompt, BitLocker tools, bundled diagnostic tools | kernel read-only attribute only (see below) | no |
 
-## Test results (commit `5741ef63`)
+## Review of pull request #3 and what was done about it
 
-* `app` 253 passed, 36 ignored, plus the timing test; `winpe` 25 passed, 1 ignored; Node 37; front-end build; 9 wait tests.
+| Finding | Result |
+|---|---|
+| P1: write permission could pass to replacement media (number reused, blank or equal serial) | **Confirmed and fixed.** On this PC three different virtual disks all came up as disk 5 with a blank serial and the same size, so the old key was identical. The allowance now names the device object (`\Device\Harddisk5\DR350`, a new one for every arrival, and it survives offline/online), the media change count (so a card swapped inside one reader differs), serial and size. A disk whose device or count cannot be read cannot be allowed. Unlocking is refused if the disk is no longer the one the person was asked about. In the Hyper-V VM every swap produced a new device object and the new disk arrived offline and read-only |
+| P1: SET_DISK_ATTRIBUTES `Version` should follow the documentation | **Not applied: it would break protection.** Microsoft's page says `sizeof(GET_DISK_ATTRIBUTES)` (16). Windows 11 build 26300 rejects 16 with "The parameter is incorrect" (error 87) and accepts only 40, the size of the structure passed (also tried 0, 24, 32). `Version` stays 40; `real_disk_attributes` sets and clears both attributes on a virtual disk and records the rejection of 16. Not run on other Windows builds |
+| P2: non-Windows `Scan` initializer lacked `hidden` | **Fixed.** The app cannot be built for Linux here (the Tauri crates need GTK), so the stub was compiled on Windows: it fails with "missing field `hidden`" without the fix and compiles with it |
+| P2: the allowance file could lose updates | **Fixed.** One empty file per allowance, named by it; nothing is rewritten. Test: six processes and four threads write 501 allowances at once and none is lost; the old read-modify-write version fails it |
+| P2: a failed volume query counted as writable | **Fixed**, with a separate answer for "no file system mounted" (RAW, BitLocker-locked). Also fixed the same mistake in the disk check: a failed writability query counted as "write-protected". Only the read-only attribute or error 19 confirms protection |
+| Found while testing | A disk Windows had confirmed protected could still answer "writable" for a moment and was not labelled read-only; confirmed protection now counts, so the engine's read-only checks see it |
+
+## Test results (code at `a384c0f`)
+
+* `app` 261 passed, 37 ignored, plus the timing test; `winpe` 25 passed, 1 ignored; Node 37; front-end build; 9 wait tests. The suites ran with `TEMP` and `LOCALAPPDATA` pointed at a new folder, and new build folders.
+* Windows integration: `real_disk_attributes` on a new virtual disk passed; `real_protect_disk` on the SD card passed again (protected, offline accepted, released, as before).
 * `testing/undelete-check.ps1` (Windows-written volumes, read-only attach, the modified recovery writer): NTFS 45/45, exFAT 45/45, FAT32 40 "good" and 2 "unverified" correct, 1 fragmented file wrong and flagged, 2 not listed, 0 wrong marked "good".
 
 VM runs with the final ISO. Source disk: GPT, FAT32 (3), exFAT (2), NTFS (2) with deleted files. "Identical" is the SHA-256 of the whole VHDX.
@@ -45,14 +57,20 @@ VM runs with the final ISO. Source disk: GPT, FAT32 (3), exFAT (2), NTFS (2) wit
 | app open, nothing confirmed | UEFI + Secure Boot | identical | |
 | app open, nothing confirmed | BIOS | identical | |
 | test variant: disks arrive online and writable (`SanPolicy=1`, automount off) | UEFI | identical; app made them read-only | |
-| declines, recoveries, hot-plugged disk, clone, backup, restore, partition | UEFI + Secure Boot | identical | 11 of 11 match |
-| decline, then recoveries | BIOS | identical | 11 of 11 match |
+| decline, then recoveries from all volumes | UEFI + Secure Boot | identical | 11 of 11 match |
+| decline, then recoveries from all volumes | BIOS | identical | 11 of 11 match |
+| disk unlocked, then replaced by a different disk of the same size, twice; and replaced while the question was open | UEFI + Secure Boot | identical; the replacement came up read-only each time; the unlock was refused when asked about another disk | the three swapped-in disks have the same whole-disk SHA-256 before and after |
+
+Clone, backup, restore and partition creation were exercised on the previous ISO (`5741ef63`) and not repeated on this one; the code they use was not changed by this round.
 
 SHA-256:
 
 | Item | Value |
 |---|---|
-| ISO (`5741ef63`) | `0b9f738e17f3b7370b69f52d854b90a3984f4480c0ee34ea30c125af1d0a6aa8` |
+| ISO (`a384c0f`) | `ba3ca1bdc04542add9ddcf2c343cb01e0646f8099853e3fafc8ecdfc863bbea0` |
+| earlier ISO (`5741ef63`), kept | `0b9f738e17f3b7370b69f52d854b90a3984f4480c0ee34ea30c125af1d0a6aa8` |
+| swapped-in disk A / C (blank) | `D4DC75E156580BFE73BA5B3B02427D23BDCFD50D6BEDFCFF7D36D67469377382` |
+| swapped-in disk B (data) | `D081AE2F7814C60A6E4A243AE074487120090B257F3EECB0713B0957DA5F5BF3` |
 | source disk, before and after every run above | `2D06E9D82B538093200636CDE4001BCF7A98A401134C942B1393F501423AE663` |
 
 ## Removable card (real hardware, on the installed Windows 11, not WinPE)
@@ -63,7 +81,7 @@ A 16 GB SDHC card in a Realtek reader, with the owner's permission. It was not f
 * The owner's one file has the same SHA-256 before and after. The whole-card hash was taken before only.
 * One 1-byte file of mine, `E:\DewakoTest-write.txt`, remains on the card: a first probe refused to run (wrong model name), so the write test found no protection.
 
-## Defects found and fixed during this round
+## Defects found and fixed in the previous round
 
 1. After "allow writing", NTFS kept the volume mounted read-only, so saving still failed.
 2. Two blank disks of one size shared an ID: allowing one allowed both.
@@ -76,10 +94,11 @@ An earlier version of this file said Windows' SAN policy does not cover removabl
 * **USB sticks and memory cards at boot.** Whether WinPE's policy keeps them offline is not known: no VM can present a removable disk, and this ISO was not booted on a physical PC. If one is mounted before the launcher runs, NTFS on it can already have been written.
 * A disk that stays writable can still be written by tools the person starts (command prompt, `manage-bde`, bundled diagnostics) if Windows has given its volume a letter.
 * The kernel attribute is non-persistent and can be cleared by `diskpart`.
+* **Disk identity relies on Windows giving every arrival a new device object name.** That is observed (350 to 353 on this PC; every swap in the VM) but not documented. The media change count covers a card swapped inside one reader, and was checked to stay 0 across offline/online, but a physical hot-swap of a SATA or USB disk was not tested.
 * Not tested: any physical PC, USB boot stick, USB drive enclosures, BitLocker, dynamic disks, Storage Spaces, dirty or hibernated NTFS, 4K-sector disks, `chkdsk`, `dsb` and interrupted-job resume under protection, PhotoRec.
 * The read-back check can be served from cache.
 * The desktop app on installed Windows is not covered.
-* Only I have reviewed this code.
+* Only I have reviewed this code, and the bot's review of this pull request did not run (its monthly limit was used up); the five findings above came from a review the owner supplied.
 
 ## Noticed, not changed
 
@@ -97,7 +116,7 @@ Scripts, logs, screenshots and the ISO are in `recovery\out\fix-source-protectio
 pwsh -File make-test-disks.ps1
 pwsh -File flow.ps1 -Name boot-uefi             # -Generation 1 for BIOS; -Open; -Keep
 pwsh -File variant.ps1 -Name uncovered -SanPolicy 1 -NoAutoMount   # test-only ISO
-pwsh -File testing\undelete-check.ps1 -Work <dir>
+pwsh -File testing\undelete-check.ps1 -Work <dir>   # its last line deletes <dir>, disks included
 cargo test --locked --manifest-path winpe/Cargo.toml
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml -- --skip auto_keeps_threads_unless_overlapped_is_clearly_faster
 $env:DEWAKO_TEST_DISK='2'; $env:DEWAKO_TEST_MODEL='CardReader'; cargo test --manifest-path app/src-tauri/Cargo.toml --lib real_protect_disk -- --ignored --nocapture
