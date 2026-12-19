@@ -412,6 +412,8 @@ Code at `f70c67f`; ISO `0352dce1663e0c8ae3be2aace5134325bfc3fcededad8a69c9a69abf
 
 Code and ISO commit `45dcd276620d0038fbde6275aa2f1d3a0f052735`; ISO SHA-256 `e809fb9bc172dd328aad180ec2eb95c5795c3be75984366e08a6a9f5aa4a0536`, built from a fresh clone of that commit (`git_uncommitted_changes: false`), with `npm ci` and `cargo --locked`. The five diagnostic programs are prebuilt and outside the repository; the builder accepts only the files listed in `recovery/desktop-tools.sha256` (a modified copy was refused). Their source is not verified. Virtual disks only.
 
+The gate tests below ran in a VM booted from the previous ISO (`f70c67f`, `0352dce1…`) with a test binary built from the same product source as `45dcd27` (the two differ only in test code, the media builder and docs). They were not repeated on the new ISO.
+
 **In the recovery environment** (Secure Boot VM, `gatecheck.rs` calling the real operations; "identical" is a whole-disk SHA-256 taken inside WinPE before and after):
 
 | # | Scenario | Result |
