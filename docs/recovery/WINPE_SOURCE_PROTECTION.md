@@ -27,7 +27,7 @@ Booting the recovery ISO built from `59531c7` changed NTFS volumes with the app 
 | Clone | refused until allowed; engine also refuses read-only | refused; declined; accepted |
 | Partition changes | refused until allowed; engine and planner refuse read-only | create: declined and accepted |
 | `chkdsk` repair | refused until allowed | no |
-| Interrupted jobs (continue, exFAT rollback, "bring the disk online") | the allowance (`write_allowed`, added after the independent review below) and the kernel's read-only attribute | unit-tested only; not run in the VM |
+| Interrupted jobs (continue, exFAT rollback, "bring the disk online") | the allowance (`write_allowed`, added after the independent review below) and the kernel's read-only attribute | yes, round 4 (see `PHASE_1_CLOSURE.md`) |
 | `dsb` | same start-up protection; `allow-writing` asks for typed ALLOW | no |
 | Command prompt, BitLocker tools, bundled diagnostic tools | kernel read-only attribute only (see below) | no |
 
@@ -137,4 +137,4 @@ A separate reviewer read the code (nothing was run). Each claim was checked agai
 | P3 items (`is_winpe()` false disables filtering; command prompt and `manage-bde` touch hidden volumes; races between letter mask and scan; allowance recorded before the disk is made writable) | **Noted, not changed.** Recorded as limitations |
 | Open questions the reviewer could not answer from code | Whether opening a volume with access 0 mounts it, whether a lock on a source volume writes, and whether WinPE keeps removable media offline remain **unverified**; see `PHYSICAL_VALIDATION.md` |
 
-The new gates are covered by unit tests (the decision functions), **not** by a VM run that tries to write; the earlier VM matrix covers the unchanged paths.
+Round 4 ran the new gates through real operations in a VM; see `PHASE_1_CLOSURE.md`, which also records a defect found there: a duplicate disk is not listed once protection has brought it online.

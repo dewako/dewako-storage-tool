@@ -408,6 +408,34 @@ Code at `f70c67f`; ISO `0352dce1663e0c8ae3be2aace5134325bfc3fcededad8a69c9a69abf
 * Whether opening a volume with no access rights mounts it, and whether a lock on a source volume writes, are unknown; the VM runs found no change.
 * Only my own independent reviews so far (code read by a subagent, run by me). The bot review of the pull request never ran (plan limit).
 
+## Integration verification of the write gates (round 4)
+
+Code and ISO commit `45dcd276620d0038fbde6275aa2f1d3a0f052735`; ISO SHA-256 `e809fb9bc172dd328aad180ec2eb95c5795c3be75984366e08a6a9f5aa4a0536`, built from a fresh clone of that commit (`git_uncommitted_changes: false`), with `npm ci` and `cargo --locked`. The five diagnostic programs are prebuilt and outside the repository; the builder accepts only the files listed in `recovery/desktop-tools.sha256` (a modified copy was refused). Their source is not verified. Virtual disks only.
+
+**In the recovery environment** (Secure Boot VM, `gatecheck.rs` calling the real operations; "identical" is a whole-disk SHA-256 taken inside WinPE before and after):
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | Bring an offline disk online without permission (both ID variants, and the Partitions page) | Refused; identical; still offline |
+| 2 | The same after allowing writing | Passed, but see the defect below: the duplicate had to be taken offline by hand, and by then Windows had given it a new ID itself, so the "new ID" path was not exercised here |
+| 3 | Resume an interrupted move (real kill mid-copy) | Refused and identical; after allowing, resumed; 300 files match, `chkdsk` clean |
+| 4 | Restore entry after an interrupted format (real kill) | Refused and identical; after allowing, the partition returned |
+| 5 | exFAT rollback after an interrupted resize (real kill) | Refused, identical, record kept; after allowing, rolled back to the pre-resize hash; 2000 files match, `chkdsk` clean. A first run was interrupted before any change, so it proved only the refusal |
+| 6 | Verify and dismiss on a protected disk | Worked; identical. The record was edited back to "interrupted" to reach this state |
+| 7 | Allow, replace the disk, retry | Refused for the move and the rollback with a byte copy of the disk, and for restore-entry with the same file re-attached. For online, only the never-allowed case was run |
+
+**On installed Windows** (virtual disks; the gates do nothing there): `real_offline_copy` (new-ID path), `real_plan_engine`, `real_crash_during_move` and `real_exfat_rollback` passed. The offline copy had to be set offline by hand, and the rollback test needs a pending record (it passes with none); both were provided. These tests list all of the PC's disks, as the app does, and write only to the virtual disks.
+
+**Boot checks on this ISO:** boot only and app open, Secure Boot and BIOS: the source disk took no writes (differencing disk unchanged). Recovery sessions were not repeated on this ISO.
+
+**Suites at `45dcd27`:** `app` 263 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; 9 wait tests.
+
+**Defect found, not fixed.** When two disks share an ID (a disk and its clone), start-up protection brings the second one online read-only, and Windows then presents it with no partitions; the app does not list it at all. No data is written. But the recovery environment cannot show or back up that copy, and "Bring the disk online" is unreachable for it. Taking it offline makes it appear again. A likely fix is to leave a duplicate offline; that is a code change and needs a decision.
+
+**Also noted.** Allowing writing to a duplicate lets Windows rewrite its disk ID. A program running from a disk crashes if writing is allowed to that disk (seen with the test harness; the suite runs from the RAM disk).
+
+**Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
