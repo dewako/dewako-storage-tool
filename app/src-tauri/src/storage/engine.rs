@@ -875,6 +875,7 @@ fn resume(rec: &mut Record) -> Result<(), String> {
             } else {
                 let sector = native::sector_size(&disk)?;
                 let (volume, _) = native::wait_for_volume(&target, true)?;
+                crate::disks::same_media(&disk).map_err(|e| format!("Could not grow the file system: {e}."))?;
                 crate::volresize::extend(&volume, length / sector)?;
                 stage(rec, "fs-extended")
             }

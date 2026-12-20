@@ -305,6 +305,11 @@ fn replacement_step() {
     }
 }
 
+/// Interrupted backups only: restores leave records of their own.
+fn backups() -> Vec<Value> {
+    crate::backup::engine::backup_interrupted().into_iter().filter(|j| j["kind"] == "backup").collect()
+}
+
 #[test]
 #[ignore]
 fn step() {
@@ -546,17 +551,17 @@ fn step() {
         // An interrupted backup onto the disk of size GATE_DISK, to try to continue.
         "backup-child" => println!("backup: {:?}", backup(format!(r"{}:\partial.dsb", first_data_partition(&disk())["letter"].as_str().unwrap()))),
         "make-partial" => {
-            kill_when("backup-child", || !crate::backup::engine::backup_interrupted().is_empty());
-            println!("interrupted: {:?}", crate::backup::engine::backup_interrupted().iter().map(|j| j["id"].clone()).collect::<Vec<_>>());
+            kill_when("backup-child", || !backups().is_empty());
+            println!("interrupted: {:?}", backups().iter().map(|j| j["id"].clone()).collect::<Vec<_>>());
         }
         "resume-backup" => {
-            let id = crate::backup::engine::backup_interrupted()[0]["id"].as_str().unwrap().to_string();
+            let id = backups()[0]["id"].as_str().unwrap().to_string();
             crate::backup::engine::backup_resume(id, None).expect("continued");
             wait_job().expect("the backup finished");
         }
         "resume-backup-refused" => {
             let n = number(&disk());
-            let id = crate::backup::engine::backup_interrupted()[0]["id"].as_str().unwrap().to_string();
+            let id = backups()[0]["id"].as_str().unwrap().to_string();
             refused(n, "backup_resume", || crate::backup::engine::backup_resume(id.clone(), None));
         }
         // What Windows does to a virtual disk the app attaches, moment by moment.

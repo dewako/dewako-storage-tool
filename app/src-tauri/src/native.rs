@@ -430,10 +430,13 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
             volume
         };
         step(Some("Growing the file system"));
+        // NTFS writes through the volume: the drive must still hold the same medium.
+        disks::same_media(&disk).map_err(|e| format!("Could not grow the file system: {e}."))?;
         crate::volresize::extend(&volume, new_length / sector)?;
         stage("fs-extended")?;
     } else if new_length < length {
         step(Some("Preparing to shrink"));
+        disks::same_media(&disk).map_err(|e| format!("Could not shrink the file system: {e}."))?;
         crate::volresize::shrink(&volume, new_length, &|s| step(Some(&s)))?;
         stage("fs-shrunk")?;
         step(Some("Writing the partition table"));
