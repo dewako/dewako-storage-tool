@@ -71,6 +71,13 @@ fn reopen(file: &File, path: Option<&str>, write: bool) -> std::io::Result<Owned
     const SHARE: u32 = 3;
     const OVERLAPPED: u32 = 0x4000_0000;
     let access = if write { READ | WRITE } else { READ };
+    // For the replacement tests: the disk is swapped before the second handle opens it.
+    #[cfg(test)]
+    if let Some(seconds) = std::env::var("GATE_PAUSE_REOPEN").ok().filter(|_| write).and_then(|s| s.parse().ok()) {
+        println!("pausing {seconds} s before reopening the disk for writing");
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        crate::disks::test_unprotect_arrival();
+    }
     let handle = match path {
         Some(path) => {
             let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();

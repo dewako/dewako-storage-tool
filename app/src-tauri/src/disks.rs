@@ -1020,6 +1020,15 @@ fn allowed(f: &Facts) -> bool {
     f.identity.as_ref().is_some_and(|id| crate::protect::allowed().contains(id))
 }
 
+/// Test-only: after the swap, clears the read-only attribute Windows gave the disk that
+/// arrived, to stand for media that arrives writable. The disk stays offline.
+#[cfg(all(test, windows))]
+pub(crate) fn test_unprotect_arrival() {
+    let Some(number) = std::env::var("GATE_UNPROTECT").ok().and_then(|s| s.parse::<u32>().ok()) else { return };
+    let cleared = attribute_handle(number.into()).and_then(|d| set_attribute(&d, DISK_ATTRIBUTE_READ_ONLY, false));
+    println!("test: cleared read-only on disk {number}: {cleared:?}");
+}
+
 /// For the replacement tests: waits before a handle that writes is opened, after the
 /// operation has already looked at the disk, so the disk can be swapped in between.
 #[cfg(all(test, windows))]
@@ -1027,6 +1036,7 @@ pub(crate) fn test_pause() {
     if let Some(seconds) = std::env::var("GATE_PAUSE").ok().and_then(|s| s.parse().ok()) {
         println!("pausing {seconds} s before opening the disk for writing");
         std::thread::sleep(std::time::Duration::from_secs(seconds));
+        test_unprotect_arrival();
     }
 }
 
@@ -1089,6 +1099,8 @@ pub(crate) fn authorize_volume(volume: &File) -> Result<(), String> {
 /// arrives in between is offline, with no volume or letter, until it is mounted read-only.
 #[cfg(windows)]
 pub(crate) fn authorize_path(path: &str) -> Result<(), String> {
+    #[cfg(test)]
+    test_pause();
     if !crate::environment::is_winpe() {
         return Ok(());
     }

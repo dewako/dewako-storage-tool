@@ -332,6 +332,14 @@ fn snapshot(layout: &[u8]) -> Vec<PartSnapshot> {
         .collect()
 }
 
+/// The disk opened to have its table written, and the table as it is on that handle.
+fn fresh_for_write(number: u32) -> Result<(File, Vec<u8>), String> {
+    let disk = native::open_disk(number)?;
+    let layout = native::read_layout(&disk)?;
+    Ok((disk, layout))
+}
+
+/// For looking only: writing through this handle fails.
 fn fresh(number: u32) -> Result<(File, Vec<u8>), String> {
     let disk = native::open_layout(number)?;
     let layout = native::read_layout(&disk)?;
@@ -606,7 +614,7 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
     }
     if rec.stage == "boot-updated" {
         native::step(Some("Putting the partition back in the table"));
-        let (disk, layout) = fresh(n)?;
+        let (disk, layout) = fresh_for_write(n)?;
         if !snapshot(&layout).iter().any(|p| p.offset == x.offset && p.length == x.length) {
             let entry = unhex(&rec.raw_entry);
             if entry.len() != native::ENTRY {
@@ -847,7 +855,7 @@ fn resume(rec: &mut Record) -> Result<(), String> {
         Some(Op::Move { .. }) => move_partition(rec),
         Some(Op::Resize { length, .. }) => {
             let b = rec.before.clone().ok_or("The record is incomplete.")?;
-            let (disk, layout) = fresh(n)?;
+            let (disk, layout) = fresh_for_write(n)?;
             let target = Target { disk: n, number: b.number, offset: b.offset, windows_id: rec.disk.windows_id.clone() };
             let found = snapshot(&layout).into_iter().find(|p| p.offset == b.offset).ok_or("The partition is not in the table.")?;
             let target = Target { number: found.number, ..target };

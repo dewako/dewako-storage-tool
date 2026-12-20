@@ -145,6 +145,156 @@ fn move_op() -> (u64, u64) {
     (500 * MIB, 100 * MIB)
 }
 
+// ---- Replacement tests: clone, restore, partition changes and file destinations ----
+
+fn of_size(mb: u64) -> Value {
+    let found = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).unwrap_or_else(|| panic!("no {mb} MB disk"));
+    assert!(found["model"].as_str().unwrap_or("").contains("Virtual Disk"), "refusing: not a virtual disk");
+    found
+}
+
+/// The source disk of clones and backups.
+const SOURCE_MB: u64 = 300;
+
+fn archive() -> String {
+    format!(r"{}\source.dsb", env("DEWAKO_DATA_DIR").trim_end_matches('\\'))
+}
+
+fn wait_clone() -> Result<String, String> {
+    let started = Instant::now();
+    loop {
+        let s = serde_json::to_value(crate::clone::clone_status()).unwrap();
+        if s["running"] == false {
+            let message = s["message"].as_str().unwrap_or("").to_string();
+            return if message.starts_with("Finished.") { Ok(message) } else { Err(message) };
+        }
+        assert!(started.elapsed().as_secs() < 900);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn wait_job() -> Result<String, String> {
+    let started = Instant::now();
+    loop {
+        let j = serde_json::to_value(crate::backup::engine::backup_job()).unwrap();
+        if j["running"] == false {
+            return match j["error"].as_str() {
+                Some(e) => Err(e.to_string()),
+                None => Ok("Done".into()),
+            };
+        }
+        assert!(started.elapsed().as_secs() < 900);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn backup(destination: String) -> Result<String, String> {
+    let source = of_size(SOURCE_MB);
+    let request = serde_json::json!({
+        "kind": "disk",
+        "source": { "disk": source["number"], "disk_id": source["id"], "whole_disk": true, "method": "used", "raw_allowed": true, "live": "offline" },
+        "destination": destination, "split_mb": 0, "description": "gate", "tags": [],
+        "compression": crate::backup::codec::Compression::RECOMMENDED,
+        "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "none", "restore_test": false,
+    });
+    crate::backup::engine::backup_start(serde_json::from_value(request).unwrap())?;
+    wait_job()
+}
+
+/// One operation against the disk `target`, built from the layout as the screen would
+/// build it, and run through the backend the screens call.
+fn operation(name: &str, target: &Value) -> Result<String, String> {
+    let n = number(target);
+    let id = target["id"].as_str().unwrap().to_string();
+    let part = || first_data_partition(target);
+    let letter = || part()["letter"].as_str().unwrap().trim_end_matches(':').to_string();
+    let change = |action: &str, extra: Value| crate::partition::apply_partition(partition_request(target, action, extra)).map(|_| "Done".to_string());
+    let on_part = |action: &str, more: Value| {
+        let p = part();
+        let mut extra = serde_json::json!({ "partition": p["number"], "offset": p["offset"] });
+        extra.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        change(action, extra)
+    };
+    match name {
+        "clone" | "clone-reopen" => {
+            let io = (name == "clone-reopen").then(|| "overlapped".to_string());
+            crate::clone::start_clone(number(&of_size(SOURCE_MB)), n, id, "ERASE".into(), true, false, Some("exact".into()), None, None, io)?;
+            wait_clone()
+        }
+        "part-clone" => {
+            let source = of_size(SOURCE_MB);
+            let (from, to) = (first_data_partition(&source), part());
+            let request = serde_json::json!({
+                "source": source["number"], "source_partition": from["number"], "source_offset": from["offset"],
+                "target": n, "target_id": id, "target_partition": to["number"], "target_offset": to["offset"],
+                "confirm": "erase", "verify": false, "mode": "exact",
+            });
+            crate::clone::start_partition_clone(serde_json::from_value(request).unwrap())?;
+            wait_clone()
+        }
+        "restore" | "restore-part" => {
+            let whole = name == "restore";
+            let scope = if whole {
+                serde_json::json!({ "scope": "disk", "new_identity": true })
+            } else {
+                let to = part();
+                serde_json::json!({ "scope": "partitions", "map": [{ "part": 1, "dest_offset": to["offset"], "dest_length": to["size"] }] })
+            };
+            let request = serde_json::json!({ "archive": archive(), "scope": scope, "target": n, "target_id": id, "verify": false });
+            let phrase = format!("{} DISK {n}", if whole { "ERASE" } else { "OVERWRITE" });
+            crate::backup::engine::restore_start(serde_json::from_value(request).unwrap(), phrase)?;
+            wait_job()
+        }
+        "create" => {
+            let free = target["free"].as_array().unwrap().iter().max_by_key(|r| r["size"].as_u64()).unwrap().clone();
+            change("create", serde_json::json!({ "offset": free["offset"], "size_mb": 100, "fs": "NTFS", "label": "NEW" }))
+        }
+        "delete" => on_part("delete", serde_json::json!({})),
+        "format" => on_part("format", serde_json::json!({ "fs": "NTFS", "label": "AGAIN" })),
+        "grow" => on_part("resize", serde_json::json!({ "size_mb": 450 })),
+        "shrink" => on_part("resize", serde_json::json!({ "size_mb": 200 })),
+        "split" => on_part("split", serde_json::json!({ "size_mb": 100, "fs": "NTFS", "label": "SPLIT" })),
+        "label" => on_part("label", serde_json::json!({ "label": "RENAMED" })),
+        "repair" => crate::partition::check_volume(&letter(), true),
+        "backup-destination" => backup(format!(r"{}:\backup.dsb", letter())),
+        "undelete-destination" => crate::recovery::destination(number(&of_size(SOURCE_MB)), &format!(r"{}:\", letter())).map(|_| "Destination accepted".into()),
+        other => panic!("unknown operation {other}"),
+    }
+}
+
+/// `GATE_ACTION` names the operation, `GATE_DISK` the target's size. `GATE_EXPECT`:
+/// "run" (must succeed), "refused" (must fail at the gate, target byte-identical), or
+/// "observe" (only report, for showing what the code did before the gate).
+fn replacement_step() {
+    let (action, expect) = (env("GATE_ACTION"), env("GATE_EXPECT"));
+    let target = of_size(env("GATE_DISK").parse().unwrap());
+    let n = number(&target);
+    show(&target);
+    let before = hash(n);
+    if env("GATE_UNPROTECT_ARRIVAL") == "1" {
+        // SAFETY: the step is the only test running in this process.
+        unsafe { std::env::set_var("GATE_UNPROTECT", n.to_string()) };
+    }
+    let result = operation(&action, &target);
+    std::thread::sleep(Duration::from_secs(4));
+    let after = hash(of_size(env("GATE_DISK").parse().unwrap())["number"].as_u64().unwrap() as u32);
+    println!("{action} [{expect}]: {result:?}");
+    println!("  before {before}\n  after  {after}\n  identical={}", before == after);
+    all_of_size().iter().for_each(show);
+    match expect.as_str() {
+        "refused" => {
+            let why = result.expect_err("must be refused");
+            assert!(["write-protected", "read-only", "removed or replaced"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
+            assert_eq!(before, after, "a refused operation changed the disk");
+        }
+        "run" => {
+            result.expect("an authorized operation must succeed");
+        }
+        "observe" => {}
+        other => panic!("unknown GATE_EXPECT {other}"),
+    }
+}
+
 #[test]
 #[ignore]
 fn step() {
@@ -198,6 +348,7 @@ fn step() {
             engine::plan_execute(number(&d), base.id, vec![Op::Move { key: format!("p{from}"), offset: to }], "yes".into()).unwrap();
             let s = wait_for_plan();
             println!("child finished: {:?}", s.error);
+            assert!(s.finished, "the move failed");
         }
         "format-child" => {
             let d = disk();
@@ -335,7 +486,15 @@ fn step() {
         }
         // Every file the preparation wrote, against its manifest "<sha>  <relative path>".
         "files" => {
-            let d = disk();
+            let mut d = disk();
+            // A fresh clone or restore has no drive letter yet.
+            if first_data_partition(&d)["letter"] == "" {
+                let p = first_data_partition(&d);
+                let request = partition_request(&d, "letter", serde_json::json!({ "partition": p["number"], "offset": p["offset"], "letter": "R" }));
+                crate::partition::apply_partition(request).expect("a drive letter");
+                std::thread::sleep(Duration::from_secs(3));
+                d = disk();
+            }
             let p = first_data_partition(&d);
             let letter = p["letter"].as_str().unwrap().trim_end_matches(':').to_string();
             let script = format!(
@@ -373,6 +532,8 @@ fn step() {
             let target = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).expect("the target is listed");
             assert_eq!(target["offline"], true, "a writable copy with the source's ID came online");
         }
+        "op" => replacement_step(),
+        "backup" => println!("backup: {:?}", backup(archive()).expect("the archive for the restore tests")),
         other => panic!("unknown step {other}"),
     }
     println!("=== {step} PASSED");
