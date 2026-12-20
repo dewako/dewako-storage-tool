@@ -1149,6 +1149,9 @@ pub fn backup_resume(id: String, password: Option<String>) -> Result<String, Str
     if !partial.exists() {
         return Err("The incomplete archive is no longer there; it cannot be continued.".into());
     }
+    if let Some(folder) = partial.parent() {
+        crate::disks::authorize_path(&folder.to_string_lossy())?;
+    }
     let id2 = id.clone();
     spawn("backup", format!("Continue backup {}", partial.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), move || {
         run_backup(&id2, req, None, perf, split, Some((partial, password)))
@@ -1794,7 +1797,11 @@ fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>
     let staged = match &plan.fit {
         Some(f) => {
             stage(&format!("Smaller disk: reading partition {}'s file table from the archive", f.number));
-            match super::ntfsfit::analyze(&mut a, &idx, f)? {
+            let analysed = super::ntfsfit::analyze(&mut a, &idx, f)?;
+            // For the integration checks: take the temporary-disk path on purpose.
+            #[cfg(test)]
+            let analysed = if std::env::var("GATE_NO_DIRECT").is_ok() { Err("forced by the test".to_string()) } else { analysed };
+            match analysed {
                 Ok(r) => {
                     note(format!(
                         "Partition {} is made smaller while restoring: {} MB of {} file(s) past the new end move below it.",
@@ -2009,6 +2016,7 @@ fn stage_fit(a: &mut Archive, m: &Manifest, idx: &[IndexEntry], f: &restore::Fit
     let size = MIB + f.old_length.div_ceil(MIB) * MIB + MIB;
     let mut td = vhd::TempDisk::create(folder, size, sector as u32)?;
     let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
+    crate::disks::take_own_disk(td.vhd.as_ref().unwrap().number()?)?;
     let dev = vhd::open_rw(&phys)?;
     table::build::try_gpt(&dev, &[(MIB, f.old_length / sector * sector, table::BASIC_DATA)]).map_err(|e| format!("Writing the temporary disk's partition table failed: {e}"))?;
     let mut rw = restore::DevRw { dev: &dev, pos: 0 };
@@ -2023,7 +2031,7 @@ fn stage_fit(a: &mut Archive, m: &Manifest, idx: &[IndexEntry], f: &restore::Fit
     v.detach()?;
     v.attach(false, false)?;
     let n = v.number()?;
-    crate::disks::allow_own_disk(n)?;
+    crate::disks::take_own_disk(n)?;
     let mut volume = String::new();
     for _ in 0..80 {
         if let Ok(d) = layout_disk(n) {
@@ -2134,6 +2142,7 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     stage("Restore test: making a disposable virtual disk");
     let mut td = vhd::TempDisk::create(folder, size, sector as u32)?;
     let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
+    crate::disks::take_own_disk(td.vhd.as_ref().unwrap().number()?)?;
     let dev = vhd::open_rw(&phys)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");

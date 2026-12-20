@@ -221,6 +221,7 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
     if let Some(plan) = &own {
         // Free space belongs to no volume, so the file system goes on before the partition.
         step(Some("Writing the file system"));
+        disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
         let mut writer = &disk;
         crate::fsformat::write(&mut writer, offset, plan).map_err(|e| format!("Could not write the file system: {e}."))?;
     }
@@ -418,6 +419,7 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
         let mut request = [0u8; 16];
         put32(&mut request, 0, target.number);
         request[8..].copy_from_slice(&(new_length - length).to_le_bytes());
+        disks::same_media(&disk).map_err(|e| format!("Could not grow the partition: {e}."))?;
         let volume = if sys::ioctl(&disk, IOCTL_DISK_GROW_PARTITION, &request, 0).is_err() {
             write_layout(&disk, target.disk, &with_length(&layout, index, new_length))?;
             stage("table-written")?;
@@ -722,6 +724,8 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
     loop {
         for &number in &numbers {
             let Ok(volume) = open(number) else { continue };
+            // Unhiding writes the table of whatever disk this very handle is on.
+            disks::authorize_volume(&volume)?;
             if !mbr {
                 // GPT: the volumes come up offline. On MBR they come up hidden, and
                 // bringing a hidden one "online" takes it offline instead, after which
@@ -896,6 +900,7 @@ pub(crate) fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 /// Writes disk `number`'s partition table and records the result for the screen.
 pub(crate) fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
+    disks::same_media(disk).map_err(|e| format!("Could not write the partition table: {e}."))?;
     sys::ioctl(disk, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, layout, 0)
         .map_err(|e| format!("Could not write the partition table: {e}"))?;
     let _ = disks::reread(disk);
@@ -976,6 +981,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
     if let Some(plan) = &own {
         step(Some("Writing the file system"));
+        disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
         let mut writer = &disk;
         crate::fsformat::write(&mut writer, target.offset, plan)
             .map_err(|e| lost(format!("Could not write the file system: {e}.")))?;

@@ -348,6 +348,11 @@ pub fn run(
     // Completions to handle: (slot, kind, ok, bytes, error).
     let mut events: VecDeque<(usize, Kind, Option<std::io::Error>)> = VecDeque::new();
     let source = source;
+    // The handle that was authorized; the overlapped one is on the same device.
+    let checked: Option<File> = match target.as_deref().filter(|_| writes) {
+        Some(f) => Some(f.try_clone()?),
+        None => None,
+    };
     let mut target = target;
 
     // Submits a request; a failure to submit becomes a completion with that error.
@@ -360,6 +365,12 @@ pub fn run(
         let buffer = slot.buffers[which].at;
         let pointer = &mut request.overlapped as *mut Overlapped;
         slot.unhandled += 1;
+        if kind == Kind::Write
+            && let Some(Err(e)) = checked.as_ref().map(crate::disks::same_media)
+        {
+            events.push_back((index, kind, Some(e)));
+            return;
+        }
         // SAFETY: the buffer holds `length` bytes and is not touched until this request
         // completes; the OVERLAPPED is boxed, so it does not move meanwhile.
         let ok = unsafe {

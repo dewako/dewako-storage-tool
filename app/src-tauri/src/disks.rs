@@ -1061,6 +1061,9 @@ fn handle_identity(disk: &File) -> Option<String> {
 pub(crate) fn authorize(disk: &File, number: u32) -> Result<(), String> {
     let id = if crate::environment::is_winpe() { handle_identity(disk) } else { None };
     if crate::protect::may_write(crate::environment::is_winpe(), id.as_deref(), &crate::protect::allowed()) {
+        if crate::environment::is_winpe() {
+            note_media(disk);
+        }
         Ok(())
     } else {
         Err(format!("Disk {number} is write-protected. Allow writing to it first (Disks page), then try again."))
@@ -1115,18 +1118,68 @@ pub(crate) fn authorize_path(path: &str) -> Result<(), String> {
     authorize_volume(&volume)
 }
 
-/// Allows the virtual disk the app has just attached for its own scratch work.
+/// The media count of each device a write was authorized for, by device name. A memory
+/// card swapped inside one reader keeps the device, and so an open handle; only the count
+/// changes. Filled in the recovery environment only.
 #[cfg(windows)]
-pub(crate) fn allow_own_disk(number: u32) -> Result<(), String> {
+static MEDIA: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(windows)]
+fn media_count(disk: &File) -> Option<u32> {
+    sys::ioctl(disk, IOCTL_STORAGE_CHECK_VERIFY2, &[], 4).ok().filter(|c| c.len() >= 4).map(|c| le32(&c, 0))
+}
+
+#[cfg(windows)]
+fn note_media(disk: &File) {
+    if let (Some(name), Some(count)) = (sys::handle_name(disk), media_count(disk)) {
+        // For the media-change tests: records another count than the device reports.
+        #[cfg(test)]
+        let count = if std::env::var("GATE_MEDIA_CHANGE").is_ok() { count.wrapping_add(1) } else { count };
+        MEDIA.lock().unwrap_or_else(|p| p.into_inner()).insert(name, count);
+    }
+}
+
+/// Called before writing through an authorized handle: fails once the medium in the drive
+/// is not the one that was authorized. A swap between this check and the write it guards
+/// is not caught, and whether Windows counts a swap it was not asked about is untested.
+#[cfg(windows)]
+pub(crate) fn same_media(disk: &File) -> std::io::Result<()> {
+    let recorded = {
+        let media = MEDIA.lock().unwrap_or_else(|p| p.into_inner());
+        if media.is_empty() {
+            return Ok(());
+        }
+        sys::handle_name(disk).and_then(|name| media.get(&name).copied())
+    };
+    if crate::protect::media_unchanged(recorded, recorded.and_then(|_| media_count(disk))) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("the medium in the drive changed, so nothing more is written to it"))
+    }
+}
+
+/// Makes a virtual disk the app has just attached for its own scratch work writable: in
+/// the recovery environment every disk arrives offline and read-only. Anything that is
+/// not a virtual disk is refused.
+#[cfg(windows)]
+pub(crate) fn take_own_disk(number: u32) -> Result<(), String> {
     if !crate::environment::is_winpe() {
         return Ok(());
     }
-    let disk = attribute_handle(number.into()).map_err(|e| format!("Could not open the temporary virtual disk: {e}"))?;
+    let fail = |e: std::io::Error| format!("The temporary virtual disk could not be made writable: {e}");
+    let disk = attribute_handle(number.into()).map_err(fail)?;
     if sys::ioctl(&disk, IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], 1024).ok().map(|d| le32(&d, 28)) != Some(BUS_FILE_BACKED_VIRTUAL) {
         return Err(format!("Disk {number} is not a virtual disk."));
     }
     let id = handle_identity(&disk).ok_or("The temporary virtual disk cannot be identified.")?;
-    crate::protect::allow(&id).map_err(|e| format!("Could not record the temporary virtual disk: {e}"))
+    crate::protect::allow(&id).map_err(|e| format!("Could not record the temporary virtual disk: {e}"))?;
+    set_attribute(&disk, DISK_ATTRIBUTE_READ_ONLY, false).map_err(fail)?;
+    set_attribute(&disk, DISK_ATTRIBUTE_OFFLINE, false).map_err(fail)?;
+    let state = sys::ioctl(&disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, &[], 16).map_err(fail)?;
+    if state.len() < 16 || le64(&state, 8) & (DISK_ATTRIBUTE_OFFLINE | DISK_ATTRIBUTE_READ_ONLY) != 0 {
+        return Err("Windows kept the temporary virtual disk offline or read-only.".into());
+    }
+    Ok(())
 }
 
 /// Only Windows has the recovery environment.
@@ -1147,7 +1200,11 @@ pub(crate) fn authorize_path(_: &str) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(windows))]
-pub(crate) fn allow_own_disk(_: u32) -> Result<(), String> {
+pub(crate) fn take_own_disk(_: u32) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn same_media(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -1447,6 +1504,13 @@ pub fn mount_read_only() -> Vec<String> {
 #[cfg(windows)]
 pub fn hidden_letters() -> Vec<String> {
     scan().hidden
+}
+
+/// A disk's attributes (bit 0 offline, bit 1 read-only), for the integration checks.
+#[cfg(all(test, windows))]
+pub(crate) fn attributes(number: u32) -> Option<u64> {
+    let disk = sys::query_handle(&format!(r"\\.\PhysicalDrive{number}")).ok()?;
+    sys::ioctl(&disk, IOCTL_DISK_GET_DISK_ATTRIBUTES, &[], 16).ok().filter(|a| a.len() >= 16).map(|a| le64(&a, 8))
 }
 
 /// Each question `read_disk` asks, with Windows' answer, for the integration checks.

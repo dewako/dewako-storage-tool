@@ -216,6 +216,16 @@ fn operation(name: &str, target: &Value) -> Result<String, String> {
         change(action, extra)
     };
     match name {
+        // A Smart clone that also converts the partition table, so volumes get unhidden.
+        "clone-convert" => {
+            crate::clone::start_clone(number(&of_size(SOURCE_MB)), n, id, "ERASE".into(), true, false, Some("smart".into()), Some("mbr".into()), None, None)?;
+            wait_clone()
+        }
+        "clone-overlapped" | "clone-threads" => {
+            let io = if name == "clone-threads" { "threads" } else { "overlapped" };
+            crate::clone::start_clone(number(&of_size(SOURCE_MB)), n, id, "ERASE".into(), true, false, Some("exact".into()), None, None, Some(io.into()))?;
+            wait_clone()
+        }
         "clone" | "clone-reopen" => {
             let io = (name == "clone-reopen").then(|| "overlapped".to_string());
             crate::clone::start_clone(number(&of_size(SOURCE_MB)), n, id, "ERASE".into(), true, false, Some("exact".into()), None, None, io)?;
@@ -284,7 +294,7 @@ fn replacement_step() {
     match expect.as_str() {
         "refused" => {
             let why = result.expect_err("must be refused");
-            assert!(["write-protected", "read-only", "removed or replaced"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
+            assert!(["write-protected", "read-only", "removed or replaced", "medium in the drive changed"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
             assert_eq!(before, after, "a refused operation changed the disk");
         }
         "run" => {
@@ -533,6 +543,44 @@ fn step() {
             assert_eq!(target["offline"], true, "a writable copy with the source's ID came online");
         }
         "op" => replacement_step(),
+        // An interrupted backup onto the disk of size GATE_DISK, to try to continue.
+        "backup-child" => println!("backup: {:?}", backup(format!(r"{}:\partial.dsb", first_data_partition(&disk())["letter"].as_str().unwrap()))),
+        "make-partial" => {
+            kill_when("backup-child", || !crate::backup::engine::backup_interrupted().is_empty());
+            println!("interrupted: {:?}", crate::backup::engine::backup_interrupted().iter().map(|j| j["id"].clone()).collect::<Vec<_>>());
+        }
+        "resume-backup" => {
+            let id = crate::backup::engine::backup_interrupted()[0]["id"].as_str().unwrap().to_string();
+            crate::backup::engine::backup_resume(id, None).expect("continued");
+            wait_job().expect("the backup finished");
+        }
+        "resume-backup-refused" => {
+            let n = number(&disk());
+            let id = crate::backup::engine::backup_interrupted()[0]["id"].as_str().unwrap().to_string();
+            refused(n, "backup_resume", || crate::backup::engine::backup_resume(id.clone(), None));
+        }
+        // What Windows does to a virtual disk the app attaches, moment by moment.
+        "vhd-probe" => {
+            use std::os::windows::fs::FileExt;
+            let folder = std::path::PathBuf::from(env("GATE_ACTION"));
+            let mut td = crate::backup::vhd::TempDisk::create(&folder, 64 * MIB, 512).expect("a temporary disk");
+            let started = Instant::now();
+            let physical = td.vhd.as_mut().unwrap().attach(false, false).expect("attach");
+            let n = td.vhd.as_ref().unwrap().number().unwrap();
+            let device = crate::backup::vhd::open_rw(&physical).expect("open");
+            let sector = vec![0u8; 8192];
+            let at = (sector.as_ptr() as usize).wrapping_neg() % 4096;
+            let mut last = String::new();
+            while started.elapsed() < Duration::from_secs(8) {
+                let write = device.file.seek_write(&sector[at..at + 4096], 0).map(|_| "ok".to_string()).unwrap_or_else(|e| e.raw_os_error().unwrap_or(0).to_string());
+                let state = format!("attributes={:?} write={write}", crate::disks::attributes(n));
+                if state != last {
+                    println!("{:>5} ms  {state}", started.elapsed().as_millis());
+                    last = state;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         "backup" => println!("backup: {:?}", backup(archive()).expect("the archive for the restore tests")),
         other => panic!("unknown step {other}"),
     }

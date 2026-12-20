@@ -707,6 +707,7 @@ pub fn start_clone(
             begin("Finishing", 0);
             let table_note = match &conversion {
                 Some((plan, to_gpt, notes)) => {
+                    crate::disks::same_media(&dst)?;
                     crate::migrate::write(&mut dst, plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
                     let notes: String = notes.iter().map(|n| format!(" {n}")).collect();
                     format!(" The partition table was converted to {}, with new disk and partition IDs.{notes}",
@@ -715,6 +716,7 @@ pub fn start_clone(
                 None => {
                     let id = new_id.then(random_guid);
                     let before = saved_ids(&mut dst, pair.sector);
+                    crate::disks::same_media(&dst)?;
                     let mut text = match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
                         Table::Gpt if pair.target_size != pair.source_size => {
                             " The GPT backup table was moved to the end of the target.".to_string()
@@ -724,6 +726,7 @@ pub fn start_clone(
                     };
                     // New IDs would leave Windows' boot settings pointing at the old ones.
                     let after = saved_ids(&mut dst, pair.sector);
+                    crate::disks::same_media(&dst)?;
                     for n in crate::bootfix::retarget(&mut dst, pair.sector, &before, &after)? {
                         text += &format!(" {n}");
                     }

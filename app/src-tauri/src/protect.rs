@@ -110,6 +110,12 @@ pub fn may_write(winpe: bool, identity: Option<&str>, allowed: &HashSet<String>)
     !winpe || identity.is_some_and(|id| allowed.contains(id))
 }
 
+/// Whether writing may go on: a device whose media count was recorded must still report
+/// it. One that reports none any more does not.
+pub fn media_unchanged(recorded: Option<u32>, now: Option<u32>) -> bool {
+    recorded.is_none_or(|count| now == Some(count))
+}
+
 /// Kept on the RAM disk: shared by the suite's programs and gone at restart. One empty
 /// file for each allowance, named by it, so programs writing at once cannot lose one.
 fn store() -> PathBuf {
@@ -527,6 +533,14 @@ mod tests {
         }
         assert!(!may_write(true, None, &allowed), "not identifiable");
         assert!(may_write(false, None, &HashSet::new()), "installed Windows is not gated here");
+    }
+
+    #[test]
+    fn a_changed_or_unreadable_medium_stops_writing() {
+        assert!(media_unchanged(None, None), "not tracked, as on installed Windows");
+        assert!(media_unchanged(Some(3), Some(3)));
+        assert!(!media_unchanged(Some(3), Some(4)), "another card in the reader");
+        assert!(!media_unchanged(Some(3), None), "no medium, or no answer");
     }
 
     #[test]
