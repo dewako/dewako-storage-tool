@@ -560,7 +560,12 @@ Commits `9ce95ef` and `cd07bdc` on top of `cd1bc29`, **local until the owner app
 
 The first version of fix 2 let NTFS shrink before noticing the change; the VM run showed it and `cd07bdc` fixes it.
 
-**Regression after `cd07bdc`, not complete:** the earlier gate scenarios up to the same-ID clone passed (refusals identical; move, restore entry and rollback then succeeded). The whole-move step, the disk-swap cases and the real-disk tests did **not** run: drive C: of the development PC filled up. `app` 271 passed (38 ignored); `winpe` 25 (1 ignored) at `9ce95ef`.
+**Regression after `cd07bdc`:**
+* The earlier gate scenarios passed (refusals identical; move, restore entry, rollback and a whole uninterrupted move succeeded).
+* Clone, restore and format with a disk swapped for a writable copy: refused, replacement byte-identical.
+* Real-disk tests on new virtual disks: exFAT and FAT32 formats, resize, exFAT resize and clone passed. `real_partition_changes` and `real_native_changes` failed for the reasons found in the validation (the test reads too early; it needs protected partitions and automatic mounting).
+* `real_plan_engine` and `real_crash_during_move` **failed on the development PC**: "Files on Z: are open". The build from before these fixes (`490fbef`) failed the same way, and both tests passed with the latest code inside a clean VM. What holds the volume open on the PC is not known.
+* `app` 271 passed (38 ignored); `winpe` 25 (1 ignored).
 
 **Still unverified:** a real card reader, physical USB sticks and cards, physical PCs, physical hot-swap.
 
