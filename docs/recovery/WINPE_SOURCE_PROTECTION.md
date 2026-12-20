@@ -143,3 +143,25 @@ Round 4 ran the new gates through real operations in a VM; see `PHASE_1_CLOSURE.
 
 A disk and its copy cannot both be online. Brought online while write-protected, the second is shown by Windows with no size and no partitions (error 19), so protection keeps it **offline and read-only** instead; `protect::held_for_twin` decides by partition style and disk ID alone, never by serial or size. It becomes writable only after the person allows writing to that very device, and comes online only through "Bring the disk online", which gives it a new ID. This supersedes the round 4 note that a duplicate is not listed. Tests, results and limitations: `PHASE_1_CLOSURE.md`, round 5.
 
+## Three different things that stop a write (round 6)
+
+Earlier sections call several of these "guards" or "gates". They are not equally strong.
+
+| Layer | What it is | What it is not |
+|---|---|---|
+| UI checks (`is_protected`, shown read-only, confirmations) | What the screens refuse to start | Not protection: they judge a listing taken earlier |
+| Windows enforcement (SAN policy "offline all", the read-only attribute) | The kernel refuses writes to a disk that carries the attribute. In the Hyper-V VM a hot-plugged disk arrived offline **and** read-only | Not guaranteed for every medium. Offline alone does not stop raw writes. Unverified on physical USB sticks and cards |
+| Backend authorization (`disks::authorize`) | Each handle that writes is checked, where it is opened, against the device that handle is on. A handle cannot move to a replacement | Does not bind tools that take only a name (below) |
+
+Until round 6 the third layer did not exist for clone, restore or partition changes: they checked a layout snapshot and then opened the disk by number. Those paths relied on Windows enforcement alone.
+
+**Bound to the handle:** clone (including the overlapped writer's second handle), partition clone, restore, partition create, delete, format, resize, split, bring online, journal recovery, exFAT rollback, and NTFS shrink and extend (through the volume handle).
+
+**Checked by name just before, not bound:** `FormatEx`, `chkdsk /f`, volume labels, and the destination folders of backup, imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement.
+
+**Refused in the recovery environment:** changes through Windows' PowerShell storage service (including ReFS extension) and the `partition_tool` defragment action.
+
+**Not gated:** logs, journals and saved reports are ordinary file writes; the temporary virtual disk of a "smaller disk" restore is allowed by the app itself after it attaches it; installed Windows has no backend authorization.
+
+A disk the person separately allowed is authorized: the gate answers "was this device allowed", not "is this the device the screen showed".
+

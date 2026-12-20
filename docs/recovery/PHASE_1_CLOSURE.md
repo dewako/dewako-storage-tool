@@ -506,6 +506,46 @@ Gate steps: `testing/gates/README.md`; the log of every step and hash is in the 
 
 **Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap. CI has not run on the local commits.
 
+## Backend authorization of writes (round 6)
+
+**Product commits `382a7a5` and `2870874`, local until the owner approves a push.** No ISO was built from them: the runs below used test binaries of this code inside a VM booted from the round 5 ISO, so the screens and the launcher of this code have **not** been exercised.
+
+### The defect
+Clone, partition clone, restore and the partition changes judged a layout snapshot and then opened the disk **by number**, with no check of authorization on what they opened; the clone's overlapped writer opened a second write handle by number. Only Windows' read-only attribute protected a disk swapped in between.
+
+How far it was exploitable, as measured: with the replacement arriving as this VM delivers it (offline **and** read-only), the old code did **not** modify it (six operations; Windows refused). With the replacement made writable and left offline, to stand for media that arrives writable, the old code wrote to it in all six (clone, clone with overlapped I/O, restore, partition clone, delete, format). That arrival state was produced by a test hook; it was not observed on real hardware, which is untested.
+
+### The fix
+Each write handle is checked against the device it is open on (`disks::authorize`); the other layers and what is only checked by name are listed in `WINPE_SOURCE_PROTECTION.md`.
+
+### Swap tests
+The operation starts on an allowed disk, pauses in the backend before opening it for writing, and the disk is replaced by a byte copy. The replacement's SHA-256 is taken on the host before it is attached and in WinPE after the operation.
+
+| Operation | Read-only arrival | Writable arrival | Unauthorized (no swap) | Authorized |
+|---|---|---|---|---|
+| clone, restore, partial restore, partition clone, create, delete, format, grow, shrink, split | refused, identical | refused, identical | refused, identical | succeeded |
+| clone with overlapped writer | refused, identical | refused, identical | refused, identical | not run |
+| label, `chkdsk` repair, backup destination, recovery destination (checked by name) | refused because the volume was gone; identical | not run | refused, identical | succeeded |
+
+Restore and partition clone unmount the target before opening it, which writes to the original; for them only the host baseline is meaningful, and the first runs without it were repeated. After authorized clone, restore, partial restore and partition clone, the 20 files matched and `chkdsk` was clean.
+
+### Earlier scenarios, with the corrected code
+Bring online (refused and accepted), resume a move, restore entry, exFAT rollback, verify, dismiss, same-ID clone and a whole uninterrupted move passed; refusals were identical. One interrupted-move step failed once with "Could not write the journal: Access is denied" and passed on a fresh disk; the likely cause, not proven, is the test reading the journal every millisecond while it was being renamed. The same could happen if another program reads a journal while it is saved; that code is unchanged.
+
+The first commit of this round broke every partition move and resize resume (two table writes through a read-only handle). The unit tests did not see it; the VM and real-disk runs did.
+
+### Other tests
+`app` 270 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; front-end build; 9 wait tests. Real-disk tests on new virtual disks under installed Windows: move, crash during move, exFAT formats, resize, exFAT resize and clone passed. `real_partition_changes` and `real_native_changes` **failed**, the same way on the old code: the first found no file system on the new partition, the second needs a Recovery partition.
+
+### Limitations
+* Name-only tools (`FormatEx`, `chkdsk`, labels, destinations) are not bound to a device.
+* A disk allowed separately is authorized even if it is not the one the screen showed.
+* Installed Windows has no backend authorization.
+* The "smaller disk" restore allows its own temporary virtual disk; that path was not run in the recovery environment.
+* The PowerShell paths are now refused there, so ReFS extension is not available in it.
+* Physical USB sticks, memory cards, physical PCs and hot-swap remain **unverified**.
+* No independent review of this round.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
