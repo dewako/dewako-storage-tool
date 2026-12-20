@@ -188,11 +188,11 @@ fn wait_job() -> Result<String, String> {
     }
 }
 
-fn backup(destination: String) -> Result<String, String> {
+fn backup(destination: String, method: &str) -> Result<String, String> {
     let source = of_size(SOURCE_MB);
     let request = serde_json::json!({
         "kind": "disk",
-        "source": { "disk": source["number"], "disk_id": source["id"], "whole_disk": true, "method": "used", "raw_allowed": true, "live": "offline" },
+        "source": { "disk": source["number"], "disk_id": source["id"], "whole_disk": true, "method": method, "raw_allowed": true, "live": "offline" },
         "destination": destination, "split_mb": 0, "description": "gate", "tags": [],
         "compression": crate::backup::codec::Compression::RECOMMENDED,
         "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "none", "restore_test": false,
@@ -266,7 +266,7 @@ fn operation(name: &str, target: &Value) -> Result<String, String> {
         "split" => on_part("split", serde_json::json!({ "size_mb": 100, "fs": "NTFS", "label": "SPLIT" })),
         "label" => on_part("label", serde_json::json!({ "label": "RENAMED" })),
         "repair" => crate::partition::check_volume(&letter(), true),
-        "backup-destination" => backup(format!(r"{}:\backup.dsb", letter())),
+        "backup-destination" => backup(format!(r"{}:\backup.dsb", letter()), "used"),
         "undelete-destination" => crate::recovery::destination(number(&of_size(SOURCE_MB)), &format!(r"{}:\", letter())).map(|_| "Destination accepted".into()),
         other => panic!("unknown operation {other}"),
     }
@@ -549,7 +549,7 @@ fn step() {
         }
         "op" => replacement_step(),
         // An interrupted backup onto the disk of size GATE_DISK, to try to continue.
-        "backup-child" => println!("backup: {:?}", backup(format!(r"{}:\partial.dsb", first_data_partition(&disk())["letter"].as_str().unwrap()))),
+        "backup-child" => println!("backup: {:?}", backup(format!(r"{}:\partial.dsb", first_data_partition(&disk())["letter"].as_str().unwrap()), "every")),
         "make-partial" => {
             kill_when("backup-child", || !backups().is_empty());
             println!("interrupted: {:?}", backups().iter().map(|j| j["id"].clone()).collect::<Vec<_>>());
@@ -586,7 +586,7 @@ fn step() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        "backup" => println!("backup: {:?}", backup(archive()).expect("the archive for the restore tests")),
+        "backup" => println!("backup: {:?}", backup(archive(), "used").expect("the archive for the restore tests")),
         other => panic!("unknown step {other}"),
     }
     println!("=== {step} PASSED");
