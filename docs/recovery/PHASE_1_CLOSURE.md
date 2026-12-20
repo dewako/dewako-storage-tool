@@ -546,6 +546,24 @@ The first commit of this round broke every partition move and resize resume (two
 * Physical USB sticks, memory cards, physical PCs and hot-swap remain **unverified**.
 * No independent review of this round.
 
+## Review findings 1 to 5 fixed (round 7)
+
+Commits `9ce95ef` and `cd07bdc` on top of `cd1bc29`, **local until the owner approves a push**. A review pass by the author found these; it was not independent. No ISO was built from them: the checks used test binaries (and one newly built `dsb.exe`) inside a VM booted from the `cd1bc29` ISO.
+
+| # | Finding | Fix | Check |
+|---|---|---|---|
+| 1 | The restore test failed in the recovery environment (the app's own virtual disk arrives offline and read-only within 8 ms of attaching) | The app makes its virtual disk writable after each attach | `dsb test` passed; a smaller-disk restore forced through the temporary disk kept all 20 files, `chkdsk` clean |
+| 2 | A card swapped in the same reader could keep an authorized handle | Media change count checked before writes | **Simulated** change: clone (both write modes), partition clone, restore, create, delete, format, grow, shrink and split refused, disk byte-identical |
+| 3 | Continuing a backup skipped the destination check | Checked before resuming | Refused after the disk was re-attached, identical; continued once allowed |
+| 4 | Unhiding volumes after a clone opened them by disk number only | Each volume handle is authorized | A converting clone succeeded and kept its files; the refusal itself was not provoked |
+| 5 | The documents overstated what is bound to the handle | Corrected: the file system written by Windows' formatter is not bound | |
+
+The first version of fix 2 let NTFS shrink before noticing the change; the VM run showed it and `cd07bdc` fixes it.
+
+**Regression after `cd07bdc`, not complete:** the earlier gate scenarios up to the same-ID clone passed (refusals identical; move, restore entry and rollback then succeeded). The whole-move step, the disk-swap cases and the real-disk tests did **not** run: drive C: of the development PC filled up. `app` 271 passed (38 ignored); `winpe` 25 (1 ignored) at `9ce95ef`.
+
+**Still unverified:** a real card reader, physical USB sticks and cards, physical PCs, physical hot-swap.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.

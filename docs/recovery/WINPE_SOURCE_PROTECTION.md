@@ -155,13 +155,19 @@ Earlier sections call several of these "guards" or "gates". They are not equally
 
 Until round 6 the third layer did not exist for clone, restore or partition changes: they checked a layout snapshot and then opened the disk by number. Those paths relied on Windows enforcement alone.
 
-**Bound to the handle:** clone (including the overlapped writer's second handle), partition clone, restore, partition create, delete, format, resize, split, bring online, journal recovery, exFAT rollback, and NTFS shrink and extend (through the volume handle).
+**Bound to the handle:** the raw writes of clone (including the overlapped writer's second handle), partition clone and restore; partition table writes (create, delete, format, resize, split, bring online, journal recovery); exFAT resize and rollback; unhiding volumes after a clone (each volume handle); and NTFS shrink and extend (through the volume handle).
 
-**Checked by name just before, not bound:** `FormatEx`, `chkdsk /f`, volume labels, and the destination folders of backup, imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement.
+**Checked by name just before, not bound:** `FormatEx` (so the NTFS file system written by Windows' formatter in a create or format is **not** bound, although the table changes around it are), `chkdsk /f`, volume labels, and the destination folders of backup (start and continue), imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement.
 
 **Refused in the recovery environment:** changes through Windows' PowerShell storage service (including ReFS extension) and the `partition_tool` defragment action.
 
 **Not gated:** logs, journals and saved reports are ordinary file writes; the temporary virtual disk of a "smaller disk" restore is allowed by the app itself after it attaches it; installed Windows has no backend authorization.
 
 A disk the person separately allowed is authorized: the gate answers "was this device allowed", not "is this the device the screen showed".
+
+## Media changes and the app's own disks (round 7)
+
+A memory card swapped inside one reader keeps the device, so an open, authorized handle stays. Every write path now compares the drive's media change count with the one recorded at authorization and stops when it differs or cannot be read. This narrows the window but does not close it: a swap between the check and the write is not seen, and whether Windows counts a swap on real readers is **untested**. The runs simulated it by recording a different count.
+
+The app's own temporary virtual disk (restore test, smaller-disk restore) arrives offline and read-only in the recovery environment like any disk. The app now makes it writable, only if Windows says it is a virtual disk.
 
