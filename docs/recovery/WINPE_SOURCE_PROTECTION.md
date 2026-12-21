@@ -157,7 +157,7 @@ Until round 6 the third layer did not exist for clone, restore or partition chan
 
 **Bound to the handle:** the raw writes of clone (including the overlapped writer's second handle), partition clone and restore; partition table writes (create, delete, format, resize, split, bring online, journal recovery); exFAT resize and rollback; and NTFS shrink and extend (through the volume handle).
 
-**Checked by name just before, not bound:** `FormatEx` (so the NTFS file system written by Windows' formatter in a create or format is **not** bound, although the table changes around it are), `chkdsk /f`, volume labels, and the destination folders of backup (start and continue), imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement.
+**Checked by name just before, not bound:** `chkdsk /f`, volume labels, and the destination folders of backup (start and continue), imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement; backup archives and images are re-checked about every five seconds while they are written, and recovered files before each file. NTFS, exFAT and FAT32 are written by the app's own writer, which is bound; Windows' formatter (`FormatEx`) is not used in the recovery environment (a logical MBR partition cannot be formatted there). An earlier version of this section wrongly said `FormatEx` wrote NTFS on create and format.
 
 **Refused in the recovery environment:** changes through Windows' PowerShell storage service (including ReFS extension) and the `partition_tool` defragment action.
 

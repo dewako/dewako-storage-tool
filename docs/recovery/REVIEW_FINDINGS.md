@@ -62,11 +62,15 @@ allowed disk in the recovery environment.
 
 ## 3. The documents say every write path is checked: High (the gap behind the text)
 
-**Affected operations:** Windows' `FormatEx` (NTFS create and format), `chkdsk /f`, volume
-labels, and files written to destination folders. They open by name.
+**Affected operations:** `chkdsk /f`, volume labels and files written to destination folders; they
+open by name. The review also named Windows' `FormatEx` for NTFS create and format, which was
+wrong: the app writes NTFS itself. `FormatEx` is reached only to format a logical MBR partition
+where it is.
 
-**Remediation:** check the disk handle's medium immediately before `FormatEx`; correct the text.
-The rest cannot be bound with these Windows interfaces and stays a stated limitation.
+**Remediation:** check the disk handle's medium immediately before `FormatEx` (done), then do not use
+`FormatEx` in the recovery environment at all; re-check file destinations while they are
+written; correct the text. The rest cannot be bound with these Windows interfaces and stays a
+stated limitation.
 
 **Acceptance:** the text names what is not checked. The remaining window is reported as open.
 
@@ -102,7 +106,7 @@ tests actually run on it, and separate observations from guesses.
 | 7 | One guard (`disks::require_disposable`) in front of every destructive ignored test found | Unit test of the rule; probe refused four physical disks; accepted disks used in a VM and on the host | A small virtual disk holding real data passes. Scripts in `testing/` have their own guards and were not changed |
 | 1 | `disks::Checked` around the file-system writer, conversion, clone finishing and boot settings | Create and format refused with a simulated change, disk identical | The other two paths were not provoked |
 | 4, 5 | Record per handle (`protect::Records`), refuses anything unknown; duplicates copy it | Unit tests for both; all write operations above still succeed when allowed | A swap between the check and the write is not seen. Real readers untested |
-| 3 | Check before `FormatEx`; round 7 text superseded by this file | Not provoked on its own | `FormatEx`, `chkdsk /f`, labels and file destinations are still not bound to a device |
+| 3 | `FormatEx` refused in the recovery environment; destinations re-checked while written; text corrected (the earlier text wrongly put NTFS create and format on `FormatEx`) | Unit tests | `chkdsk /f`, labels and file destinations are still opened by name |
 | 6 | Text only | | Unhiding is authorized by disk number |
 | 2 | Closure document and PR description | | |
 

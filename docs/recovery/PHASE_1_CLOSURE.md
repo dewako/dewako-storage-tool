@@ -538,7 +538,7 @@ The first commit of this round broke every partition move and resize resume (two
 `app` 270 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; front-end build; 9 wait tests. Real-disk tests on new virtual disks under installed Windows: move, crash during move, exFAT formats, resize, exFAT resize and clone passed. `real_partition_changes` and `real_native_changes` **failed**, the same way on the old code: the first found no file system on the new partition, the second needs a Recovery partition.
 
 ### Limitations
-* Name-only tools (`FormatEx`, `chkdsk`, labels, destinations) are not bound to a device.
+* Name-only tools (`chkdsk`, labels, destinations) are not bound to a device. (This line once listed `FormatEx`; it is not used in the recovery environment.)
 * A disk allowed separately is authorized even if it is not the one the screen showed.
 * Installed Windows has no backend authorization.
 * The "smaller disk" restore allows its own temporary virtual disk; that path was not run in the recovery environment.
