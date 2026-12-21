@@ -602,7 +602,7 @@ export default function App() {
       setError("");
       await Promise.all(list.map(async (d) => {
         // Health queries go through the USB adapter, and some adapters reset the drive over
-        // them. A USB drive is asked once when it appears, with the standard query only.
+        // them. A USB drive is asked once when it appears.
         const usb = d.bus === "USB";
         if (usb) {
           if (asked.current.has(d.id)) return;
@@ -612,8 +612,17 @@ export default function App() {
         try {
           result = { smart: await invoke<Smart>("read_smart", { id: d.id, quiet: usb }) };
         } catch (e) {
-          // No answer is not a fault: the user can still ask for the wider search.
-          result = usb ? { skipped: true } : { error: String(e) };
+          result = { error: String(e) };
+          if (usb) {
+            // The standard query and the chip's own got no answer: the wider search is made once
+            // as well, so that no USB drive is left without its health. It is cut short if the
+            // adapter stops answering. Failing that, the button asks again.
+            try {
+              result = { smart: await invoke<Smart>("read_smart", { id: d.id, quiet: false }) };
+            } catch {
+              result = { skipped: true };
+            }
+          }
         }
         const c = result.smart?.temperature;
         const own = named(d, result.smart);
