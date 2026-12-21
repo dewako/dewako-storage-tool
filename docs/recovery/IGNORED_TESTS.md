@@ -1,0 +1,71 @@
+# The 39 ignored tests and the timing-test failure
+
+Counted with `--list --ignored` at the head that carries this file. An ignored test does not
+run in CI or in a plain `cargo test`; it needs `--ignored`, usually elevated, and many need a
+disk number in an environment variable.
+
+**Rule for the destructive ones:** they may only be run in a disposable VM, or on a new virtual
+disk. Since the review of `15332f7` each takes its disk through `disks::require_disposable`,
+which refuses any disk whose model is not `Msft Virtual Disk`, that is over 16 GB or is the
+system disk. A small virtual disk that holds real data still passes. The guard was checked by
+a unit test and by a read-only probe that refused every physical disk of the host.
+
+## Destructive (22): erase or rewrite the disk they are given
+
+| Test | Needs |
+|---|---|
+| `partition::real_partition_changes`, `real_native_changes`, `real_own_formats`, `real_resize`, `real_exfat_resize`, `real_windows_disk_path` | `DEWAKO_PART_DISK`; automatic mounting on; `real_native_changes` builds its own System, data and Recovery partitions on an empty disk |
+| `partition::real_offline_copy` | `DEWAKO_PART_DISK` and `DEWAKO_TWIN` |
+| `partition::real_refs_extend` | `DEWAKO_REFS_DISK` |
+| `partition::real_exfat_rollback` | An undo record left by an interrupted resize |
+| `partition::real_fast_clone`, `clone::real_disk_clone`, `clone::real_partition_clone` | `DEWAKO_CLONE_SOURCE`, `DEWAKO_CLONE_TARGET` |
+| `storage::real_extend_over_recovery` | `DEWAKO_EXTEND_DISK` |
+| `storage::real_plan_engine`, `real_crash_during_move`, `real_move_child` | `DEWAKO_PLAN_DISK`; `real_crash_during_move` runs on the disk `real_plan_engine` leaves and fails with "no partition at 1100 MB" if that test did not finish; `real_move_child` is a helper that does nothing without `DEWAKO_CHILD_MOVE` |
+| `backup::real_backup_and_restore`, `real_benchmark` | `DEWAKO_BACKUP_DISK` (and `DEWAKO_BENCH_FOLDER`) |
+| `backup::real_4kn_partitions_and_resume` | Makes its own virtual disks |
+| `volresize::real_shrink_volume` | `DEWAKO_VOLUME`, `DEWAKO_MB`; the volume's disks must pass the guard |
+| `iobench::real_clone_bench` | `DEWAKO_BENCH_SOURCE` (read only), `DEWAKO_BENCH_TARGET` |
+| `gatecheck::step` | The integration harness: `GATE`, `GATE_DISK`, others; see `testing/gates/README.md`. Takes a disk by size and refuses non-disposable ones |
+
+## Change disk attributes only (2)
+
+`disks::real_disk_attributes` (virtual disk only, checks the model) and `disks::real_protect_disk`
+(meant for physical media; sets and then undoes the offline and read-only attributes; the disk is
+named by number and model).
+
+## Read only or not destructive (15)
+
+`backup::real_disk_plan`, `partition::real_check`, `overlapped::real_read_only`,
+`speedtest::real_disk_read_only`, `iobench::real_read_bench`, `details::real_details`,
+`tests::real_smart_all`, `disks::print_layout`, `probe_disk`, `time_disk_lists`,
+`print_disposable`, `storage::analyze_all_disks`, `dump_ui_fixture`, `undelete::real_undelete_volume`,
+`recovery::hidden_photorec_recovers_from_an_image` (runs the bundled tool against an image file).
+They were not re-reviewed line by line in this round; they are intended to read only.
+
+## Not exercised at this head
+
+Run on a virtual disk for the head `15332f7` or its fixes: the partition tests, the format and
+resize tests, `real_plan_engine` (in a clean VM only), `real_crash_during_move` (clean VM),
+`real_fast_clone`, the integration harness. **Not run for the fixes after `15332f7`:**
+`real_plan_engine`, `real_crash_during_move`, `real_resize`, `real_exfat_resize`,
+`real_fast_clone`, the clone tests, the backup tests, `real_refs_extend`, `real_shrink_volume`,
+`real_extend_over_recovery`, `real_offline_copy`, `real_windows_disk_path`, the benchmarks.
+The final validation plan (`PHASE_1_ACCEPTANCE.md`) runs them.
+
+## The timing-test failure
+
+`diskio::tests::auto_keeps_threads_unless_overlapped_is_clearly_faster` failed once, at its
+first assertion, when the whole test run used parallel threads, and passed three times alone and
+once in a serial run (274 passed).
+
+* **What it does:** it feeds the copy-method chooser simulated trials that sleep for a fixed
+  time, and expects the chooser to keep the thread method when every trial takes the same time.
+* **Observed:** it failed once under parallel load and passed alone and serially.
+* **Hypothesis, not proven:** the chooser measures wall time, so scheduler delay from other
+  tests running in parallel can make one trial look slower and flip the choice. The test's own
+  comment says jitter was already considered.
+* **Impact:** a flaky test, not shown to be a product defect. Every earlier full run of the
+  tests that the author made passed it in parallel. No product code involved changed in this round, so it is
+  unlikely to be related to the fixes.
+* **Proposed follow-up:** run it in a serial group or give the simulation a wider margin.
+  Not done in this round.

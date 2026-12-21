@@ -575,7 +575,7 @@ A later review of `15332f7` found seven gaps; `REVIEW_FINDINGS.md` rates them by
 
 **Not run for this code:** the disk-swap cases, the Secure Boot source-protection runs, BIOS boot, `real_plan_engine`, `real_crash_during_move` and the other destructive tests (the host had too little scratch space, so no further disk-intensive tests were run).
 
-**Phase 1 acceptance.** The repository holds no single written list of Phase 1 acceptance criteria. Against the owner's stated requirements it is **not yet satisfied**: no ISO from the final code, no physical USB, card or PC validation, and no independent review.
+**Phase 1 acceptance.** Criteria, their status and the plan for the final ISO validation are in `PHASE_1_ACCEPTANCE.md`; the remaining unchecked writes are classified in `WRITE_PATH_RISKS.md`; the ignored tests and a flaky timing test are described in `IGNORED_TESTS.md`. Phase 1 is **not complete**: the final ISO, BIOS boot, physical media and an independent review are outstanding.
 
 ## Decision for the owner
 
