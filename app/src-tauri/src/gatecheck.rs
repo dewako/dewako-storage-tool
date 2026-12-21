@@ -526,8 +526,13 @@ fn step() {
         // allowed, as a replaced disk looks to the check. GATE_ACTION is a folder on it.
         "dest-watch" => {
             use std::io::Write;
-            let folder = env("GATE_ACTION");
-            crate::disks::require_disposable(number(&disk()).into());
+            let target = disk();
+            crate::disks::require_disposable(number(&target).into());
+            let mut folder = env("GATE_ACTION");
+            if folder == "auto" {
+                let letter = target["partitions"].as_array().into_iter().flatten().filter_map(|p| p["letter"].as_str()).find(|l| !l.is_empty()).expect("a lettered partition").to_string();
+                folder = format!("{}\\", letter.trim_end_matches('\\'));
+            }
             crate::disks::authorize_path(&folder).expect("the disk must be allowed first");
             let path = std::path::Path::new(&folder).join("dewako-watch.tmp");
             let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).expect("create");
