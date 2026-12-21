@@ -531,7 +531,7 @@ fn step() {
             let mut folder = env("GATE_ACTION");
             if folder == "auto" {
                 let letter = target["partitions"].as_array().into_iter().flatten().filter_map(|p| p["letter"].as_str()).find(|l| !l.is_empty()).expect("a lettered partition").to_string();
-                folder = format!("{}\\", letter.trim_end_matches('\\'));
+                folder = format!("{}:\\", letter.trim_end_matches(['\\', ':']));
             }
             crate::disks::authorize_path(&folder).expect("the disk must be allowed first");
             let path = std::path::Path::new(&folder).join("dewako-watch.tmp");
