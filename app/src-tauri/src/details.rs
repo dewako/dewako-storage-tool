@@ -55,6 +55,18 @@ fn device_chain(number: u32) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The USB vendor and product ids of the enclosure the disk sits in.
+#[cfg(windows)]
+pub fn usb_id(number: u32) -> Option<(u16, u16)> {
+    usb_ids(&device_chain(number))
+}
+
+fn usb_ids(chain: &[Value]) -> Option<(u16, u16)> {
+    let id = chain.iter().filter_map(|d| d["id"].as_str()).find(|id| id.starts_with("USB\\VID_"))?;
+    let hex = |key: &str| u16::from_str_radix(id_part(id, key)?, 16).ok();
+    Some((hex("VID_")?, hex("PID_")?))
+}
+
 /// The 4096 byte page in which an NVMe controller describes itself.
 #[cfg(windows)]
 fn nvme_identify(number: u32) -> Option<Vec<u8>> {
@@ -383,6 +395,7 @@ mod tests {
         assert_eq!(value(&s, "Interface"), "USB Attached SCSI (UASP)");
         assert_eq!(value(&s, "Vendor information"), "VID: 152D, PID: 0583");
         assert_eq!(value(&s, "Model ID"), "INTEL SSD");
+        assert_eq!(usb_ids(&chain), Some((0x152d, 0x0583)));
     }
 
     /// Reads this computer's disks, read only:

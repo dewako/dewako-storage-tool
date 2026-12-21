@@ -34,6 +34,7 @@ lz4_flex = "0.11"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 zeroize = "1"
+regex = "1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

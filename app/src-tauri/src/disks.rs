@@ -1027,6 +1027,15 @@ fn duplicate_of(scan: &Scan, number: u32, f: &Facts) -> Option<u32> {
     })
 }
 
+/// The name the disk gives itself, or None if it does not answer.
+pub fn model_of(number: u32) -> Option<String> {
+    #[cfg(windows)]
+    let now = with_limit(format!("model {number}"), move || read_disk(number)).flatten();
+    #[cfg(not(windows))]
+    let now: Option<Facts> = None;
+    now.or_else(|| recalled(number)).map(|f| f.model)
+}
+
 /// The sidebar's drive list, in the shape it had when it came from Get-PhysicalDisk.
 pub fn drives() -> Value {
     let scan = scan();

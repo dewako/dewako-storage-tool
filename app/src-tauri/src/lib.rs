@@ -7,6 +7,7 @@ mod clone;
 mod bootfix;
 mod disks;
 mod details;
+mod usbdb;
 mod native;
 mod fsformat;
 mod ntfs;
@@ -400,6 +401,10 @@ fn parse_smart(j: &Value) -> Result<Smart, String> {
 
 /// Runs a program without flashing a console window.
 fn run_hidden(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    hidden(program, args).output().map_err(|e| format!("Could not run {program}: {e}"))
+}
+
+fn hidden(program: &str, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(args);
     #[cfg(windows)]
@@ -408,8 +413,38 @@ fn run_hidden(program: &str, args: &[&str]) -> Result<std::process::Output, Stri
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     command
-        .output()
-        .map_err(|e| format!("Could not run {program}: {e}"))
+}
+
+const NO_ANSWER: &str = "The drive did not answer in time. Unplug a USB drive and plug it in again before trying once more.";
+
+/// As `run_hidden`, but gives up after `limit`: an adapter sent a command it does not
+/// know can leave smartctl waiting for ever.
+fn run_limited(program: &str, args: &[&str], limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = hidden(program, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not run {program}: {e}"))?;
+    let mut pipe = child.stdout.take().ok_or("No output pipe.")?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        let _ = send.send(pipe.read_to_end(&mut stdout).map(|_| stdout));
+    });
+    match receive.recv_timeout(limit) {
+        Ok(stdout) => Ok(std::process::Output {
+            stdout: stdout.map_err(|e| format!("Could not read from {program}: {e}"))?,
+            status: child.wait().map_err(|e| format!("Could not run {program}: {e}"))?,
+            stderr: Vec::new(),
+        }),
+        // Not waited for: a process stuck in the driver ends only when the driver lets go.
+        Err(_) => {
+            let _ = child.kill();
+            Err(NO_ANSWER.into())
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -454,8 +489,8 @@ fn drive_details(id: u32) -> Result<Vec<details::Section>, String> {
         let drives = disks::drives();
         let facts = drives.as_array().into_iter().flatten().find(|d| d["id"] == id)
             .ok_or("This drive is no longer connected.")?;
-        let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
-        Ok(details::read(id, facts["bus"].as_str().unwrap_or(""), facts, known))
+        let known = PASS_THROUGH.lock().map(|m| m.get(&id).cloned()).unwrap_or(None);
+        Ok(details::read(id, facts["bus"].as_str().unwrap_or(""), facts, known.as_deref()))
     }
     #[cfg(not(windows))]
     {
@@ -471,40 +506,58 @@ fn smartctl(args: &[&str]) -> Result<std::process::Output, String> {
     if !std::path::Path::new(&smartctl).exists() {
         return Err("smartmontools is not installed.".into());
     }
-    run_hidden(&smartctl, args)
+    run_limited(&smartctl, args, std::time::Duration::from_secs(40))
 }
 
-/// `quiet` is the read made without being asked: a USB drive then gets only the standard
-/// SATA pass-through, because probing the other bridge types can reset some adapters.
+/// `quiet` is the read made without being asked: a USB drive then gets only one query, its
+/// own chip's or else the standard SATA one, because wrong ones can reset some adapters.
 #[tauri::command(async)]
 fn read_smart(id: u32, quiet: Option<bool>) -> Result<Smart, String> {
     let device = format!("/dev/pd{id}");
-    let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
+    let known = PASS_THROUGH.lock().map(|m| m.get(&id).cloned()).unwrap_or(None);
     if known.is_some() {
-        return smart_with(&device, known);
+        return smart_with(&device, known.as_deref());
     }
-    let remember = |kind: &'static str| {
+    let remember = |kind: &str| {
         if let Ok(mut m) = PASS_THROUGH.lock() {
-            m.insert(id, kind);
+            m.insert(id, kind.to_string());
         }
     };
     match crate::disks::bus_of(id) {
         // SD and MMC cards have no SMART, and card readers pass none through.
         Some(bus) if no_smart_bus(bus) => Err(CARD_READER.into()),
+        // Many card readers present themselves as SCSI disks, and only their name says so.
+        Some("SCSI") if crate::disks::model_of(id).is_some_and(|m| is_card_reader(&m)) => Err(CARD_READER.into()),
         // A USB enclosure answers only when told which bridge chip passes the command on.
         // smartctl's own guess comes last: on a JMS578 it takes a SATA disk for an NVMe one.
         Some("USB") => {
-            let kinds = if quiet == Some(true) { &USB_BRIDGES[..1] } else { USB_BRIDGES };
-            for kind in kinds {
-                if let Ok(smart) = smart_with(&device, Some(kind)) {
-                    remember(kind);
-                    return Ok(smart);
+            #[cfg(windows)]
+            let listed = details::usb_id(id).map(|(vendor, product)| usbdb::installed_types(vendor, product)).unwrap_or_default();
+            #[cfg(not(windows))]
+            let listed: Vec<String> = Vec::new();
+            let kinds = usb_kinds(&listed);
+            // Unasked, a listed enclosure is asked at most twice: the standard way, then its own.
+            let kinds = if quiet == Some(true) { &kinds[..kinds.len().min(if listed.is_empty() { 1 } else { 2 })] } else { &kinds[..] };
+            for &kind in kinds {
+                match smart_with(&device, Some(kind)) {
+                    Ok(smart) => {
+                        remember(kind);
+                        return Ok(smart);
+                    }
+                    // Nothing more is sent to an adapter that has stopped answering.
+                    Err(e) if e == NO_ANSWER => return Err(e),
+                    Err(_) => {}
                 }
             }
             if quiet == Some(true) {
-                return Err("This USB drive did not answer the standard health query.".into());
+                return Err("This USB drive did not answer the health query.".into());
             }
-            smart_with(&device, None).map_err(|first| format!("{first} The USB enclosure did not pass the health data on, with any of the bridge types tried ({}). Many USB card readers and some enclosures cannot.", USB_BRIDGES.join(", ")))
+            let failed = format!("The USB enclosure did not pass the health data on, with any of the bridge types tried ({}). Many USB card readers and some enclosures cannot.", kinds.join(", "));
+            // For a listed enclosure there is nothing left to guess.
+            if !listed.is_empty() {
+                return Err(failed);
+            }
+            smart_with(&device, None).map_err(|first| format!("{first} {failed}"))
         }
         Some("RAID") => smart_with(&device, None).map_err(|first| format!("{first} This disk is a RAID volume: the health of the drives in it is read with the RAID controller's own tool.")),
         _ => smart_with(&device, None),
@@ -517,8 +570,28 @@ const CARD_READER: &str = "Health unavailable: memory cards (SD, microSD, MMC) a
 /// (SAT covers most SATA and many NVMe bridges; the rest are named chips).
 const USB_BRIDGES: &[&str] = &["sat", "sat,12", "sntjmicron", "sntasmedia", "sntrealtek", "usbjmicron", "usbsunplus", "usbcypress", "usbprolific"];
 
+/// The query types to try on a USB drive, standard SATA pass-through first: it is harmless
+/// to an adapter that lacks it, and a chip's own type from smartmontools' database can be
+/// wrong for the drive inside (a JMicron chip that carries NVMe or SATA). Then the types the
+/// database lists for the enclosure, or every type when it lists none.
+fn usb_kinds(listed: &[String]) -> Vec<&str> {
+    let mut kinds = vec![USB_BRIDGES[0]];
+    kinds.extend(listed.iter().map(String::as_str));
+    if listed.is_empty() {
+        kinds.extend(&USB_BRIDGES[1..]);
+    }
+    let mut seen = Vec::new();
+    kinds.retain(|k| !seen.contains(k) && { seen.push(*k); true });
+    kinds
+}
+
 /// The bridge type that worked for each disk, so self-tests use it too.
-static PASS_THROUGH: std::sync::Mutex<std::collections::BTreeMap<u32, &'static str>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static PASS_THROUGH: std::sync::Mutex<std::collections::BTreeMap<u32, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn is_card_reader(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    ["card", "sd/mmc", "sdxc", "sdhc", "memory stick", "multi-reader", "multireader"].iter().any(|k| m.contains(k))
+}
 
 fn no_smart_bus(bus: &str) -> bool {
     matches!(bus, "SD" | "MMC")
@@ -551,8 +624,8 @@ fn self_test(id: u32, action: String) -> Result<(), String> {
     let mut args = vec!["-j"];
     args.extend_from_slice(self_test_args(&action)?);
     // Through the same USB bridge type that read the drive's health.
-    let known = PASS_THROUGH.lock().map(|m| m.get(&id).copied()).unwrap_or(None);
-    if let Some(kind) = known {
+    let known = PASS_THROUGH.lock().map(|m| m.get(&id).cloned()).unwrap_or(None);
+    if let Some(kind) = &known {
         args.extend(["-d", kind]);
     }
     args.push(&device);
@@ -766,6 +839,7 @@ mod tests {
     fn card_readers_and_memory_cards_have_no_smart() {
         assert!(no_smart_bus("SD") && no_smart_bus("MMC"));
         assert!(!no_smart_bus("USB") && !no_smart_bus("NVMe"));
+        assert!(is_card_reader("Realtek PCIE CardReader") && is_card_reader("Generic- SD/MMC") && !is_card_reader("ST2000LM007"));
         assert!(USB_BRIDGES[0] == "sat" && USB_BRIDGES.contains(&"sntjmicron"));
     }
 
@@ -785,6 +859,24 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_listed_enclosure_is_asked_the_standard_way_then_its_own() {
+        assert_eq!(usb_kinds(&["sntrealtek".into(), "sat".into()]), ["sat", "sntrealtek"]);
+        assert_eq!(usb_kinds(&["sat".into()]), ["sat"]);
+        assert_eq!(usb_kinds(&[]), USB_BRIDGES);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_does_not_answer_is_given_up_on() {
+        let started = std::time::Instant::now();
+        let ping = run_limited("ping", &["-n", "20", "127.0.0.1"], std::time::Duration::from_millis(300));
+        assert_eq!(ping.unwrap_err(), NO_ANSWER);
+        assert!(started.elapsed().as_secs() < 10);
+        let echo = run_limited("cmd", &["/c", "echo hi"], std::time::Duration::from_secs(20)).unwrap();
+        assert!(echo.status.success() && echo.stdout.starts_with(b"hi"));
+    }
 
     #[test]
     fn a_drive_names_itself() {
