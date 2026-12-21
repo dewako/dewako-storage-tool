@@ -388,7 +388,7 @@ Code at `f70c67f`; ISO `0352dce1663e0c8ae3be2aace5134325bfc3fcededad8a69c9a69abf
 
 **What changed in this round.** An independent read of every write path found three real gaps, all fixed: "Bring the disk online" could bring a disk that protection had left offline online writable; journal recovery and exFAT rollback wrote with only the kernel attribute standing in the way; and a disk that answered no query was dropped from the list, leaving its volumes open. Raw writes now need the per-device allowance, and unanswered disks close their volumes. Two helper scripts for physical tests were added under `testing/physical/` (`prepare-test-media.ps1`, `hash-disk.ps1`).
 
-**Verified (virtual machines and this PC only).**
+**Verified (virtual machines and the build host only).**
 * `app` 263 passed (37 ignored) plus the timing test; `winpe` 25 passed (1 ignored); Node 37; front-end build; 9 of 9 wait tests. Folders the tests delete from were new and inside this run.
 * Final ISO, source disk hash `2D06E9D8…E663` identical before and after: boot only and app open, UEFI with Secure Boot and BIOS.
 * Earlier rounds on the previous ISO (same protection code before this round's gates): recoveries from all volumes (11 of 11 match), hot-swap refusal, test variant with writable arrival. **Not repeated on this ISO**: recovery sessions, hot-swap, clone, backup, restore, partition create.
@@ -548,27 +548,34 @@ The first commit of this round broke every partition move and resize resume (two
 
 ## Review findings 1 to 5 fixed (round 7)
 
-Commits `9ce95ef` and `cd07bdc` on top of `cd1bc29`, **local until the owner approves a push**. A review pass by the author found these; it was not independent. No ISO was built from them: the checks used test binaries (and one newly built `dsb.exe`) inside a VM booted from the `cd1bc29` ISO.
+Commits `9ce95ef`, `cd07bdc` and four test and document commits after them, pushed to pull request 3 with the owner's approval; head `15332f7`. The review that found them was the author's, not independent.
 
-| # | Finding | Fix | Check |
-|---|---|---|---|
-| 1 | The restore test failed in the recovery environment (the app's own virtual disk arrives offline and read-only within 8 ms of attaching) | The app makes its virtual disk writable after each attach | `dsb test` passed; a smaller-disk restore forced through the temporary disk kept all 20 files, `chkdsk` clean |
-| 2 | A card swapped in the same reader could keep an authorized handle | Media change count checked before writes | **Simulated** change: clone (both write modes), partition clone, restore, create, delete, format, grow, shrink and split refused, disk byte-identical |
-| 3 | Continuing a backup skipped the destination check | Checked before resuming | Refused after the disk was re-attached, identical; continued once allowed |
-| 4 | Unhiding volumes after a clone opened them by disk number only | Each volume handle is authorized | A converting clone succeeded and kept its files; the refusal itself was not provoked |
-| 5 | The documents overstated what is bound to the handle | Corrected: the file system written by Windows' formatter is not bound | |
+| # | Finding | Fix |
+|---|---|---|
+| 1 | The restore test failed in the recovery environment (the app's own virtual disk arrives offline and read-only) | The app makes its virtual disk writable after attaching it |
+| 2 | A card swapped in the same reader could keep an authorized handle | Media change count checked before writes |
+| 3 | Continuing a backup skipped the destination check | Checked before resuming |
+| 4 | Unhiding volumes after a clone opened them by disk number only | The volume is asked which disk it is on, and that disk is authorized |
+| 5 | The documents overstated what is bound to the handle | Corrected |
 
-The first version of fix 2 let NTFS shrink before noticing the change; the VM run showed it and `cd07bdc` fixes it.
+**Verified on an ISO built from a clean clone of `15332f7`** (SHA-256 `496009da9a9265d18f2b0a11d51029eecefd5b1b60f81ebb7c64f41b970596c2`), virtual disks: Secure Boot source disks (NTFS, FAT32, exFAT) byte-identical in all 9 boot, open and recover runs, 4 of 4 deleted files recovered on each; the shipped `dsb test`; with a test build inside that ISO, refusal until allowed, three disk-swap cases, four simulated media changes and a whole move. `app` 272 passed.
 
-**Regression after `cd07bdc`:**
-* The earlier gate scenarios passed (refusals identical; move, restore entry, rollback and a whole uninterrupted move succeeded).
-* Clone, restore and format with a disk swapped for a writable copy: refused, replacement byte-identical.
-* Real-disk tests on new virtual disks: exFAT and FAT32 formats, resize, exFAT resize and clone passed. `real_partition_changes` and `real_native_changes` failed for the reasons found in the validation (the test reads too early; it needs protected partitions and automatic mounting).
-* Both of those tests were fixed afterwards (test code only: they wait for volumes, create the protected partitions on an empty disk, and say when automatic mounting is off) and then **passed** in a clean VM.
-* `real_plan_engine` and `real_crash_during_move` **failed on the development PC**: "Files on Z: are open". The build from before these fixes (`490fbef`) failed the same way, and both tests passed with the latest code inside a clean VM. What holds the volume open on the PC is not known.
-* `app` 271 passed (38 ignored); `winpe` 25 (1 ignored).
+**Correction.** An earlier version of this section said `real_crash_during_move` failed on the host machine with "Files on Z: are open". It did not fail on its own: it uses the disk `real_plan_engine` leaves behind and reported "no partition at 1100 MB" after that test had stopped.
 
-**Still unverified:** a real card reader, physical USB sticks and cards, physical PCs, physical hot-swap.
+## Review findings reassessed by consequence (round 8)
+
+A later review of `15332f7` found seven gaps; `REVIEW_FINDINGS.md` rates them by what an unintended write would cost and records the fixes: destructive tests are limited to small Windows virtual disks, the media check is made for each authorized handle and refuses when it cannot tell, the app's own writers are checked at every write, and the check is made again before Windows' formatter.
+
+**Verified on virtual disks** (test build and `dsb` of this code inside a VM booted from the `15332f7` ISO; **no ISO was built from this code**):
+* `app` 274 passed, 39 ignored, run one test at a time. Run in parallel, one disk-speed timing test failed once; alone it passed three times.
+* Simulated media change: clone (both write modes), restore, partition clone, create, delete, format, shrink, split and grow refused, disk byte-identical. Restore test, smaller-disk restore, converting clone and resumed backup succeeded.
+* Refusal until allowed, then success: bring online, resume a move, restore entry, exFAT rollback, resume backup. Same-ID clone and a whole move passed.
+* `real_partition_changes` and `real_native_changes` passed. The guard refused every physical disk of the test host.
+* `real_own_formats` on installed Windows failed once ("partition never mounted with a letter") and passed on the next run, as did the build from before these fixes. The cause of the failure is not known.
+
+**Not run for this code:** the disk-swap cases, the Secure Boot source-protection runs, BIOS boot, `real_plan_engine`, `real_crash_during_move` and the other destructive tests (the host had too little scratch space, so no further disk-intensive tests were run).
+
+**Phase 1 acceptance.** The repository holds no single written list of Phase 1 acceptance criteria. Against the owner's stated requirements it is **not yet satisfied**: no ISO from the final code, no physical USB, card or PC validation, and no independent review.
 
 ## Decision for the owner
 

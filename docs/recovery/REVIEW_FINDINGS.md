@@ -95,3 +95,15 @@ tests actually run on it, and separate observations from guesses.
 | A test run that keeps many test disks can fill the host's system drive. The scripts used for these checks now stop before a step when free space is low | |
 | `real_plan_engine` passed in the morning of one test day and failed later that day on one host without a restart, also with a build from before these fixes; it passed in a clean VM. Locking the just-shrunk NTFS test volume failed ("Files on Z: are open"). `real_crash_during_move` needs the disk that test leaves and stopped at "no partition at 1100 MB" | What holds the volume open. A scanner or indexer is a guess. A follow-up is to retry the lock briefly and report which program holds it |
 
+## Results
+
+| # | Changed | Evidence against the acceptance line | Still open |
+|---|---|---|---|
+| 7 | One guard (`disks::require_disposable`) in front of every destructive ignored test found | Unit test of the rule; probe refused four physical disks; accepted disks used in a VM and on the host | A small virtual disk holding real data passes. Scripts in `testing/` have their own guards and were not changed |
+| 1 | `disks::Checked` around the file-system writer, conversion, clone finishing and boot settings | Create and format refused with a simulated change, disk identical | The other two paths were not provoked |
+| 4, 5 | Record per handle (`protect::Records`), refuses anything unknown; duplicates copy it | Unit tests for both; all write operations above still succeed when allowed | A swap between the check and the write is not seen. Real readers untested |
+| 3 | Check before `FormatEx`; round 7 text superseded by this file | Not provoked on its own | `FormatEx`, `chkdsk /f`, labels and file destinations are still not bound to a device |
+| 6 | Text only | | Unhiding is authorized by disk number |
+| 2 | Closure document and PR description | | |
+
+While fixing 5, the temporary disk used to browse a backup turned out not to be made writable in the recovery environment (the same defect as round 7 number 1). It is now; browsing was not run there.

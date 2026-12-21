@@ -35,7 +35,7 @@ Booting the recovery ISO built from `59531c7` changed NTFS volumes with the app 
 
 | Finding | Result |
 |---|---|
-| P1: write permission could pass to replacement media (number reused, blank or equal serial) | **Confirmed and fixed.** On this PC three different virtual disks all came up as disk 5 with a blank serial and the same size, so the old key was identical. The allowance now names the device object (`\Device\Harddisk5\DR350`, a new one for every arrival, and it survives offline/online), the media change count (so a card swapped inside one reader differs), serial and size. A disk whose device or count cannot be read cannot be allowed. Unlocking is refused if the disk is no longer the one the person was asked about. In the Hyper-V VM every swap produced a new device object and the new disk arrived offline and read-only |
+| P1: write permission could pass to replacement media (number reused, blank or equal serial) | **Confirmed and fixed.** On the test host three different virtual disks all came up as disk 5 with a blank serial and the same size, so the old key was identical. The allowance now names the device object (`\Device\Harddisk5\DR350`, a new one for every arrival, and it survives offline/online), the media change count (so a card swapped inside one reader differs), serial and size. A disk whose device or count cannot be read cannot be allowed. Unlocking is refused if the disk is no longer the one the person was asked about. In the Hyper-V VM every swap produced a new device object and the new disk arrived offline and read-only |
 | P1: SET_DISK_ATTRIBUTES `Version` should follow the documentation | **Not applied: it would break protection.** Microsoft's page says `sizeof(GET_DISK_ATTRIBUTES)` (16). Windows 11 build 26300 rejects 16 with "The parameter is incorrect" (error 87) and accepts only 40, the size of the structure passed (also tried 0, 24, 32). `Version` stays 40; `real_disk_attributes` sets and clears both attributes on a virtual disk and records the rejection of 16. Not run on other Windows builds |
 | P2: non-Windows `Scan` initializer lacked `hidden` | **Fixed.** The app cannot be built for Linux here (the Tauri crates need GTK), so the stub was compiled on Windows: it fails with "missing field `hidden`" without the fix and compiles with it |
 | P2: the allowance file could lose updates | **Fixed.** One empty file per allowance, named by it; nothing is rewritten. Test: six processes and four threads write 501 allowances at once and none is lost; the old read-modify-write version fails it |
@@ -94,7 +94,7 @@ An earlier version of this file said Windows' SAN policy does not cover removabl
 * **USB sticks and memory cards at boot.** Whether WinPE's policy keeps them offline is not known: no VM can present a removable disk, and this ISO was not booted on a physical PC. If one is mounted before the launcher runs, NTFS on it can already have been written.
 * A disk that stays writable can still be written by tools the person starts (command prompt, `manage-bde`, bundled diagnostics) if Windows has given its volume a letter.
 * The kernel attribute is non-persistent and can be cleared by `diskpart`.
-* **Disk identity relies on Windows giving every arrival a new device object name.** That is observed (350 to 353 on this PC; every swap in the VM) but not documented. The media change count covers a card swapped inside one reader, and was checked to stay 0 across offline/online, but a physical hot-swap of a SATA or USB disk was not tested.
+* **Disk identity relies on Windows giving every arrival a new device object name.** That is observed (device object numbers rose with every arrival on the test host and in every swap in the VM) but not documented. The media change count covers a card swapped inside one reader, and was checked to stay 0 across offline/online, but a physical hot-swap of a SATA or USB disk was not tested.
 * Not tested: any physical PC, USB boot stick, USB drive enclosures, BitLocker, dynamic disks, Storage Spaces, dirty or hibernated NTFS, 4K-sector disks, `chkdsk`, `dsb` and interrupted-job resume under protection, PhotoRec.
 * The read-back check can be served from cache.
 * The desktop app on installed Windows is not covered.
@@ -155,7 +155,7 @@ Earlier sections call several of these "guards" or "gates". They are not equally
 
 Until round 6 the third layer did not exist for clone, restore or partition changes: they checked a layout snapshot and then opened the disk by number. Those paths relied on Windows enforcement alone.
 
-**Bound to the handle:** the raw writes of clone (including the overlapped writer's second handle), partition clone and restore; partition table writes (create, delete, format, resize, split, bring online, journal recovery); exFAT resize and rollback; unhiding volumes after a clone (each volume handle); and NTFS shrink and extend (through the volume handle).
+**Bound to the handle:** the raw writes of clone (including the overlapped writer's second handle), partition clone and restore; partition table writes (create, delete, format, resize, split, bring online, journal recovery); exFAT resize and rollback; and NTFS shrink and extend (through the volume handle).
 
 **Checked by name just before, not bound:** `FormatEx` (so the NTFS file system written by Windows' formatter in a create or format is **not** bound, although the table changes around it are), `chkdsk /f`, volume labels, and the destination folders of backup (start and continue), imaging, recovery and the speed test. Between the check and the tool opening the name a replacement is stopped only by Windows enforcement.
 
@@ -167,7 +167,7 @@ A disk the person separately allowed is authorized: the gate answers "was this d
 
 ## Media changes and the app's own disks (round 7)
 
-A memory card swapped inside one reader keeps the device, so an open, authorized handle stays. Every write path now compares the drive's media change count with the one recorded at authorization and stops when it differs or cannot be read. This narrows the window but does not close it: a swap between the check and the write is not seen, and whether Windows counts a swap on real readers is **untested**. The runs simulated it by recording a different count.
+A memory card swapped inside one reader keeps the device, so an open, authorized handle stays. The app's own raw writes and volume resizes compare the drive's media change count with the one recorded for that handle and stop when it differs or cannot be read. `FormatEx` is checked just before it starts; `chkdsk /f`, volume labels, unhiding volumes (authorized by disk number) and files written to destination folders are not checked. This narrows the window but does not close it: a swap between the check and the write is not seen, and whether Windows counts a swap on real readers is **untested**. The runs simulated it by recording a different count.
 
 The app's own temporary virtual disk (restore test, smaller-disk restore) arrives offline and read-only in the recovery environment like any disk. The app now makes it writable, only if Windows says it is a virtual disk.
 
