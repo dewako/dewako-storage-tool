@@ -466,6 +466,7 @@ fn drive_signature() -> (u32, u32) {
         if let Ok(mut m) = PASS_THROUGH.lock() {
             m.retain(|n, _| disks & (1u32 << n) != 0);
         }
+        disks::keep_own_names(|n| disks & (1u32 << n) != 0);
         (disks, GetLogicalDrives())
     }
     #[cfg(not(windows))]
@@ -542,6 +543,8 @@ fn read_smart(id: u32, quiet: Option<bool>) -> Result<Smart, String> {
                 match smart_with(&device, Some(kind)) {
                     Ok(smart) => {
                         remember(kind);
+                        // Every screen then shows the drive, not its adapter.
+                        crate::disks::set_own_name(id, smart.identity.model.as_deref().unwrap_or(""));
                         return Ok(smart);
                     }
                     // Nothing more is sent to an adapter that has stopped answering.
@@ -854,6 +857,13 @@ mod tests {
                 Ok(s) => println!("disk {n} {bus}: {:?} serial {:?} firmware {:?} passed={} temp={:?} via {:?}", s.identity.model, s.identity.serial, s.identity.firmware, s.passed, s.temperature, PASS_THROUGH.lock().unwrap().get(&n)),
                 Err(e) => println!("disk {n} {bus}: {e}"),
             }
+        }
+        // What the other screens are given after the reads.
+        for d in crate::disks::list().as_array().into_iter().flatten() {
+            println!("layout disk {} {:?}", d["number"], d["model"]);
+        }
+        for d in crate::disks::drives().as_array().into_iter().flatten() {
+            println!("drives disk {} {:?}", d["id"], d["name"]);
         }
     }
 

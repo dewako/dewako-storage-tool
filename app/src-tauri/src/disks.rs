@@ -916,6 +916,35 @@ fn app_id(facts: &Facts) -> String {
     format!("{}|{}|{}", facts.serial, facts.size, facts.disk_id)
 }
 
+/// What a drive behind a USB adapter says it is. Windows names only the adapter there, so
+/// every screen asks for the name through `shown_model` and gets the drive's own once known.
+static OWN_NAMES: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
+
+/// Remembers the drive's own name for a disk number; an empty name forgets it.
+pub fn set_own_name(number: u32, model: &str) {
+    if let Ok(mut names) = OWN_NAMES.lock() {
+        let names = names.get_or_insert_with(HashMap::new);
+        if model.trim().is_empty() {
+            names.remove(&number);
+        } else {
+            names.insert(number, model.trim().to_string());
+        }
+    }
+}
+
+/// Disks that are gone take their names with them: the number may be reused by another drive.
+pub fn keep_own_names(present: impl Fn(u32) -> bool) {
+    if let Ok(mut names) = OWN_NAMES.lock() {
+        if let Some(names) = names.as_mut() {
+            names.retain(|n, _| present(*n));
+        }
+    }
+}
+
+fn shown_model(number: u32, windows_name: &str) -> String {
+    OWN_NAMES.lock().ok().and_then(|names| names.as_ref()?.get(&number).cloned()).unwrap_or_else(|| windows_name.to_string())
+}
+
 /// Lists the disks for the Clone tab.
 pub fn list() -> Value {
     let scan = scan();
@@ -923,7 +952,7 @@ pub fn list() -> Value {
         None => json!({"number": number, "responding": false, "model": "", "id": "",
             "size": 0, "sector": 0, "system": true, "readonly": true, "letters": []}),
         Some(f) => json!({
-            "number": number, "responding": true, "id": app_id(f), "model": f.model,
+            "number": number, "responding": true, "id": app_id(f), "model": shown_model(*number, &f.model),
             "serial": f.serial, "bus": f.bus, "size": f.size, "sector": f.sector,
             "style": f.style, "system": scan.is_system(*number), "readonly": f.readonly,
             "letters": scan.letters(*number), "slow": f.slow,
@@ -999,7 +1028,7 @@ pub fn layout() -> Value {
         let free: Vec<(u64, u64)> = if f.style == "RAW" { Vec::new() } else { free_regions(&f.parts, &f.containers, f.usable) }
             .into_iter().filter(|r| r.1 >= 8 * MIB).collect();
         json!({
-            "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": f.model,
+            "number": number, "id": app_id(f), "windows_id": f.windows_id, "model": shown_model(*number, &f.model),
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
             "readonly": f.readonly, "responding": true, "slow": f.slow,
             "largest_free": free.iter().map(|r| r.1).max().unwrap_or(0),
@@ -1058,7 +1087,7 @@ pub fn drives() -> Value {
             }
         }
         json!({
-            "id": number, "name": f.model, "media": f.media, "bus": f.bus, "size": f.size,
+            "id": number, "name": shown_model(*number, &f.model), "media": f.media, "bus": f.bus, "size": f.size,
             "status": "", "serial": f.serial, "firmware": f.firmware, "volumes": vols,
         })
     });
@@ -1130,6 +1159,15 @@ pub fn reread(disk: &File) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_drive_shows_its_own_name_until_it_is_unplugged() {
+        assert_eq!(shown_model(31, "JMS 578"), "JMS 578");
+        set_own_name(31, " ST2000LM007-1R8174 ");
+        assert_eq!(shown_model(31, "JMS 578"), "ST2000LM007-1R8174");
+        keep_own_names(|n| n != 31);
+        assert_eq!(shown_model(31, "JMS 578"), "JMS 578");
+    }
     use super::*;
 
     fn descriptor(vendor: &str, product: &str, revision: &str, serial: &str, bus: u32) -> Vec<u8> {
