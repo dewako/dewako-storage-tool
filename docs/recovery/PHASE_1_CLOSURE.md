@@ -577,6 +577,18 @@ A later review of `15332f7` found seven gaps; `REVIEW_FINDINGS.md` rates them by
 
 **Phase 1 acceptance.** Criteria, their status and the plan for the final ISO validation are in `PHASE_1_ACCEPTANCE.md`; the remaining unchecked writes are classified in `WRITE_PATH_RISKS.md`; the ignored tests and a flaky timing test are described in `IGNORED_TESTS.md`. Phase 1 is **not complete**: the final ISO, BIOS boot, physical media and an independent review are outstanding.
 
+## Final validation (round 9)
+
+ISO built from a clean clone of `cea67c3`, SHA-256 `49bf34e5ff5bf9899a8aa57c932c02a7b3096bae6932b19ef962d8df89ad4bb4`, no test-hook strings in the shipped programs. Everything below used virtual disks only.
+
+* **Boot matrix:** 18 runs (NTFS, FAT32, exFAT; UEFI with Secure Boot and BIOS; boot only, boot and open, boot and recover). Every source disk byte-identical, parent disks unchanged, 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries.
+* **Authorization and refusals** (test build of the same code inside that ISO): bring online, resume move, restore entry, exFAT rollback, resume backup, verify and dismiss refused until allowed, then succeeded; same-ID clone; whole move; a disk replaced by a writable copy during clone, restore and format refused with the replacement unchanged; simulated medium change refused in every write path tried; restore test, smaller-disk restore, converting clone and resumed backup succeeded; a long file write stopped within a second of the allowance being removed.
+* **Destructive ignored tests:** see `IGNORED_TESTS.md`; 10 of the 22 ran; three needed installed Windows and passed there.
+* **Unit tests:** 276 passed serially.
+* **Not verified:** real card readers, USB sticks, physical PCs, an independent review, CI for the commits after `2b82050`.
+
+Criteria and status: `PHASE_1_ACCEPTANCE.md`. Phase 1 is **not complete**.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.

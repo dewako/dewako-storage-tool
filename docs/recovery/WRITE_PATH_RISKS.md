@@ -44,7 +44,7 @@ Nothing here was tested on a real card reader, USB stick or physical PC.
 ## Hardening done after the review of `2b82050`
 
 * Row 5: Windows' formatter is refused in the recovery environment.
-* Row 9: backup archives and images are re-checked while they are written, recovered files before each file.
+* Row 9: backup archives and images are re-checked while they are written, recovered files before each file. A gate step writes a file in a loop and removes the allowance after 2 seconds: the write stopped within a second (virtual disk, final ISO).
 * Row 4: the medium is checked again after a shrink or extend.
 * Row 8: no change; it was already re-authorized on every pass.
 

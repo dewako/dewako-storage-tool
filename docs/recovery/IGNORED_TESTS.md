@@ -42,7 +42,11 @@ named by number and model).
 `recovery::hidden_photorec_recovers_from_an_image` (runs the bundled tool against an image file).
 They were not re-reviewed line by line in this round; they are intended to read only.
 
-## Not exercised at this head
+## Run in the final validation (round 9)
+
+Through the guard, on new virtual disks: `real_partition_changes`, `real_native_changes`, `real_own_formats`, `real_resize`, `real_plan_engine`, `real_crash_during_move` (in a VM booted from the final ISO, test build, `DEWAKO_WINPE=0`); `real_exfat_resize`, `real_windows_disk_path` and `real_fast_clone` on installed Windows, because they use PowerShell storage commands that the recovery environment does not have (all three failed in the VM for that reason and passed on the host); `gatecheck::step` for every integration step. **Not run:** `real_disk_clone`, `real_partition_clone`, `real_extend_over_recovery`, `real_offline_copy`, `real_refs_extend`, `real_shrink_volume`, `real_backup_and_restore`, `real_benchmark`, `real_4kn_partitions_and_resume`, `real_clone_bench`, `real_exfat_rollback`, `real_move_child` (helper). That is 12 of the 22.
+
+## Not exercised at `15332f7` (older note)
 
 Run on a virtual disk for the head `15332f7` or its fixes: the partition tests, the format and
 resize tests, `real_plan_engine` (in a clean VM only), `real_crash_during_move` (clean VM),

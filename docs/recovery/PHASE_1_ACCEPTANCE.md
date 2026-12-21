@@ -13,21 +13,20 @@ final commit), **Owner** (needs the owner's hardware or decision).
 
 | # | Criterion | Status at `15332f7` + local fixes |
 |---|---|---|
-| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | Met for `15332f7`, UEFI with Secure Boot, virtual disks. **Pending** for BIOS and for the final ISO |
-| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | Met for `15332f7` with a test build in a VM. **Pending** with the final code and ISO |
+| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | **Met** for the ISO built from `cea67c3` (SHA-256 `49bf34e5ff5bf9899a8aa57c932c02a7b3096bae6932b19ef962d8df89ad4bb4`): 18 runs (3 file systems, UEFI with Secure Boot and BIOS, boot, open and recover) all identical; parent disks unchanged; 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries. Virtual disks only |
+| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | **Met** in a VM booted from that ISO, with a test build of the same product code: refusal then success for bring online, resume move, restore entry, exFAT rollback, resume backup; a disk replaced by a writable copy during clone, restore and format (replacement hash unchanged); simulated medium change refused in every write path tried; whole move; shipped `dsb test`; a long file write stops within a second of the allowance being removed |
 | A3 | A medium changed in the same reader stops writes | Simulated only. **Owner** (real reader) |
-| A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file; **Pending** its review by someone else |
-| B1 | Deleted files are recovered byte-exact, and writing the destination asks first | Met for `15332f7` on three file systems, virtual disks |
-| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Met by the rule and its unit test and a read-only probe; **Pending** one run of every destructive test through it |
-| D1 | All unit tests pass, CI passes, the integration scenarios (refusals, resumes, swaps, media change, moves) pass | Unit tests and CI Met at `15332f7`. Unit tests Met serially for the fixes; CI **Pending** the push. Scenarios Met in part (see `PHASE_1_CLOSURE.md`); **Pending** in full on the final ISO |
-| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | Met for `15332f7` (`496009da9a9265d18f2b0a11d51029eecefd5b1b60f81ebb7c64f41b970596c2`). **Pending** for the final commit |
+| A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner** |
+| B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met** (screens saved for `15332f7`; recovery in all 6 runs for `cea67c3`) |
+| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested, read-only probe refused every physical disk. **Partly**: 10 of the 22 destructive tests ran through it (see `IGNORED_TESTS.md`); the others were not run |
+| D1 | All unit tests pass, CI passes, the integration scenarios pass | Unit tests: 276 passed serially for the fixes. CI passed at `2b82050`; **Pending** for the commits that are not pushed. Scenarios Met (above) |
+| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `cea67c3`**: clean clone, `npm ci`, `cargo --locked`, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. The commits after it change only test code (`gatecheck.rs`) and documents |
 | F1 | A USB stick and a memory card in a real reader, disposable media only, boot and survive unchanged (`PHYSICAL_VALIDATION.md`) | **Owner** |
 | G1 | Someone other than the author reviews the final code | **Owner** |
-| H1 | The documents and the pull request description match what was run | Corrected in this round; **Pending** a final check after the last validation |
+| H1 | The documents and the pull request description match what was run | Documents updated in this round; the pull request description is updated after the commits are pushed |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete.** Pending or Owner rows: A1 (BIOS, final ISO), A2 and E1 (final
-ISO), A3, C1, D1, F1, G1, H1.
+**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the 12 destructive tests that were not run; D1 needs CI on the unpushed commits; H1 needs the final description.
 
 ## Final ISO validation plan (disposable virtual disks only)
 
