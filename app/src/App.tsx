@@ -634,6 +634,8 @@ export default function App() {
           localStorage.setItem(historyKey(own), JSON.stringify([...history(own), { t: Date.now(), c }].slice(-500)));
         }
         setReadings((all) => ({ ...all, [d.id]: result }));
+        // Lists made while the drive was being read know only its adapter's name.
+        if (usb && result.smart?.identity?.model) window.dispatchEvent(new Event("drives-changed"));
       }));
     } catch (e) {
       setError(String(e));
@@ -662,6 +664,7 @@ export default function App() {
       result = { error: String(e) };
     }
     setReadings((all) => ({ ...all, [d.id]: result }));
+    if (result.smart?.identity?.model) window.dispatchEvent(new Event("drives-changed")); // as above
   }, []);
 
   // Notice drives being plugged in or removed within about half a second.
