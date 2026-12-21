@@ -847,6 +847,7 @@ pub fn undelete_recover(
     STOP.store(false, std::sync::atomic::Ordering::Relaxed);
     let total = ids.len() as u32;
     for (n, id) in ids.into_iter().enumerate() {
+        crate::disks::authorize_path(&real)?;
         set_progress(n as u32, total);
         if STOP.load(std::sync::atomic::Ordering::Relaxed) {
             done.stopped = true;

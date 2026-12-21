@@ -433,11 +433,13 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
         // NTFS writes through the volume: the drive must still hold the same medium.
         disks::same_media(&disk).map_err(|e| format!("Could not grow the file system: {e}."))?;
         crate::volresize::extend(&volume, new_length / sector)?;
+        disks::same_media(&disk).map_err(|e| format!("The medium in the drive changed while the file system was being grown ({e}). Check the disk before using it."))?;
         stage("fs-extended")?;
     } else if new_length < length {
         step(Some("Preparing to shrink"));
         disks::same_media(&disk).map_err(|e| format!("Could not shrink the file system: {e}."))?;
         crate::volresize::shrink(&volume, new_length, &|s| step(Some(&s)))?;
+        disks::same_media(&disk).map_err(|e| format!("The medium in the drive changed while the file system was being shrunk ({e}). Check the disk before using it."))?;
         stage("fs-shrunk")?;
         step(Some("Writing the partition table"));
         let fresh = read_layout(&disk)?;
@@ -976,8 +978,9 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
         let _ = sys::remove_mount(&format!(r"{letter}\"));
     }
     let sector = sector_size(&disk)?;
-    // exFAT and FAT32 are written by this app while the partition is out of the table,
-    // so no volume exists to lock; NTFS is left to Windows' formatter.
+    // NTFS, exFAT and FAT32 are all written by this app while the partition is out of the
+    // table, so no volume exists to lock. Windows' formatter is left for a logical MBR
+    // partition formatted where it is, and is not used in the recovery environment.
     let own = own_plan(fs, length, target.offset, sector, label)?;
     step(Some("Replacing the partition"));
     write_layout(&disk, target.disk, &removed)?;
@@ -1029,6 +1032,7 @@ pub(crate) fn sector_size(disk: &File) -> Result<u64, String> {
 /// Formats the partition's current volume, quick, with Windows' own formatter.
 #[cfg(windows)]
 fn format_volume(disk: &File, target: &Target, fs: &str, label: &str) -> Result<(), String> {
+    crate::protect::formatter_offered(crate::environment::is_winpe())?;
     let (volume, letters) = wait_for_volume(target, true)?;
     // Windows' formatter needs a drive letter: lend one if the volume has none.
     let lent = match letters.first() {

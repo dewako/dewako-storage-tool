@@ -1174,6 +1174,62 @@ pub(crate) fn duplicate(disk: &File) -> std::io::Result<File> {
     Ok(copy)
 }
 
+/// Re-checks, while a long write to a file runs, that its destination is still on a disk
+/// that was allowed. The file was opened by name, so a disk replaced after the first check
+/// would otherwise be noticed only by Windows' own enforcement.
+pub(crate) struct DestinationWatch {
+    path: String,
+    every: std::time::Duration,
+    last: std::time::Instant,
+    check: fn(&str) -> Result<(), String>,
+}
+
+impl DestinationWatch {
+    pub(crate) fn new(path: &str) -> Self {
+        Self::with(path, std::time::Duration::from_secs(5), authorize_path)
+    }
+
+    pub(crate) fn with(path: &str, every: std::time::Duration, check: fn(&str) -> Result<(), String>) -> Self {
+        Self { path: path.to_string(), every, last: std::time::Instant::now(), check }
+    }
+
+    /// Cheap between intervals; at each one asks again and fails if the answer is no.
+    pub(crate) fn check(&mut self) -> std::io::Result<()> {
+        if self.last.elapsed() < self.every {
+            return Ok(());
+        }
+        self.last = std::time::Instant::now();
+        (self.check)(&self.path).map_err(std::io::Error::other)
+    }
+}
+
+/// A writer that checks its destination before the writes that come at each interval.
+pub(crate) struct Watched<W> {
+    pub inner: W,
+    pub watch: DestinationWatch,
+}
+
+impl<W: std::io::Write> std::io::Write for Watched<W> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.watch.check()?;
+        self.inner.write(buffer)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+impl<W> std::ops::Deref for Watched<W> {
+    type Target = W;
+    fn deref(&self) -> &W {
+        &self.inner
+    }
+}
+impl<W> std::ops::DerefMut for Watched<W> {
+    fn deref_mut(&mut self) -> &mut W {
+        &mut self.inner
+    }
+}
+
 /// An authorized handle for writers that only need `Write`: every write is checked, not
 /// just the start of the step.
 pub(crate) struct Checked<'a>(pub &'a File);
@@ -1739,6 +1795,27 @@ mod tests {
     /// then reports. Changes only temporary attributes. As administrator, on an attached
     /// VHD: `DEWAKO_TEST_DISK=5 cargo test real_disk_attributes -- --ignored --nocapture`
     #[cfg(windows)]
+    #[test]
+    fn a_destination_is_rechecked_at_each_interval_and_a_refusal_stops_the_write() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn refuse_third(_: &str) -> Result<(), String> {
+            if CALLS.fetch_add(1, Ordering::SeqCst) >= 2 { Err("not allowed".into()) } else { Ok(()) }
+        }
+        let mut quiet = Watched { inner: Vec::new(), watch: DestinationWatch::with("X:", std::time::Duration::from_secs(3600), refuse_third) };
+        for _ in 0..50 {
+            quiet.write_all(b"data").unwrap();
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0, "no re-check inside the interval");
+        let mut busy = Watched { inner: Vec::new(), watch: DestinationWatch::with("X:", std::time::Duration::ZERO, refuse_third) };
+        busy.write_all(b"1").unwrap();
+        busy.write_all(b"2").unwrap();
+        let err = busy.write_all(b"3").unwrap_err();
+        assert!(err.to_string().contains("not allowed"));
+        assert_eq!(busy.inner, b"12", "the refused write put nothing in the destination");
+    }
+
     #[test]
     fn only_a_small_virtual_disk_that_is_not_the_system_may_be_erased_by_a_test() {
         let gb = 1u64 << 30;

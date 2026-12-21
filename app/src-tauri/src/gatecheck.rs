@@ -522,6 +522,36 @@ fn step() {
         }
         // An exact clone keeps the source's disk ID: the target must be left offline, and
         // the source must not change. GATE_ACTION is the target's size in MB.
+        // A long write to a file on an allowed disk stops soon after the disk stops being
+        // allowed, as a replaced disk looks to the check. GATE_ACTION is a folder on it.
+        "dest-watch" => {
+            use std::io::Write;
+            let folder = env("GATE_ACTION");
+            crate::disks::require_disposable(number(&disk()).into());
+            crate::disks::authorize_path(&folder).expect("the disk must be allowed first");
+            let path = std::path::Path::new(&folder).join("dewako-watch.tmp");
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).expect("create");
+            let mut out = crate::disks::Watched { inner: file, watch: crate::disks::DestinationWatch::with(&folder, Duration::from_millis(500), crate::disks::authorize_path) };
+            let chunk = vec![7u8; 1 << 20];
+            let (started, mut revoked, mut written) = (Instant::now(), None::<Instant>, 0u64);
+            let outcome = loop {
+                if revoked.is_none() && started.elapsed() > Duration::from_secs(2) {
+                    crate::protect::revoke_all();
+                    revoked = Some(Instant::now());
+                }
+                if let Err(e) = out.write_all(&chunk) {
+                    break e.to_string();
+                }
+                written += 1;
+                if started.elapsed() > Duration::from_secs(20) {
+                    break "never stopped".to_string();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            let after = revoked.map(|r| r.elapsed().as_secs_f64()).unwrap_or(-1.0);
+            println!("dest-watch: wrote {written} MB, stopped {after:.1} s after the allowance was removed: {outcome}");
+            assert!(revoked.is_some() && outcome.contains("write-protected") && after < 3.0, "the write did not stop in time");
+        }
         "clone-same-id" => {
             let source = disk();
             let mb: u64 = env("GATE_ACTION").parse().unwrap();

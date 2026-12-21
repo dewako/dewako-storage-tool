@@ -41,6 +41,7 @@ struct Parts {
     archive_id: [u8; 16],
     split: u64,
     file: File,
+    watch: crate::disks::DestinationWatch,
     number: u32,
     /// Logical bytes in the current part.
     in_part: u64,
@@ -62,6 +63,7 @@ impl Parts {
 
     fn drain(&mut self) -> std::io::Result<()> {
         if !self.buffer.is_empty() {
+            self.watch.check()?;
             self.file.write_all(&self.buffer)?;
             self.buffer.clear();
         }
@@ -195,7 +197,8 @@ impl Writer {
         }
         let first = folder.join(part_name(&base, 1, true));
         let file = Parts::create(&first).map_err(|e| format!("Could not create {}: {e}", first.display()))?;
-        let mut parts = Parts { base, folder, archive_id, split: n.split, file, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first] };
+        let watch = crate::disks::DestinationWatch::new(&folder.to_string_lossy());
+        let mut parts = Parts { base, folder, archive_id, split: n.split, file, watch, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first] };
         let bytes = header.encode();
         parts.write(&bytes, 0).map_err(|e| e.to_string())?;
         Ok(Writer {
@@ -807,6 +810,7 @@ impl Writer {
         file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         let (folder, base, _) = base_of(&last.path)?;
         let original = index.iter().map(|e| u64::from(e.prelude.length)).sum();
+        let watch = crate::disks::DestinationWatch::new(&folder.to_string_lossy());
         Ok(Writer {
             parts: Parts {
                 base,
@@ -814,6 +818,7 @@ impl Writer {
                 archive_id: header.archive_id,
                 split: header.split,
                 file,
+                watch,
                 number,
                 in_part: last.len,
                 buffer: Vec::with_capacity(WRITE_BUFFER),

@@ -110,6 +110,26 @@ pub fn may_write(winpe: bool, identity: Option<&str>, allowed: &HashSet<String>)
     !winpe || identity.is_some_and(|id| allowed.contains(id))
 }
 
+/// Whether Windows' formatter, which opens a volume by its letter and so cannot be tied to
+/// the disk that was allowed, may be used. Not in the recovery environment.
+pub fn formatter_offered(winpe: bool) -> Result<(), &'static str> {
+    if winpe {
+        Err("Windows' formatter cannot be tied to the disk you allowed, so it is not used in the recovery environment. This partition cannot be formatted here.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Test only: forgets every allowance, as a replaced disk looks to the check.
+#[cfg(test)]
+pub fn revoke_all() {
+    if let Ok(entries) = std::fs::read_dir(store()) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// What each authorized handle was authorized on: the device's name and its media count.
 /// Kept for each handle, so a newer authorization of the same device does not vouch for
 /// an older one.
@@ -574,6 +594,12 @@ mod tests {
         assert!(!records.unchanged(1, Some("e"), Some(3)), "the handle value was reused");
         records.note(1, None, Some(3));
         assert!(!records.unchanged(1, Some("d"), Some(3)), "an undescribed authorization vouches for nothing");
+    }
+
+    #[test]
+    fn windows_formatter_is_not_used_in_the_recovery_environment() {
+        assert!(formatter_offered(false).is_ok());
+        assert!(formatter_offered(true).is_err());
     }
 
     #[test]
