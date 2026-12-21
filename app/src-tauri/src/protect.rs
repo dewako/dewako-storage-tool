@@ -110,10 +110,37 @@ pub fn may_write(winpe: bool, identity: Option<&str>, allowed: &HashSet<String>)
     !winpe || identity.is_some_and(|id| allowed.contains(id))
 }
 
-/// Whether writing may go on: a device whose media count was recorded must still report
-/// it. One that reports none any more does not.
-pub fn media_unchanged(recorded: Option<u32>, now: Option<u32>) -> bool {
-    recorded.is_none_or(|count| now == Some(count))
+/// What each authorized handle was authorized on: the device's name and its media count.
+/// Kept for each handle, so a newer authorization of the same device does not vouch for
+/// an older one.
+pub struct Records(std::collections::BTreeMap<usize, (String, u32)>);
+
+impl Records {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Records(std::collections::BTreeMap::new())
+    }
+
+    /// Records `handle` as just authorized. One that cannot be described loses its record.
+    pub fn note(&mut self, handle: usize, device: Option<&str>, count: Option<u32>) {
+        match (device, count) {
+            (Some(device), Some(count)) => self.0.insert(handle, (device.to_string(), count)),
+            _ => self.0.remove(&handle),
+        };
+    }
+
+    /// A duplicated handle carries what its original was authorized on, and nothing else.
+    pub fn copy(&mut self, from: usize, to: usize) {
+        match self.0.get(&from).cloned() {
+            Some(record) => self.0.insert(to, record),
+            None => self.0.remove(&to),
+        };
+    }
+
+    /// Whether writing through `handle` may go on. Anything unknown says no.
+    pub fn unchanged(&self, handle: usize, device: Option<&str>, count: Option<u32>) -> bool {
+        self.0.get(&handle).is_some_and(|(d, c)| device == Some(d.as_str()) && count == Some(*c))
+    }
 }
 
 /// Kept on the RAM disk: shared by the suite's programs and gone at restart. One empty
@@ -537,10 +564,29 @@ mod tests {
 
     #[test]
     fn a_changed_or_unreadable_medium_stops_writing() {
-        assert!(media_unchanged(None, None), "not tracked, as on installed Windows");
-        assert!(media_unchanged(Some(3), Some(3)));
-        assert!(!media_unchanged(Some(3), Some(4)), "another card in the reader");
-        assert!(!media_unchanged(Some(3), None), "no medium, or no answer");
+        let mut records = Records::new();
+        assert!(!records.unchanged(1, Some("d"), Some(3)), "a handle never authorized");
+        records.note(1, Some("d"), Some(3));
+        assert!(records.unchanged(1, Some("d"), Some(3)));
+        assert!(!records.unchanged(1, Some("d"), Some(4)), "another card in the reader");
+        assert!(!records.unchanged(1, Some("d"), None), "no medium, or no answer");
+        assert!(!records.unchanged(1, None, Some(3)), "Windows will not name the device");
+        assert!(!records.unchanged(1, Some("e"), Some(3)), "the handle value was reused");
+        records.note(1, None, Some(3));
+        assert!(!records.unchanged(1, Some("d"), Some(3)), "an undescribed authorization vouches for nothing");
+    }
+
+    #[test]
+    fn a_newer_authorization_does_not_vouch_for_an_older_handle() {
+        let mut records = Records::new();
+        records.note(1, Some("d"), Some(3));
+        records.note(2, Some("d"), Some(4)); // the new card, allowed while handle 1 is open
+        assert!(!records.unchanged(1, Some("d"), Some(4)));
+        assert!(records.unchanged(2, Some("d"), Some(4)));
+        records.copy(1, 5);
+        assert!(!records.unchanged(5, Some("d"), Some(4)), "a duplicate is as old as its original");
+        records.copy(9, 2);
+        assert!(!records.unchanged(2, Some("d"), Some(4)), "copying nothing leaves nothing");
     }
 
     #[test]

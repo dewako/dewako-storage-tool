@@ -1118,11 +1118,22 @@ pub(crate) fn authorize_path(path: &str) -> Result<(), String> {
     authorize_volume(&volume)
 }
 
-/// The media count of each device a write was authorized for, by device name. A memory
-/// card swapped inside one reader keeps the device, and so an open handle; only the count
+/// What each handle authorized for writing was authorized on. A memory card swapped
+/// inside one reader keeps the device, and so an open handle; only the media count
 /// changes. Filled in the recovery environment only.
 #[cfg(windows)]
-static MEDIA: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static MEDIA: std::sync::Mutex<crate::protect::Records> = std::sync::Mutex::new(crate::protect::Records::new());
+
+#[cfg(windows)]
+fn media() -> std::sync::MutexGuard<'static, crate::protect::Records> {
+    MEDIA.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(windows)]
+fn handle_key(disk: &File) -> usize {
+    use std::os::windows::io::AsRawHandle;
+    disk.as_raw_handle() as usize
+}
 
 #[cfg(windows)]
 fn media_count(disk: &File) -> Option<u32> {
@@ -1131,30 +1142,106 @@ fn media_count(disk: &File) -> Option<u32> {
 
 #[cfg(windows)]
 fn note_media(disk: &File) {
-    if let (Some(name), Some(count)) = (sys::handle_name(disk), media_count(disk)) {
-        // For the media-change tests: records another count than the device reports.
-        #[cfg(test)]
-        let count = if std::env::var("GATE_MEDIA_CHANGE").is_ok() { count.wrapping_add(1) } else { count };
-        MEDIA.lock().unwrap_or_else(|p| p.into_inner()).insert(name, count);
-    }
+    let count = media_count(disk);
+    // For the media-change tests: records another count than the device reports.
+    #[cfg(test)]
+    let count = if std::env::var("GATE_MEDIA_CHANGE").is_ok() { count.map(|c| c.wrapping_add(1)) } else { count };
+    media().note(handle_key(disk), sys::handle_name(disk).as_deref(), count);
 }
 
-/// Called before writing through an authorized handle: fails once the medium in the drive
-/// is not the one that was authorized. A swap between this check and the write it guards
-/// is not caught, and whether Windows counts a swap it was not asked about is untested.
+/// Called before writing through an authorized handle. In the recovery environment it
+/// fails unless this handle was authorized for the medium now in the drive. A swap between
+/// this check and the write it guards is not caught, and whether Windows counts a swap it
+/// was not asked about is untested.
 #[cfg(windows)]
 pub(crate) fn same_media(disk: &File) -> std::io::Result<()> {
-    let recorded = {
-        let media = MEDIA.lock().unwrap_or_else(|p| p.into_inner());
-        if media.is_empty() {
-            return Ok(());
-        }
-        sys::handle_name(disk).and_then(|name| media.get(&name).copied())
-    };
-    if crate::protect::media_unchanged(recorded, recorded.and_then(|_| media_count(disk))) {
+    if !crate::environment::is_winpe() {
+        return Ok(());
+    }
+    let (name, count) = (sys::handle_name(disk), media_count(disk));
+    if media().unchanged(handle_key(disk), name.as_deref(), count) {
         Ok(())
     } else {
         Err(std::io::Error::other("the medium in the drive changed, so nothing more is written to it"))
+    }
+}
+
+/// A second handle to the same open disk, authorized for exactly what the first one was.
+#[cfg(windows)]
+pub(crate) fn duplicate(disk: &File) -> std::io::Result<File> {
+    let copy = disk.try_clone()?;
+    media().copy(handle_key(disk), handle_key(&copy));
+    Ok(copy)
+}
+
+/// An authorized handle for writers that only need `Write`: every write is checked, not
+/// just the start of the step.
+pub(crate) struct Checked<'a>(pub &'a File);
+
+impl std::io::Read for Checked<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.0, buffer)
+    }
+}
+impl std::io::Write for Checked<'_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        same_media(self.0)?;
+        std::io::Write::write(&mut self.0, buffer)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.0)
+    }
+}
+impl std::io::Seek for Checked<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.0, to)
+    }
+}
+
+/// The one rule for the tests that erase a disk: a small Windows virtual disk that is not
+/// the system disk. A virtual disk of that size holding real data would still pass.
+#[cfg(test)]
+pub(crate) fn disposable(model: &str, size: u64, system: bool) -> Result<(), String> {
+    if model.trim() != "Msft Virtual Disk" {
+        return Err(format!("\"{}\" is not a Windows virtual disk", model.trim()));
+    }
+    if size == 0 || size > 16 << 30 {
+        return Err(format!("{} GB is not a small test disk (16 GB at most)", size >> 30));
+    }
+    if system {
+        return Err("it is the system disk".into());
+    }
+    Ok(())
+}
+
+/// Panics, before anything is written, unless disk `number` may be erased by a test.
+#[cfg(all(test, windows))]
+pub(crate) fn require_disposable(number: u64) {
+    let layout = layout();
+    let disk = layout.as_array().and_then(|a| a.iter().find(|d| d["number"].as_u64() == Some(number)))
+        .unwrap_or_else(|| panic!("refusing: there is no disk {number}"));
+    if let Err(why) = disposable(disk["model"].as_str().unwrap_or(""), disk["size"].as_u64().unwrap_or(0), disk["system"].as_bool().unwrap_or(true)) {
+        panic!("refusing to erase disk {number}: {why}");
+    }
+}
+
+/// The disk number in `variable`, checked.
+#[cfg(all(test, windows))]
+pub(crate) fn test_disk<T: std::str::FromStr + Copy + Into<u64>>(variable: &str) -> T {
+    let number: T = std::env::var(variable).ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("set {variable} to a disk number"));
+    require_disposable(number.into());
+    number
+}
+
+/// The same for a test given a volume: every disk the volume is on must be disposable.
+#[cfg(all(test, windows))]
+pub(crate) fn require_disposable_volume(volume: &str) {
+    let handle = sys::query_handle(volume.trim_end_matches('\\')).unwrap_or_else(|e| panic!("refusing: {volume} cannot be identified: {e}"));
+    let extents = sys::ioctl(&handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], 8 + 24 * 32).unwrap_or_else(|e| panic!("refusing: Windows would not say which disk {volume} is on: {e}"));
+    let count = le32(&extents, 0) as usize;
+    assert!(count > 0, "refusing: {volume} is on no disk");
+    for i in 0..count {
+        require_disposable(le32(&extents, 8 + 24 * i).into());
     }
 }
 
@@ -1206,6 +1293,10 @@ pub(crate) fn take_own_disk(_: u32) -> Result<(), String> {
 #[cfg(not(windows))]
 pub(crate) fn same_media(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
+}
+#[cfg(not(windows))]
+pub(crate) fn duplicate(disk: &std::fs::File) -> std::io::Result<std::fs::File> {
+    disk.try_clone()
 }
 
 pub fn list() -> Value {
@@ -1648,6 +1739,36 @@ mod tests {
     /// then reports. Changes only temporary attributes. As administrator, on an attached
     /// VHD: `DEWAKO_TEST_DISK=5 cargo test real_disk_attributes -- --ignored --nocapture`
     #[cfg(windows)]
+    #[test]
+    fn only_a_small_virtual_disk_that_is_not_the_system_may_be_erased_by_a_test() {
+        let gb = 1u64 << 30;
+        assert!(super::disposable("Msft Virtual Disk", 2 * gb, false).is_ok());
+        assert!(super::disposable("Msft Virtual Disk ", 16 * gb, false).is_ok());
+        for (model, size, system) in [
+            ("INTEL SSDPEKKF512G8L", 2 * gb, false),
+            ("Generic STORAGE DEVICE USB Device", 15 * gb, false),
+            ("Msft Storage Space", 2 * gb, false),
+            ("Some Virtual Disk", 2 * gb, false),
+            ("Msft Virtual Disk", 17 * gb, false),
+            ("Msft Virtual Disk", 0, false),
+            ("Msft Virtual Disk", 2 * gb, true),
+        ] {
+            assert!(super::disposable(model, size, system).is_err(), "{model} {size} {system}");
+        }
+    }
+
+    /// Reads only: says which of the machine's disks a destructive test would accept.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn print_disposable() {
+        for d in super::layout().as_array().unwrap() {
+            let (model, size) = (d["model"].as_str().unwrap_or(""), d["size"].as_u64().unwrap_or(0));
+            let verdict = super::disposable(model, size, d["system"].as_bool().unwrap_or(true));
+            println!("disk {} {} {} GB: {}", d["number"], model, size >> 30, verdict.map_or_else(|e| format!("refused, {e}"), |_| "ACCEPTED".into()));
+        }
+    }
+
     #[test]
     #[ignore]
     fn real_disk_attributes() {

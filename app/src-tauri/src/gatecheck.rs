@@ -29,7 +29,7 @@ fn all_of_size() -> Vec<Value> {
     let mb: u64 = env("GATE_DISK").parse().expect("GATE_DISK: the disk's size in MB");
     let found: Vec<Value> = disks().into_iter().filter(|d| d["size"].as_u64() == Some(mb * MIB)).collect();
     for d in &found {
-        assert!(d["model"].as_str().unwrap_or("").contains("Virtual Disk"), "refusing: {} is not a virtual disk", d["model"]);
+        crate::disks::require_disposable(d["number"].as_u64().unwrap());
     }
     found
 }
@@ -149,7 +149,7 @@ fn move_op() -> (u64, u64) {
 
 fn of_size(mb: u64) -> Value {
     let found = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).unwrap_or_else(|| panic!("no {mb} MB disk"));
-    assert!(found["model"].as_str().unwrap_or("").contains("Virtual Disk"), "refusing: not a virtual disk");
+    crate::disks::require_disposable(found["number"].as_u64().unwrap());
     found
 }
 
@@ -526,7 +526,7 @@ fn step() {
             let source = disk();
             let mb: u64 = env("GATE_ACTION").parse().unwrap();
             let target = disks().into_iter().find(|d| d["size"].as_u64() == Some(mb * MIB)).expect("the target");
-            assert!(target["model"].as_str().unwrap_or("").contains("Virtual Disk"));
+            crate::disks::require_disposable(target["number"].as_u64().unwrap());
             let before = hash(number(&source));
             crate::clone::start_clone(number(&source), number(&target), target["id"].as_str().unwrap().into(), "ERASE".into(), false, true, Some("exact".into()), None, None, None).unwrap();
             let started = Instant::now();

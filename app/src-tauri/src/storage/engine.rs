@@ -1072,7 +1072,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_extend_over_recovery() {
-        let n: u32 = std::env::var("DEWAKO_EXTEND_DISK").expect("DEWAKO_EXTEND_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_EXTEND_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         let find = |d: &VDisk, kind: &str| d.parts.iter().filter(|p| p.kind == kind).max_by_key(|p| p.length).expect(kind).clone();
@@ -1125,7 +1125,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_plan_engine() {
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").expect("DEWAKO_PLAN_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         assert!(a.vdisk.style == "GPT" && !a.vdisk.system);
@@ -1231,7 +1231,7 @@ mod tests {
     #[ignore]
     fn real_move_child() {
         let Ok(offset) = std::env::var("DEWAKO_CHILD_MOVE") else { return };
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").unwrap().parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let (from, to): (u64, u64) = {
             let mut it = offset.split(',').map(|x| x.parse::<u64>().unwrap());
             (it.next().unwrap(), it.next().unwrap())
@@ -1250,7 +1250,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_crash_during_move() {
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").expect("DEWAKO_PLAN_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         let dir = std::env::temp_dir().join("dewako-crash-test");

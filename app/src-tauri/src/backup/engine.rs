@@ -1402,7 +1402,10 @@ pub fn archive_mount(path: String, part: u16) -> Result<String, String> {
         stage("Making a temporary virtual disk");
         let mut td = vhd::TempDisk::create(&temp_folder(), size, sector as u32)?;
         let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
+        let own = td.vhd.as_ref().unwrap().number()?;
+        crate::disks::take_own_disk(own)?;
         let dev = vhd::open_rw(&phys)?;
+        crate::disks::authorize(&dev.file, own)?;
         let len = p.length / sector * sector;
         table::build::try_gpt(&dev, &[(MIB, len, table::BASIC_DATA)]).map_err(|e| format!("Writing the temporary disk's partition table failed: {e}"))?;
         let mut rw = restore::DevRw { dev: &dev, pos: 0 };
@@ -2016,8 +2019,10 @@ fn stage_fit(a: &mut Archive, m: &Manifest, idx: &[IndexEntry], f: &restore::Fit
     let size = MIB + f.old_length.div_ceil(MIB) * MIB + MIB;
     let mut td = vhd::TempDisk::create(folder, size, sector as u32)?;
     let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
-    crate::disks::take_own_disk(td.vhd.as_ref().unwrap().number()?)?;
+    let own = td.vhd.as_ref().unwrap().number()?;
+    crate::disks::take_own_disk(own)?;
     let dev = vhd::open_rw(&phys)?;
+    crate::disks::authorize(&dev.file, own)?;
     table::build::try_gpt(&dev, &[(MIB, f.old_length / sector * sector, table::BASIC_DATA)]).map_err(|e| format!("Writing the temporary disk's partition table failed: {e}"))?;
     let mut rw = restore::DevRw { dev: &dev, pos: 0 };
     crate::clone::finish(&mut rw, sector, dev.len(), Some(crate::clone::random_guid()), None).map_err(|e| e.to_string())?;
@@ -2142,8 +2147,10 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     stage("Restore test: making a disposable virtual disk");
     let mut td = vhd::TempDisk::create(folder, size, sector as u32)?;
     let phys = td.vhd.as_mut().unwrap().attach(false, false)?;
-    crate::disks::take_own_disk(td.vhd.as_ref().unwrap().number()?)?;
+    let own = td.vhd.as_ref().unwrap().number()?;
+    crate::disks::take_own_disk(own)?;
     let dev = vhd::open_rw(&phys)?;
+    crate::disks::authorize(&dev.file, own)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");
     let t = Instant::now();
@@ -2424,7 +2431,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_benchmark() {
-        let n: u32 = std::env::var("DEWAKO_BACKUP_DISK").expect("DEWAKO_BACKUP_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_BACKUP_DISK");
         virtual_disk(n);
         let folder = std::env::var("DEWAKO_BENCH_FOLDER").expect("DEWAKO_BENCH_FOLDER");
         let (disk, _) = disk_of(&folder).expect("folder not on a disk");
@@ -2444,7 +2451,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_backup_and_restore() {
-        let n: u32 = std::env::var("DEWAKO_BACKUP_DISK").expect("DEWAKO_BACKUP_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_BACKUP_DISK");
         let d = virtual_disk(n);
         let dir = std::env::temp_dir().join("dewako-backup-real");
         let _ = std::fs::remove_dir_all(&dir);

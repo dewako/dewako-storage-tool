@@ -350,7 +350,7 @@ pub fn run(
     let source = source;
     // The handle that was authorized; the overlapped one is on the same device.
     let checked: Option<File> = match target.as_deref().filter(|_| writes) {
-        Some(f) => Some(f.try_clone()?),
+        Some(f) => Some(crate::disks::duplicate(f)?),
         None => None,
     };
     let mut target = target;

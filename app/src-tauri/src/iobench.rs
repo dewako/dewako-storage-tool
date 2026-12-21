@@ -67,6 +67,7 @@ fn writable(n: u32, source: u32) -> File {
     assert_ne!(n, source, "the target is the source");
     let model = disk(n)["model"].as_str().unwrap_or("").to_string();
     assert!(model.contains("Virtual Disk"), "disk {n} is \"{model}\", not a virtual disk: refusing to write to it");
+    crate::disks::require_disposable(n.into());
     std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(path(n)).unwrap()
 }
 

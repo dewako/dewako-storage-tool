@@ -698,7 +698,7 @@ mod tests {
     #[ignore]
     fn real_partition_changes() {
         require_automount();
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -758,8 +758,8 @@ mod tests {
     #[test]
     #[ignore]
     fn real_offline_copy() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
-        let twin: u64 = std::env::var("DEWAKO_TWIN").expect("DEWAKO_TWIN").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
+        let twin: u64 = crate::disks::test_disk("DEWAKO_TWIN");
         let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
         let run = |action: &str, edit: &dyn Fn(&mut Request)| {
             let mut r = Request { action: action.into(), disk: number, id: disk()["id"].as_str().unwrap().into(), confirm: "yes".into(), ..Request::default() };
@@ -816,7 +816,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_windows_disk_path() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         unsafe { std::env::set_var("DEWAKO_TEST_AS_WINDOWS_DISK", number.to_string()) };
         let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
         let parts = || disk()["partitions"].as_array().unwrap().iter().filter(|p| ordinary(p["type"].as_str().unwrap())).cloned().collect::<Vec<_>>();
@@ -1097,7 +1097,7 @@ mod tests {
     #[ignore]
     fn real_native_changes() {
         require_automount();
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1151,7 +1151,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_own_formats() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1231,7 +1231,7 @@ mod tests {
         // A ReFS volume on a virtual disk (on Windows 11 Pro, a Dev Drive of 50 GB or more):
         // it is extended by 4 GB through Windows, files stay, and a shrink is refused.
         // `DEWAKO_REFS_DISK=n cargo test real_refs_extend -- --ignored --nocapture` (elevated).
-        let number: u64 = std::env::var("DEWAKO_REFS_DISK").expect("DEWAKO_REFS_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_REFS_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1262,7 +1262,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_resize() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1363,6 +1363,7 @@ mod tests {
     #[ignore]
     fn real_exfat_rollback() {
         for u in crate::exfatresize::pending() {
+            crate::disks::require_disposable(u.disk.into());
             println!("{}: {:?}", u.what, crate::native::exfat_rollback(&u.id));
         }
         assert!(crate::exfatresize::pending().is_empty());
@@ -1379,7 +1380,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_exfat_resize() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1535,6 +1536,9 @@ mod tests {
     fn real_fast_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u64>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n);
+        }
         let disk = |n: u64| {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(n)).unwrap().clone()

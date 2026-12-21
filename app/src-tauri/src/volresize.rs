@@ -556,6 +556,7 @@ mod real {
     #[ignore]
     fn real_shrink_volume() {
         let volume = std::env::var("DEWAKO_VOLUME").unwrap();
+        crate::disks::require_disposable_volume(&volume);
         let mb: u64 = std::env::var("DEWAKO_MB").unwrap().parse().unwrap();
         println!("{:?}", super::shrink(&volume, mb << 20, &|s| println!("{s}")));
     }

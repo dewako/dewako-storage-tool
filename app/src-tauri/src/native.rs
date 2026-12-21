@@ -222,7 +222,7 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
         // Free space belongs to no volume, so the file system goes on before the partition.
         step(Some("Writing the file system"));
         disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
-        let mut writer = &disk;
+        let mut writer = disks::Checked(&disk);
         crate::fsformat::write(&mut writer, offset, plan).map_err(|e| format!("Could not write the file system: {e}."))?;
     }
     step(Some("Writing the partition table"));
@@ -239,7 +239,7 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
             let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
         }
     }
-    format_volume(&target, fs, label)
+    format_volume(&disk, &target, fs, label)
 }
 
 /// The table with a new disk ID: a new GPT disk GUID, with a new unique GUID for each
@@ -485,7 +485,7 @@ fn exfat_resize(
     }
     let length = le64(layout, HEAD + ENTRY * index + 16);
     let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
-    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: disk_end, sector };
+    let device = crate::storage::device::Disk { file: disks::duplicate(&disk).map_err(|e| e.to_string())?, length: disk_end, sector };
     let fs_length = |device: &crate::storage::device::Disk| -> Result<u64, String> {
         let boot = crate::storage::device::Device::read_span(device, target.offset, 512).map_err(|e| format!("Could not read the volume: {e}."))?;
         Ok(ex::geometry(&boot)?.length)
@@ -618,7 +618,7 @@ pub fn exfat_rollback(id: &str) -> Result<String, String> {
         }
         None => None,
     };
-    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: le64(&geometry, 24), sector };
+    let device = crate::storage::device::Disk { file: disks::duplicate(&disk).map_err(|e| e.to_string())?, length: le64(&geometry, 24), sector };
     let path = ex::undo_dir()?.join(format!("{}.undo", undo.id));
     ex::restore(&device, &path)?;
     drop(lock);
@@ -968,7 +968,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     let index = find(&layout, target)?;
     let Ok(removed) = without(&layout, index) else {
         // A logical MBR partition: format it where it is.
-        return format_volume(target, fs, label);
+        return format_volume(&disk, target, fs, label);
     };
     let length = le64(&layout, HEAD + ENTRY * index + 16);
     let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
@@ -985,7 +985,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     if let Some(plan) = &own {
         step(Some("Writing the file system"));
         disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
-        let mut writer = &disk;
+        let mut writer = disks::Checked(&disk);
         crate::fsformat::write(&mut writer, target.offset, plan)
             .map_err(|e| lost(format!("Could not write the file system: {e}.")))?;
     }
@@ -1003,7 +1003,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     for letter in &letters {
         let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
     }
-    format_volume(&new, fs, label)
+    format_volume(&disk, &new, fs, label)
 }
 
 /// The partition now at `target`'s offset, after Windows renumbered the table.
@@ -1028,7 +1028,7 @@ pub(crate) fn sector_size(disk: &File) -> Result<u64, String> {
 
 /// Formats the partition's current volume, quick, with Windows' own formatter.
 #[cfg(windows)]
-fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
+fn format_volume(disk: &File, target: &Target, fs: &str, label: &str) -> Result<(), String> {
     let (volume, letters) = wait_for_volume(target, true)?;
     // Windows' formatter needs a drive letter: lend one if the volume has none.
     let lent = match letters.first() {
@@ -1042,6 +1042,8 @@ fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     };
     let root = lent.clone().unwrap_or_else(|| format!(r"{}\", letters[0]));
     step(Some("Formatting with Windows' formatter"));
+    // The formatter opens by letter, so this is only as late as the check can be made.
+    disks::same_media(disk).map_err(|e| format!("Could not format: {e}."))?;
     let mut result = format_ex(&root, fs, label);
     if result.as_ref().is_err_and(|e| e == IN_USE) {
         // Open files: unmount the volume, which closes them, and try once more. Only

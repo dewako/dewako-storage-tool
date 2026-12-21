@@ -707,17 +707,15 @@ pub fn start_clone(
             begin("Finishing", 0);
             let table_note = match &conversion {
                 Some((plan, to_gpt, notes)) => {
-                    crate::disks::same_media(&dst)?;
-                    crate::migrate::write(&mut dst, plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
+                    crate::migrate::write(&mut crate::disks::Checked(&dst), plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
                     let notes: String = notes.iter().map(|n| format!(" {n}")).collect();
                     format!(" The partition table was converted to {}, with new disk and partition IDs.{notes}",
                         if *to_gpt { "GPT" } else { "MBR" })
                 }
                 None => {
                     let id = new_id.then(random_guid);
-                    let before = saved_ids(&mut dst, pair.sector);
-                    crate::disks::same_media(&dst)?;
-                    let mut text = match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
+                    let before = saved_ids(&mut crate::disks::Checked(&dst), pair.sector);
+                    let mut text = match finish(&mut crate::disks::Checked(&dst), pair.sector, pair.target_size, id, keep.as_ref())? {
                         Table::Gpt if pair.target_size != pair.source_size => {
                             " The GPT backup table was moved to the end of the target.".to_string()
                         }
@@ -726,8 +724,7 @@ pub fn start_clone(
                     };
                     // New IDs would leave Windows' boot settings pointing at the old ones.
                     let after = saved_ids(&mut dst, pair.sector);
-                    crate::disks::same_media(&dst)?;
-                    for n in crate::bootfix::retarget(&mut dst, pair.sector, &before, &after)? {
+                    for n in crate::bootfix::retarget(&mut crate::disks::Checked(&dst), pair.sector, &before, &after)? {
                         text += &format!(" {n}");
                     }
                     text
@@ -1472,6 +1469,9 @@ mod tests {
     fn real_disk_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n.into());
+        }
         let layout = crate::disks::list();
         let id = layout
             .as_array()
@@ -1506,6 +1506,9 @@ mod tests {
     fn real_partition_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n.into());
+        }
         let layout = crate::disks::layout();
         let first = |disk: u32| {
             let d = find_disk(&layout, disk).unwrap();
