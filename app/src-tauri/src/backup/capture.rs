@@ -220,6 +220,72 @@ fn read_robust(dev: &dyn Device, at: u64, buf: &mut [u8], disk_at: u64, stop_on_
 
 pub type Opener = Arc<dyn Fn(usize) -> Result<Box<dyn Device>, String> + Send + Sync>;
 
+/// The source of a stretch that is stored as zeros on purpose: reading it gives zeros, from
+/// no disk at all.
+pub const ZERO_SOURCE: usize = usize::MAX;
+
+pub struct ZeroDevice {
+    pub length: u64,
+    pub sector: u64,
+}
+
+impl Device for ZeroDevice {
+    fn read_at(&self, _offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write_at(&self, _offset: u64, _buf: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::other("nothing is written to a source"))
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn len(&self) -> u64 {
+        self.length
+    }
+    fn sector(&self) -> u64 {
+        self.sector
+    }
+}
+
+/// `ranges` (sorted, not overlapping) without the parts that lie in `cut`.
+pub fn subtract(ranges: &[(u64, u64)], cut: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for &(start, length) in ranges {
+        let end = start + length;
+        let mut at = start;
+        for &(c, cl) in cut {
+            let ce = c + cl;
+            if ce <= at || c >= end {
+                continue;
+            }
+            if c > at {
+                out.push((at, c - at));
+            }
+            at = at.max(ce);
+        }
+        if at < end {
+            out.push((at, end - at));
+        }
+    }
+    out
+}
+
+/// The parts of `ranges` (sorted, not overlapping) that lie in `inside` (sorted, not overlapping).
+pub fn intersect(ranges: &[(u64, u64)], inside: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for &(start, length) in ranges {
+        for &(c, cl) in inside {
+            let (from, to) = (start.max(c), (start + length).min(c + cl));
+            if from < to {
+                out.push((from, to - from));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 #[cfg(windows)]
 fn background(on: bool) {
     #[link(name = "kernel32")]
@@ -470,7 +536,7 @@ mod tests {
         let mut e = PartEntry {
             index: 0, number: 1, offset: 0, length: 0, type_id: "x".into(), kind: "".into(), unique: "".into(), name: "".into(),
             attributes: 0, active: false, logical: false, letter: "".into(), label: "".into(), fs: "ReFS".into(), fs_sector: 0,
-            fs_size: 0, support: "".into(), method: Method::Excluded, captured: 0, consistency: "".into(), notes: vec![],
+            fs_size: 0, support: "".into(), method: Method::Excluded, captured: 0, consistency: "".into(), notes: vec![], exclusions: vec![],
         };
         decide(&mut e, None, Choice::UsedSpace, false);
         assert_eq!(e.method, Method::Excluded);
@@ -482,6 +548,31 @@ mod tests {
         e.type_id = "AF9B60A0-1431-4F62-BC68-3311714A69AD".into();
         decide(&mut e, Some(&vec![(0, 1)]), Choice::Auto, true);
         assert!(e.notes.last().unwrap().contains("dynamic disk"));
+    }
+
+    #[test]
+    fn ranges_can_be_cut_and_intersected_exactly() {
+        assert_eq!(subtract(&[(0, 100)], &[(10, 10), (50, 10)]), vec![(0, 10), (20, 30), (60, 40)]);
+        assert_eq!(subtract(&[(0, 100)], &[(0, 100)]), vec![]);
+        assert_eq!(subtract(&[(10, 10)], &[(0, 5), (30, 5)]), vec![(10, 10)]);
+        assert_eq!(subtract(&[(10, 10)], &[(5, 10)]), vec![(15, 5)]);
+        assert_eq!(subtract(&[(0, 10), (20, 10)], &[(5, 20)]), vec![(0, 5), (25, 5)]);
+        assert_eq!(intersect(&[(0, 100)], &[(10, 10), (50, 10)]), vec![(10, 10), (50, 10)]);
+        assert_eq!(intersect(&[(0, 15), (40, 30)], &[(10, 10), (50, 10)]), vec![(10, 5), (50, 10)]);
+        assert_eq!(intersect(&[(0, 10)], &[(10, 10)]), vec![]);
+        // what is cut and what is kept always add up to the original
+        let ranges = [(0u64, 40u64), (100, 60)];
+        let cut = [(30u64, 80u64), (120, 10)];
+        let kept: u64 = subtract(&ranges, &cut).iter().map(|r| r.1).sum();
+        let cutout: u64 = intersect(&ranges, &cut).iter().map(|r| r.1).sum();
+        assert_eq!(kept + cutout, 100);
+    }
+
+    #[test]
+    fn a_zero_source_reads_zeros_and_cannot_be_written() {
+        let z = ZeroDevice { length: 1 << 20, sector: 512 };
+        assert!(z.read_vec(4096, 1000).unwrap().iter().all(|b| *b == 0));
+        assert!(z.write_at(0, &[1]).is_err());
     }
 
     #[test]

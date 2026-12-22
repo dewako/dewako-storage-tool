@@ -543,7 +543,9 @@ pub fn prepare_disk(req: &SourceRequest, live: bool) -> Result<Prepared, String>
     let sector = dev.sector();
     let devices = Arc::new(devices);
     let open: Opener = Arc::new(move |i| {
-        if i == 0 {
+        if i == capture::ZERO_SOURCE {
+            Ok(Box::new(capture::ZeroDevice { length: u64::MAX, sector }) as Box<dyn Device>)
+        } else if i == 0 {
             crate::storage::engine::open_read(n).map(|d| Box::new(d) as Box<dyn Device>)
         } else {
             let p = devices.get(i).ok_or("No such source.")?;
@@ -1076,6 +1078,17 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     ));
     // Verification, while the snapshot or lock still holds the source still.
     let mut verification = json!({ "level": req.verify });
+    let exclusions: Vec<Value> = manifest_base
+        .partitions
+        .iter()
+        .flat_map(|p| {
+            p.exclusions.iter().map(move |x| json!({ "partition": p.number, "what": x.what, "offset": x.offset, "length": x.length, "stored_as": "zeros", "why": x.why }))
+        })
+        .collect();
+    if !exclusions.is_empty() {
+        verification["exclusions"] = json!(exclusions);
+        verification["image"] = json!("live snapshot: not a sector-for-sector image; the snapshot's own storage is stored as zeros and listed under exclusions");
+    }
     if req.verify != "none" {
         let mut a = Archive::open(&paths[0])?;
         if a.header.encrypted() {
@@ -1096,33 +1109,12 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         if req.verify == "readback" {
             stage("Comparing the archive with the source");
             let idx = a.index()?;
-            let mut devs: HashMap<usize, Box<dyn Device>> = HashMap::new();
-            let mut done = 0u64;
-            for (p, e) in pieces.iter().zip(idx.iter()) {
-                if cancelled() {
-                    return Err("Cancelled during verification; the archive itself is complete.".into());
-                }
-                if !devs.contains_key(&p.source) {
-                    devs.insert(p.source, open(p.source)?);
-                }
-                let data = match devs[&p.source].read_vec(p.source_offset, p.length as usize) {
-                    Ok(d) => d,
-                    Err(_) => {
-                        // Unreadable when backed up too: stored as zeros, listed.
-                        done += p.length;
-                        continue;
-                    }
-                };
-                if blake3::hash(&data).as_bytes() != &e.prelude.hash {
-                    let listed = results.unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l);
-                    if !listed {
-                        return Err(format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset));
-                    }
-                }
-                done += p.length;
-                progress(done, total);
-            }
-            verification["readback"] = json!("every chunk's content matched the source (read again from the snapshot or locked volume)");
+            read_back(&idx, &pieces, &open, &results.unreadable, total)?;
+            verification["readback"] = json!(if exclusions.is_empty() {
+                "every chunk's content matched the source (read again from the snapshot or locked volume)"
+            } else {
+                "every chunk's content matched the source (read again from the snapshot or locked volume), except the listed exclusions, which are stored as zeros and are not compared"
+            });
         }
     }
     drop(keep); // snapshots deleted, locks released
@@ -1137,6 +1129,39 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     }
     journal_delete(id);
     Ok(json!({ "paths": paths, "results": results, "verification": verification, "restore_test": test }))
+}
+
+/// Reads every piece again from its source and compares it with what the archive recorded for
+/// it. Every byte of every piece is compared; a piece stored as zeros on purpose has the zero
+/// source, so nothing outside the listed exclusions is ever skipped.
+fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unreadable: &[(u64, u64)], total: u64) -> Result<(), String> {
+    let mut devs: HashMap<usize, Box<dyn Device>> = HashMap::new();
+    let mut done = 0u64;
+    for (p, e) in pieces.iter().zip(idx.iter()) {
+        if cancelled() {
+            return Err("Cancelled during verification; the archive itself is complete.".into());
+        }
+        if !devs.contains_key(&p.source) {
+            devs.insert(p.source, open(p.source)?);
+        }
+        let data = match devs[&p.source].read_vec(p.source_offset, p.length as usize) {
+            Ok(d) => d,
+            Err(_) => {
+                // Unreadable when backed up too: stored as zeros, listed.
+                done += p.length;
+                continue;
+            }
+        };
+        if blake3::hash(&data).as_bytes() != &e.prelude.hash {
+            let listed = unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l);
+            if !listed {
+                return Err(format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset));
+            }
+        }
+        done += p.length;
+        progress(done, total);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2355,6 +2380,91 @@ pub fn backup_benchmark(disk: Option<u32>, write_folder: Option<String>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::device::Memory;
+
+    /// Three pieces of 64 KiB: data, a stretch stored as zeros on purpose, data. The source's
+    /// real bytes under the zeroed stretch differ from zeros, as the snapshot's own storage does.
+    fn readback_fixture() -> (Arc<Memory>, Vec<capture::Extent>, Vec<IndexEntry>) {
+        use crate::backup::format::Prelude;
+        const P: usize = 64 * 1024;
+        let source = Arc::new(Memory::new(3 * P as u64, 512));
+        {
+            let mut d = source.data.lock().unwrap();
+            for (i, b) in d.iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(2654435761) >> 13) as u8) | 1; // never zero
+            }
+        }
+        let snap = source.snapshot();
+        let piece = |i: usize, zero: bool| capture::Extent { offset: (i * P) as u64, length: P as u64, part: 0, source: if zero { capture::ZERO_SOURCE } else { 1 }, source_offset: (i * P) as u64 };
+        let pieces = vec![piece(0, false), piece(1, true), piece(2, false)];
+        let index = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let data: Vec<u8> = if p.source == capture::ZERO_SOURCE { vec![0; P] } else { snap[i * P..(i + 1) * P].to_vec() };
+                IndexEntry { seq: i as u64, at: 0, record_len: 0, stored_len: 0, prelude: Prelude { source: p.offset, object_offset: 0, length: P as u32, encoding: 0, part: 0, hash: *blake3::hash(&data).as_bytes() } }
+            })
+            .collect();
+        (source, pieces, index)
+    }
+
+    fn readback_opener(source: &Arc<Memory>) -> Opener {
+        struct Shared(Arc<Memory>);
+        impl Device for Shared {
+            fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+                self.0.read_at(o, b)
+            }
+            fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::Error::other("read only"))
+            }
+            fn flush(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn sector(&self) -> u64 {
+                512
+            }
+        }
+        let source = source.clone();
+        Arc::new(move |i| {
+            if i == capture::ZERO_SOURCE {
+                Ok(Box::new(capture::ZeroDevice { length: u64::MAX, sector: 512 }) as Box<dyn Device>)
+            } else {
+                Ok(Box::new(Shared(source.clone())) as Box<dyn Device>)
+            }
+        })
+    }
+
+    #[test]
+    fn read_back_passes_when_only_the_zeroed_stretch_differs_and_fails_on_any_other_byte() {
+        let (source, pieces, index) = readback_fixture();
+        let open = readback_opener(&source);
+        let total = pieces.iter().map(|p| p.length).sum();
+        // The source under the zeroed stretch holds other bytes than zeros: nothing is compared there.
+        read_back(&index, &pieces, &open, &[], total).unwrap();
+        // One changed byte anywhere in a data piece is found, and reported at its piece.
+        for (position, piece_offset) in [(0usize, 0u64), (65535, 0), (2 * 65536, 2 * 65536), (3 * 65536 - 1, 2 * 65536)] {
+            let before = source.data.lock().unwrap()[position];
+            source.data.lock().unwrap()[position] ^= 0x40;
+            let e = read_back(&index, &pieces, &open, &[], total).unwrap_err();
+            assert!(e.contains(&format!("byte {piece_offset} ")), "{e}");
+            source.data.lock().unwrap()[position] = before;
+        }
+        read_back(&index, &pieces, &open, &[], total).unwrap();
+    }
+
+    #[test]
+    fn a_zeroed_stretch_is_read_back_as_zeros_so_a_wrong_archive_is_found() {
+        let (source, pieces, mut index) = readback_fixture();
+        let open = readback_opener(&source);
+        let total = pieces.iter().map(|p| p.length).sum();
+        // If the archive held anything but zeros for the stretch, read-back says so.
+        index[1].prelude.hash = *blake3::hash(&vec![1u8; 65536]).as_bytes();
+        let e = read_back(&index, &pieces, &open, &[], total).unwrap_err();
+        assert!(e.contains("byte 65536 "), "{e}");
+    }
 
     #[test]
     fn an_interrupted_restore_resumes_only_on_its_own_destination() {
@@ -2424,6 +2534,73 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// A snapshot of an NTFS volume is not still: Windows writes to the files that hold the snapshot's
+    /// own storage while it exists. This takes the snapshot the way a backup does, provokes ordinary
+    /// writes to the volume, reads the snapshot again, and requires that no cluster that a backup
+    /// captures changes unless it lies inside the exclusions found from the file table, and that no
+    /// captured extent touches the exclusions. (Free clusters that the volume starts using are not
+    /// captured, so their changing does not matter; they are counted.)
+    /// `DEWAKO_BACKUP_DISK=n`, run from `app/src-tauri`, on a new virtual disk with an NTFS volume.
+    #[test]
+    #[ignore]
+    fn real_vss_exclusion_covers_everything_that_changes() {
+        const BLOCK: u64 = 4096;
+        let n: u32 = crate::disks::test_disk("DEWAKO_BACKUP_DISK");
+        let d = virtual_disk(n);
+        let req = SourceRequest {
+            disk: n,
+            disk_id: d["id"].as_str().unwrap().into(),
+            whole_disk: true,
+            parts: vec![],
+            excluded: vec![],
+            method: "auto".into(),
+            raw_allowed: true,
+            live: "auto".into(),
+            force_dismount: true,
+        };
+        let pr = prepare_disk(&req, true).unwrap();
+        let part = pr.built.parts.iter().find(|p| p.fs == "NTFS").expect("an NTFS partition").clone();
+        assert!(!part.exclusions.is_empty(), "a snapshot always has storage files; none were found: {part:?}");
+        let zones: Vec<(u64, u64)> = part.exclusions.iter().map(|x| (x.offset, x.length)).collect();
+        println!("{} exclusion(s), {} MiB: {}", zones.len(), zones.iter().map(|z| z.1).sum::<u64>() >> 20, part.exclusions.iter().map(|x| format!("{}+{}", x.offset >> 10, x.length >> 10)).collect::<Vec<_>>().join(" "));
+        // What is captured never touches an excluded byte, and what is excluded is stored as zeros.
+        let (mut data, mut zero) = (Vec::new(), Vec::new());
+        for e in pr.built.extents.iter().filter(|e| e.part == part.index) {
+            let rel = (e.offset - part.offset, e.length);
+            if e.source == capture::ZERO_SOURCE {
+                zero.push(rel);
+            } else {
+                assert!(capture::intersect(&[rel], &zones).is_empty(), "a captured extent {rel:?} touches an excluded range");
+                data.push(rel);
+            }
+        }
+        assert!(zero.iter().all(|z| capture::subtract(&[*z], &zones).is_empty()), "a zero extent lies outside the exclusions");
+        // The snapshot, read before and after ordinary writes to the live volume.
+        let snapshot = (pr.open)(1).unwrap();
+        let length = part.length.min(snapshot.len()) / BLOCK * BLOCK;
+        let read = |dev: &dyn Device| -> Vec<blake3::Hash> {
+            let mut out = Vec::new();
+            for m in 0..length / (1 << 20) {
+                let chunk = dev.read_vec(m << 20, 1 << 20).unwrap();
+                out.extend(chunk.chunks(BLOCK as usize).map(blake3::hash));
+            }
+            out
+        };
+        let before = read(snapshot.as_ref());
+        let letter = part.letter.trim_end_matches(':').to_string();
+        for i in 0..12 {
+            std::fs::write(format!("{letter}:\\activity-{i}.bin"), vec![(i + 1) as u8; 512 * 1024]).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_secs(6));
+        let after = read(snapshot.as_ref());
+        let changed: Vec<u64> = (0..before.len()).filter(|i| before[*i] != after[*i]).map(|i| i as u64 * BLOCK).collect();
+        let outside: Vec<u64> = changed.iter().copied().filter(|b| !capture::subtract(&[(*b, BLOCK)], &zones).is_empty()).collect();
+        let captured: Vec<u64> = outside.iter().copied().filter(|b| !capture::intersect(&[(*b, BLOCK)], &data).is_empty()).collect();
+        println!("{} of {} clusters changed while the snapshot existed: {} inside the exclusions, {} outside them in space that is not captured, {} outside them in space that IS captured", changed.len(), before.len(), changed.len() - outside.len(), outside.len() - captured.len(), captured.len());
+        assert!(captured.is_empty(), "captured clusters that changed but are not excluded (byte offset in the volume): {captured:?}");
     }
 
     /// The benchmark as the wizard runs it: reads (only) from the test VHD, and writes
@@ -2581,6 +2758,142 @@ mod tests {
         println!("FILES\n{}", serde_json::to_string_pretty(&r["restore_test"]).unwrap());
         archive_lock(archive.display().to_string()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A live (VSS) backup of a disk with an NTFS, an exFAT and a FAT32 volume, read back and
+    /// restored into a new virtual disk; then the restored volumes are checked as a person would
+    /// use them: they mount, every file reads back the same as on the source, `chkdsk` finds no
+    /// problem, and Windows can make and delete shadow copies of the restored NTFS volume, twice,
+    /// with the volume still clean afterwards. `DEWAKO_BACKUP_DISK=n`, run from `app/src-tauri`.
+    #[test]
+    #[ignore]
+    fn real_vss_backup_restore_validation() {
+        let n: u32 = crate::disks::test_disk("DEWAKO_BACKUP_DISK");
+        let d = virtual_disk(n);
+        let dir = std::env::temp_dir().join("dewako-vss-validation");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("DEWAKO_JOURNAL_DIR", dir.join("journal")) };
+        let archive = dir.join("live.dsb");
+        let req = BackupRequest {
+            kind: "disk".into(),
+            source: Some(SourceRequest { disk: n, disk_id: d["id"].as_str().unwrap().into(), whole_disk: true, parts: vec![], excluded: vec![], method: "auto".into(), raw_allowed: true, live: "auto".into(), force_dismount: true }),
+            files: vec![],
+            files_live: String::new(),
+            destination: archive.display().to_string(),
+            split_mb: 0,
+            description: "live backup validation".into(),
+            tags: vec![],
+            compression: Compression::RECOMMENDED,
+            password: None,
+            recovery_key: None,
+            perf_mode: "auto".into(),
+            perf: None,
+            on_error: "stop".into(),
+            verify: "readback".into(),
+            restore_test: false,
+            restore_test_folder: None,
+        };
+        let perf = performance("auto", None, "stop").unwrap();
+        let r = run_backup("validation-backup", req, None, perf, 0, None).unwrap();
+        let v = &r["verification"];
+        println!("VERIFICATION {}", serde_json::to_string_pretty(v).unwrap());
+        assert!(v["exclusions"].as_array().is_some_and(|e| !e.is_empty()), "the live image must list its exclusions");
+        assert!(v["image"].as_str().unwrap().contains("not a sector-for-sector image"));
+        let manifest: Manifest = serde_json::from_value(serde_json::to_value(archive_open(archive.display().to_string()).unwrap().manifest.unwrap()).unwrap()).unwrap();
+        let ntfs_entry = manifest.partitions.iter().find(|p| p.fs == "NTFS").unwrap();
+        assert!(!ntfs_entry.exclusions.is_empty() && ntfs_entry.consistency.contains("not a sector-for-sector image") && manifest.limitations.iter().any(|l| l.contains("not a sector-for-sector image")));
+        println!("MANIFEST exclusions on the NTFS partition: {:?}", ntfs_entry.exclusions.iter().map(|x| (&x.what[..40.min(x.what.len())], x.offset, x.length)).collect::<Vec<_>>());
+        // Restore into a new virtual disk.
+        let mut target = vhd::Vhd::create(&dir.join("restored.vhdx"), d["size"].as_u64().unwrap() + 512 * MIB, 512).unwrap();
+        target.attach(false, false).unwrap();
+        let m = target.number().unwrap();
+        let mut td = Value::Null;
+        for _ in 0..40 {
+            if let Ok(x) = layout_disk(m) {
+                td = x;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        virtual_disk(m);
+        let rreq = RestoreRequest { archive: archive.display().to_string(), scope: Scope::Disk { new_identity: true }, target: m, target_id: td["id"].as_str().unwrap().into(), verify: true, assign_letters: true };
+        let rr = run_restore("validation-restore", rreq, None).unwrap();
+        println!("RESTORE verification: {}", rr["verification"]);
+        let mut after = Value::Null;
+        for _ in 0..80 {
+            after = layout_disk(m).unwrap();
+            if after["partitions"].as_array().unwrap().iter().filter(|p| p["type"] == "Basic" || p["type"] == "IFS").all(|p| !p["fs"].as_str().unwrap_or("").is_empty() && !p["letter"].as_str().unwrap_or("").is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Windows mounts the restored volumes a little later and, with automatic mounting off, gives them no
+        // letters: wait for each volume, and give it a letter the way the app does.
+        for p in after["partitions"].as_array().unwrap() {
+            if p["type"] != "Basic" && p["type"] != "IFS" {
+                continue;
+            }
+            let target_part = crate::native::Target { disk: m, number: p["number"].as_u64().unwrap() as u32, offset: p["offset"].as_u64().unwrap(), windows_id: after["windows_id"].as_str().unwrap_or("").to_string() };
+            let mut found = None;
+            for _ in 0..240 {
+                found = crate::native::volume_on(&target_part);
+                if found.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let (volume, letters) = found.unwrap_or_else(|| panic!("Windows never mounted the restored partition {}", p["number"]));
+            if letters.is_empty() {
+                let free = crate::disks::sys::unused_letter().expect("a free drive letter");
+                crate::disks::sys::add_mount(&format!("{free}:\\"), &volume).unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        let after = layout_disk(m).unwrap();
+        let source_now = layout_disk(n).unwrap();
+        let by_fs = |layout: &Value, fs: &str| -> String {
+            layout["partitions"].as_array().unwrap().iter().find(|p| p["fs"] == fs).and_then(|p| p["letter"].as_str()).unwrap_or("").trim_end_matches(':').to_string()
+        };
+        let check = |letter: &str| {
+            let out = std::process::Command::new("chkdsk.exe").arg(format!("{letter}:")).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            assert!(out.status.success(), "chkdsk {letter}: exit {:?}: {text}", out.status.code());
+            assert!(text.contains("found no problems"), "chkdsk {letter}: {text}");
+        };
+        for fs in ["NTFS", "exFAT", "FAT32"] {
+            let (src, dst) = (by_fs(&source_now, fs), by_fs(&after, fs));
+            assert!(!src.is_empty() && !dst.is_empty(), "{fs}: source letter {src:?}, restored letter {dst:?}");
+            let (mut files, mut bad) = (0, 0);
+            for e in std::fs::read_dir(format!("{src}:\\data")).unwrap().flatten() {
+                let name = e.file_name();
+                if name.to_string_lossy().starts_with("activity-") || name.to_string_lossy().starts_with("later") {
+                    continue;
+                }
+                files += 1;
+                let (a, b) = (std::fs::read(e.path()).unwrap(), std::fs::read(format!("{dst}:\\data\\{}", name.to_string_lossy())).unwrap_or_default());
+                bad += usize::from(a != b);
+            }
+            check(&dst);
+            println!("RESTORED {fs} {dst}: {files} files compared with the source, {bad} differ; chkdsk found no problems");
+            assert!(files > 0 && bad == 0, "{fs}: {bad} of {files} files differ");
+        }
+        // Windows' shadow copy service on the restored NTFS volume: make and delete, twice.
+        let dst = by_fs(&after, "NTFS");
+        let volume = after["partitions"].as_array().unwrap().iter().find(|p| p["fs"] == "NTFS").and_then(|p| p["volume"].as_str()).unwrap().to_string();
+        for cycle in 1..=2 {
+            let shadow = vss::create(&volume).unwrap();
+            let device = vss::open_device(&shadow.device, 512).unwrap();
+            let boot = device.read_vec(0, 512).unwrap();
+            assert_eq!(&boot[3..11], b"NTFS    ", "the snapshot of the restored volume does not hold the volume");
+            let list = std::fs::read_dir(format!("{dst}:\\data")).unwrap().count();
+            drop(device);
+            drop(shadow); // deleted
+            println!("SNAPSHOT CYCLE {cycle}: made, read ({list} files on the volume), deleted");
+            check(&dst);
+        }
+        drop(target);
+        println!("VALIDATION PASSED");
     }
 
     /// A fresh virtual disk, attached; its number once Windows lists it.

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod fat;
+mod shadow;
+pub use shadow::shadow_storage;
 
 const ALIGN: u64 = 4096;
 const ROOT: u64 = 5;
@@ -126,6 +128,12 @@ struct Record {
     /// (parent record, parent sequence, name)
     name: Option<(u64, u16, String)>,
     data: Option<Data>,
+    /// The record has a named data stream, whose clusters `data` does not describe.
+    named_stream: bool,
+    /// The record has an attribute list (its attributes may continue in extension records).
+    attribute_list: bool,
+    /// That list is itself stored in clusters, which is not read.
+    list_stored: bool,
 }
 
 /// Decodes one MFT record. Returns None for empty or damaged records.
@@ -157,6 +165,9 @@ fn parse_record(record: &mut [u8]) -> Option<Record> {
         base_sequence: (u64_at(record, 0x20) >> 48) as u16,
         name: None,
         data: None,
+        named_stream: false,
+        attribute_list: false,
+        list_stored: false,
     };
     let mut offset = usize::from(u16_at(record, 0x14));
     let mut name_space = u8::MAX;
@@ -193,6 +204,11 @@ fn parse_record(record: &mut [u8]) -> Option<Record> {
                 (parent >> 48) as u16,
                 String::from_utf16_lossy(&wide),
             ));
+        } else if kind == 0x20 {
+            out.attribute_list = true;
+            out.list_stored |= non_resident;
+        } else if kind == 0x80 && a[9] != 0 {
+            out.named_stream = true;
         } else if kind == 0x80 && a[9] == 0 {
             let data = out.data.get_or_insert_with(Data::default);
             data.unreadable |= u16_at(a, 0x0C) & 0x40FF != 0;

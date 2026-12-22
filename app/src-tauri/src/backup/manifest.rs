@@ -31,6 +31,19 @@ pub enum Method {
     Excluded,
 }
 
+/// A stretch of a partition that is in the archive as zeros on purpose, not as it was on the
+/// disk. Listed so nothing is left out silently.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Exclusion {
+    /// What it is: the file of the system that owns the clusters.
+    pub what: String,
+    /// Where it starts, in bytes from the start of the partition.
+    pub offset: u64,
+    pub length: u64,
+    /// Why it is not captured as it is.
+    pub why: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PartEntry {
     /// Position in this list; chunks refer to it.
@@ -63,6 +76,9 @@ pub struct PartEntry {
     /// while mounted (not consistent)", "not mounted".
     pub consistency: String,
     pub notes: Vec<String>,
+    /// Ranges stored as zeros on purpose (see `Exclusion`). Empty for an exact image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<Exclusion>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -4,7 +4,7 @@
 use super::capability;
 use super::capture::{self, Choice, Extent};
 use super::format::NO_PART;
-use super::manifest::{Method, PartEntry};
+use super::manifest::{Exclusion, Method, PartEntry};
 use crate::storage::device::Device;
 use crate::storage::fs::{self, FsKind, Part};
 use crate::storage::table::Table;
@@ -86,6 +86,7 @@ pub fn build(
             captured: 0,
             consistency: vol.map_or_else(|| consistency_default(e.offset), |v| v.consistency.clone()),
             notes: info.issues.iter().filter(|x| x.severity != crate::storage::Severity::Info).map(|x| x.message.clone()).collect(),
+            exclusions: Vec::new(),
         };
         if !picked {
             entry.notes.push(if sel.whole_disk { "Left out of the backup at your choice.".into() } else { "Not selected.".into() });
@@ -110,12 +111,56 @@ pub fn build(
             Method::EverySector => vec![(0, e.length)],
             Method::Excluded => vec![],
         };
-        if vol.is_some() && rdev.len() < e.length {
-            // A snapshot volume ends with the file system; the partition's last sectors
-            // (beyond it) are read from the disk itself.
+        // A snapshot of an NTFS volume holds, inside the volume, the files in which Windows keeps
+        // the snapshot's own storage. They change while the snapshot exists, so what is read from
+        // them cannot be verified. They are found exactly from the volume's file table (an error
+        // if that cannot be proved) and stored as zeros, and listed.
+        let mut zeroed: Vec<(u64, u64)> = Vec::new();
+        if vol.is_some() && info.kind == FsKind::Ntfs && entry.method != Method::Excluded {
+            let storage = crate::undelete::shadow_storage(&mut capture::DevRead { dev: rdev, pos: 0 }).map_err(|why| {
+                format!(
+                    "The files in which Windows keeps the snapshot's own storage on {} could not be identified exactly ({why}). They change while the snapshot exists, so this volume cannot be backed up live and verified. Back it up from the recovery environment (offline mode) instead.",
+                    if entry.letter.is_empty() { format!("partition {}", entry.number) } else { format!("{}:", entry.letter) }
+                )
+            })?;
+            for f in &storage.files {
+                for &(s, l) in &f.ranges {
+                    let l = l.min(e.length.saturating_sub(s));
+                    if l > 0 {
+                        entry.exclusions.push(Exclusion {
+                            what: format!("System Volume Information\\{}", f.name),
+                            offset: s,
+                            length: l,
+                            why: "Windows' own storage for the snapshot: it changes while the snapshot exists, so it cannot be captured or verified. Stored as zeros.".into(),
+                        });
+                    }
+                }
+            }
+            zeroed = storage.ranges.iter().map(|&(s, l)| (s, l.min(e.length.saturating_sub(s)))).filter(|r| r.1 > 0).collect();
+            if !entry.exclusions.is_empty() {
+                let total: u64 = zeroed.iter().map(|r| r.1).sum();
+                let text = format!(
+                    "The snapshot's own storage ({} MiB in {} range(s)) is stored as zeros, not as it was: this is not a sector-for-sector image of the volume.",
+                    total.div_ceil(1 << 20),
+                    entry.exclusions.len()
+                );
+                entry.consistency = format!("{} {text}", entry.consistency);
+                entry.notes.push(text.clone());
+                limitations.push(format!("{}: {text}", if entry.letter.is_empty() { format!("partition {}", entry.number) } else { format!("{}:", entry.letter) }));
+            }
         }
-        for (s, l) in ranges {
+        // Data ranges exclude the stored-as-zeros ones; those are added back as extents of their own.
+        let kept = capture::subtract(&ranges, &zeroed);
+        let zero_ranges = capture::intersect(&ranges, &zeroed);
+        let mut items: Vec<(u64, u64, bool)> = kept.into_iter().map(|(s, l)| (s, l, false)).chain(zero_ranges.into_iter().map(|(s, l)| (s, l, true))).collect();
+        items.sort_unstable();
+        for (s, l, zero) in items {
             let l = l.min(e.length - s);
+            if zero {
+                extents.push(Extent { offset: e.offset + s, length: l, part: index, source: capture::ZERO_SOURCE, source_offset: 0 });
+                entry.captured += l;
+                continue;
+            }
             if vol.is_some() && s + l > rdev.len() {
                 let inside = rdev.len().saturating_sub(s).min(l);
                 if inside > 0 {
