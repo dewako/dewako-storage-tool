@@ -674,3 +674,45 @@ fn a_whole_disk_fits_a_smaller_disk_by_shrinking_ntfs_and_moving_the_rest() {
     let fat = sfs::analyze(&Part { dev: &dest, offset: 23 * MIB, length: 40 * MIB }, false, false);
     assert_eq!(fat.start_field, 23 * MIB / 512);
 }
+
+/// Part of a partition that is in the archive as zeros on purpose (Windows' own snapshot
+/// storage of a live backup) is announced by every kind of restore plan, for that partition
+/// only, and by no plan for an archive that holds everything exactly.
+#[test]
+fn every_restore_plan_names_the_partitions_that_hold_zeroed_ranges() {
+    let src: Arc<dyn Device> = Arc::new(source_disk(true, 512));
+    let (made, _) = make_archive(src, true, Choice::Auto, None, 0, Compression::RECOMMENDED);
+    let (_a, mut m, idx) = load(&made.path, None);
+    let (ntfs, other) = (m.partitions[0].number, m.partitions[2].number);
+    let warned = |plan: &restore::RestorePlan, number: u32| plan.warnings.iter().filter(|w| w.starts_with(&format!("Partition {number} (")) && w.contains("snapshot storage") && w.contains("restored as zeros")).count();
+
+    // An exact archive: nothing to say.
+    let dest = Memory::new(100 * MIB, 512);
+    let exact = restore::plan(&m, &idx, &Scope::Disk { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!((warned(&exact, ntfs), warned(&exact, other)), (0, 0), "{:?}", exact.warnings);
+
+    m.partitions[0].exclusions = vec![super::manifest::Exclusion { what: "System Volume Information\\{x}".into(), offset: 4096, length: 32 * MIB, why: "test".into() }];
+
+    // A whole disk onto the same layout, and onto a smaller disk that shrinks NTFS (a different code path).
+    let whole = restore::plan(&m, &idx, &Scope::Disk { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!((warned(&whole, ntfs), warned(&whole, other)), (1, 0), "{:?}", whole.warnings);
+    let small = restore::plan(&m, &idx, &Scope::Disk { new_identity: false }, 80 * MIB, 512).unwrap();
+    assert!(small.fit.is_some());
+    assert_eq!((warned(&small, ntfs), warned(&small, other)), (1, 0), "{:?}", small.warnings);
+
+    // Chosen partitions: only a restored partition is announced, not one left out of the mapping.
+    let with = |part: u16, at: u64, len: u64| Scope::Partitions { map: vec![Mapping { part, dest_offset: at, dest_length: len }] };
+    let dest2 = Memory::new(80 * MIB, 512);
+    let ntfs_only = restore::plan(&m, &idx, &with(0, 4 * MIB, 30 * MIB), dest2.len(), 512).unwrap();
+    assert_eq!((warned(&ntfs_only, ntfs), warned(&ntfs_only, other)), (1, 0), "{:?}", ntfs_only.warnings);
+    let exfat_only = restore::plan(&m, &idx, &with(2, 40 * MIB, 20 * MIB), dest2.len(), 512).unwrap();
+    assert_eq!((warned(&exfat_only, ntfs), warned(&exfat_only, other)), (0, 0), "{:?}", exfat_only.warnings);
+
+    // Only the table: no partition data is written, so nothing is zeroed by it.
+    let layout = restore::plan(&m, &idx, &Scope::LayoutOnly { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!(warned(&layout, ntfs), 0, "{:?}", layout.warnings);
+
+    // The same text lists it for a person reading the archive (dsb info).
+    assert_eq!(m.partitions[0].exclusion_lines().len(), 1);
+    assert!(m.partitions[2].exclusion_lines().is_empty());
+}

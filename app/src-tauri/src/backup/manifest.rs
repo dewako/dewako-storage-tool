@@ -148,8 +148,89 @@ pub struct Results {
     pub consistency: Vec<String>,
 }
 
+/// A size for a person: KiB below one MiB, else MiB with one decimal.
+pub fn size_text(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{:.1} MiB", bytes as f64 / (1u64 << 20) as f64)
+    } else {
+        format!("{} KiB", bytes.div_ceil(1024))
+    }
+}
+
+impl PartEntry {
+    /// How the partition is named in what a person reads: "Partition 2 (NTFS, C:)".
+    fn named(&self) -> String {
+        if self.letter.is_empty() {
+            format!("Partition {} ({})", self.number, self.fs)
+        } else {
+            format!("Partition {} ({}, {}:)", self.number, self.fs, self.letter)
+        }
+    }
+
+    /// What a restore of this partition must tell the person when part of it is in the archive
+    /// as zeros on purpose, or None when the archive holds it exactly.
+    pub fn exclusion_warning(&self) -> Option<String> {
+        if self.exclusions.is_empty() {
+            return None;
+        }
+        let total: u64 = self.exclusions.iter().map(|x| x.length).sum();
+        Some(format!(
+            "{} was backed up from a live snapshot: {} of Windows' own snapshot storage ({} range(s)) is in the archive as zeros, not as it was, and is restored as zeros. The rest of the volume is restored as captured, but it will not hold the restore points (shadow copies) the original had, and it is not a sector-for-sector copy of the original. The ranges are listed in the archive's details.",
+            self.named(),
+            size_text(total),
+            self.exclusions.len()
+        ))
+    }
+
+    /// One line for each range stored as zeros on purpose, for listings of the archive.
+    pub fn exclusion_lines(&self) -> Vec<String> {
+        self.exclusions
+            .iter()
+            .map(|x| format!("{}: {} at byte {} of the partition, {} (stored as zeros: {})", self.named(), x.what, x.offset, size_text(x.length), x.why))
+            .collect()
+    }
+}
+
 impl Manifest {
     pub fn part(&self, index: u16) -> Option<&PartEntry> {
         self.partitions.iter().find(|p| p.index == index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(letter: &str, exclusions: Vec<Exclusion>) -> PartEntry {
+        PartEntry {
+            index: 1, number: 2, offset: 0, length: 0, type_id: String::new(), kind: String::new(), unique: String::new(),
+            name: String::new(), attributes: 0, active: false, logical: false, letter: letter.into(), label: String::new(),
+            fs: "NTFS".into(), fs_sector: 0, fs_size: 0, support: String::new(), method: Method::UsedSpace, captured: 0,
+            consistency: String::new(), notes: vec![], exclusions,
+        }
+    }
+    fn range(what: &str, offset: u64, length: u64) -> Exclusion {
+        Exclusion { what: what.into(), offset, length, why: "because".into() }
+    }
+
+    #[test]
+    fn an_exact_partition_has_no_exclusion_warning_or_lines() {
+        let p = part("C", vec![]);
+        assert_eq!(p.exclusion_warning(), None);
+        assert!(p.exclusion_lines().is_empty());
+    }
+
+    #[test]
+    fn a_partition_with_zeroed_ranges_says_what_is_restored_as_zeros() {
+        let p = part("C", vec![range("System Volume Information\\{a}", 100, 32 << 20), range("System Volume Information\\{b}", 5000, 64 << 10)]);
+        let w = p.exclusion_warning().expect("a warning");
+        assert!(w.starts_with("Partition 2 (NTFS, C:)"), "{w}");
+        assert!(w.contains("32.1 MiB") && w.contains("2 range(s)") && w.contains("restored as zeros"), "{w}");
+        assert!(w.contains("restore points") && w.contains("not a sector-for-sector copy"), "{w}");
+        let lines = p.exclusion_lines();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("{a}") && lines[0].contains("at byte 100") && lines[0].contains("32.0 MiB"), "{}", lines[0]);
+        assert!(lines[1].contains("64 KiB") && lines[1].contains("because"), "{}", lines[1]);
+        assert!(part("", vec![range("x", 0, 1)]).exclusion_warning().unwrap().starts_with("Partition 2 (NTFS) "));
     }
 }

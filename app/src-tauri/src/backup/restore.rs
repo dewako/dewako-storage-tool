@@ -214,6 +214,10 @@ pub fn plan(m: &Manifest, index: &[IndexEntry], scope: &Scope, dest_size: u64, d
                 p.writes.push(Write1 { entry: *e, dest: e.prelude.source });
             }
             for part in &m.partitions {
+                // Part of the partition is in the archive as zeros on purpose: say so before it is written.
+                if part.method != Method::Excluded && !layout_only {
+                    p.warnings.extend(part.exclusion_warning());
+                }
                 if part.method == Method::Excluded && !layout_only {
                     p.warnings.push(format!(
                         "Partition {} was not backed up (excluded). Its table entry is restored, but it will hold whatever the destination had there: format or delete it afterwards.",
@@ -260,6 +264,7 @@ pub fn plan(m: &Manifest, index: &[IndexEntry], scope: &Scope, dest_size: u64, d
                     return Err("Two partitions would be restored onto the same place.".into());
                 }
                 taken.push((mp.dest_offset, mp.dest_length));
+                p.warnings.extend(part.exclusion_warning());
                 for e in index.iter().filter(|e| e.prelude.part == mp.part) {
                     let rel = e.prelude.source.checked_sub(part.offset).ok_or("A chunk lies before its partition.")?;
                     let end = rel + u64::from(e.prelude.length);
@@ -347,6 +352,9 @@ fn plan_fit(m: &Manifest, index: &[IndexEntry], dest_size: u64, dest_sector: u64
             && matches!(FsKind::from_name(&part.fs), FsKind::Ntfs | FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 | FsKind::ExFat)
         {
             p.patches.push((part.index, to, part.offset, part.fs_size.max(1), part.fs.clone()));
+        }
+        if part.method != Method::Excluded {
+            p.warnings.extend(part.exclusion_warning());
         }
         if part.method == Method::Excluded {
             p.warnings.push(format!("Partition {} was not backed up (excluded). Its table entry is restored, but it will hold whatever the destination had there.", part.number));

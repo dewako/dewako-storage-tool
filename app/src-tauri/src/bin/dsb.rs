@@ -181,6 +181,9 @@ fn info(path: &str) {
         println!("Source    {} {} ({}-byte sectors, {})", m.source.model, mb(m.source.size), m.source.logical_sector, m.source.style);
         for p in &m.partitions {
             println!("  {:>3}  at {:>8} MB  {:>10}  {:<7} {:?}  {}", p.number, p.offset >> 20, mb(p.length), p.fs, p.method, p.consistency);
+            for line in p.exclusion_lines() {
+                println!("         Excluded  {line}");
+            }
         }
         if !m.files.is_empty() {
             println!("  {} files and folders", m.files.len());
