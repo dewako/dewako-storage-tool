@@ -1,4 +1,4 @@
-# The ignored tests (39, then 41) and the timing-test failure
+# The ignored tests (39, then 41, now 42) and the timing-test failure
 
 Counted with `--list --ignored` at the head that carries this file. An ignored test does not
 run in CI or in a plain `cargo test`; it needs `--ignored`, usually elevated, and many need a
@@ -6,8 +6,10 @@ disk number in an environment variable.
 
 **Rule for the destructive ones:** they may only be run in a disposable VM, or on a new virtual
 disk. Since the review of `15332f7` each takes its disk through `disks::require_disposable`,
-which refuses any disk whose model is not `Msft Virtual Disk`, that is over 16 GB or is the
-system disk. A small virtual disk that holds real data still passes. The guard was checked by
+which refuses any disk whose model, as Windows reported it, is not `Msft Virtual Disk`, that is
+over 16 GB or is the system disk. The rule reads the layout entry's `windows_model`, never its
+`model`: `model` is the name screens show and a person may change it, and an entry without
+`windows_model` is refused. (A unit test covers both.) A small virtual disk that holds real data still passes. The guard was checked by
 a unit test and by a read-only probe that refused every physical disk of the host.
 
 ## Destructive (22): erase or rewrite the disk they are given
@@ -56,10 +58,20 @@ Each on new virtual disks, one at a time, stopping at the first failure.
 | `real_offline_copy` | Failed on installed Windows at its starting check: the copy came up **online** because that host's disk policy is online-all, and the test expects it offline. Not changed. **Passed in the recovery VM** (see below) |
 | `real_refs_extend` | **Blocked, not run:** Windows would not make a small ReFS volume ("The specified file system is not supported"); the test's own note asks for a Dev Drive of 50 GB or more, which is over the 16 GB limit of the guard |
 | `real_shrink_volume` | Pass. The test prints the result instead of asserting it; the printed result was `Ok(())` |
-| `real_backup_and_restore` | **Failed, intermittently:** "Read-back found a difference at byte N of the source" in 4 of 7 runs, including a build from before these fixes (`490fbef`); 3 runs passed. Not understood. Stopped here |
+| `real_backup_and_restore` | **Failed, intermittently:** "Read-back found a difference at byte N of the source" in 4 of 7 runs, including a build from before these fixes (`490fbef`); 3 runs passed. Stopped here. Cause found and fixed afterwards: see round 11 |
 | `real_benchmark`, `real_4kn_partitions_and_resume`, `real_clone_bench`, `real_exfat_rollback`, `real_move_child` | **Not run**, because the run stopped at the failure above |
 
 `real_offline_copy` in the recovery VM (final ISO, Secure Boot, new virtual disks): before it ran, the state was recorded: disk 1 (the original) online and write-protected, disk 2 (the copy) **offline**, write-protected, reported as a duplicate of disk 1. The app's own "allow writing" call then cleared the copy's write protection and left it offline. The test passed: creating was refused with the same-ID message, "bring online" gave the copy a new disk ID, its partition mounted with its file, and two partitions were created in the free regions. Nothing was forced: the host's disk policy was not changed. A test-only gate step (`offline-prep`) checks the precondition and refuses to start if it is not met.
+
+## Round 11: `real_backup_and_restore`
+
+The failure was the snapshot's own storage files, which Windows writes to while the snapshot
+exists, so a second read of that region differs (`VSS_SNAPSHOT_STORAGE.md`). A live backup now stores
+that region as zeros, found exactly and listed. With that change the test passed **30 of 30**
+consecutive runs, each on a new virtual disk (it had failed 4 of 7 runs before, and about 1 in
+10 on the builds compared). The five tests that the failure stopped (`real_benchmark`,
+`real_4kn_partitions_and_resume`, `real_clone_bench`, `real_exfat_rollback`, `real_move_child`)
+are **still not run**, and `real_refs_extend` is still blocked.
 
 Two of the host runs of `real_backup_and_restore` also showed that the test must be run from `app/src-tauri` (it reads `src\backup` by a relative path).
 
@@ -91,7 +103,7 @@ once in a serial run (274 passed).
 * **Proposed follow-up:** run it in a serial group or give the simulation a wider margin.
   Not done in this round.
 
-## Added for the live-backup exclusion (41 ignored tests now)
+## Added for the live-backup exclusion and its review (42 ignored tests now)
 
 Both need `DEWAKO_BACKUP_DISK`, a new virtual disk with an NTFS, an exFAT and a FAT32 volume, and to be run from `app/src-tauri`; both take the disk through `disks::require_disposable`.
 
@@ -99,5 +111,7 @@ Both need `DEWAKO_BACKUP_DISK`, a new virtual disk with an NTFS, an exFAT and a 
 |---|---|
 | `backup::real_vss_exclusion_covers_everything_that_changes` | Every captured cluster that changed while a snapshot existed lies inside the exclusions; no captured extent touches them |
 | `backup::real_vss_backup_restore_validation` | A live backup lists its exclusions and labels the image; the restored volumes mount, their files match, `chkdsk` is clean, and two snapshot cycles on the restored NTFS volume leave it clean |
+
+| `disks::every_listed_disk_carries_its_windows_model` | Reads only: every disk of the layout carries `windows_model`, and a disk that answers reports a non-empty one |
 
 See `VSS_SNAPSHOT_STORAGE.md` for the results.

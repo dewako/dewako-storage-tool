@@ -262,9 +262,16 @@ VSS is refused ([WINPE.md](WINPE.md)).
 |---|---|
 | Structure | header hash, part headers, record header CRCs and payload hashes, sequence, records root, trailer; MACs when unlocked |
 | Every chunk | plus every chunk authenticated, decompressed and BLAKE3-matched |
-| Read-back | plus every chunk compared with the source read again while the snapshot or lock still holds |
+| Read-back | plus every chunk's hash compared with the source read again while the snapshot or lock still holds (limits below) |
 | Restore test | restored into a disposable VHDX; partition table and file systems validated; the VHDX deleted |
 | After a restore | every written chunk read back and compared; table compared; file systems validated |
+
+**Limits of read-back.** It compares each piece by its hash, so it is not a proof that every byte
+was compared in every case: a piece that overlaps a range that could not be read when backing up
+is not failed when it differs, a piece that cannot be read again is counted as verified and not
+listed, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
+the source, and the second read may come from the system's cache. Details:
+[recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".
 

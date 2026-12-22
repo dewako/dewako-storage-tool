@@ -29,9 +29,10 @@ returns `E_NOTIMPL`. So an exclusion is needed.
    each range in the manifest (`exclusions` on the partition: file, offset in the partition,
    length, reason), in the partition's consistency text, in the manifest's limitations and in the
    result of the backup (`verification.exclusions`, `verification.image`).
-3. Reads everything else from the snapshot and compares **every byte** of it again at read-back.
-   Nothing outside the listed ranges is skipped. (The older rule "a piece that overlaps an
-   unreadable range is skipped whole" is unchanged and applies only to unreadable ranges.)
+3. Reads everything else from the snapshot and compares it again at read-back, as read-back has
+   always done: by the hash of each piece, so a changed byte anywhere in a piece fails it. The
+   exclusion adds no skipped range. Read-back has two older limits that the exclusion does not
+   change and that are **not** covered by "every byte": see "Limits of read-back" below.
 4. **Fails closed.** If the exact extents cannot be proved the backup of that volume stops, with
    a message pointing to offline mode: the file table is not described by its first record, a
    record is unreadable or damaged, a storage file has a named data stream, an attribute list
@@ -81,15 +82,46 @@ is no snapshot and nothing is excluded.
   partition in the manifest (written only when there are exclusions). Archives made before this
   change have none and restore as before. A program that does not know the field ignores it, and
   restores the zeros as if they were data.
-* **Restore:** nothing in the restore path changed. The excluded stretches are ordinary zero data
-  in the archive, so a restore writes zeros there.
-* **Resumed backups:** the plan hash covers each piece's place and length, so a backup begun by an
-  older build and continued by this one has a different plan and is refused, not mixed.
+* **Restore:** the data path is unchanged: the excluded stretches are ordinary zero data in the
+  archive, so a restore writes zeros there. What changed is that it says so. The restore plan,
+  which the desktop app, `dsb restore` and the recovery window all show before anything is
+  written, carries one warning for each partition that holds zeroed ranges and is being restored
+  (a whole disk, a smaller disk that shrinks NTFS, or chosen partitions; not a layout-only
+  restore, which writes no partition data). `dsb info` lists each range under its partition.
+* **Resumed backups:** the plan hash covers each piece's offset, length and partition, **not**
+  whether the piece comes from the disk or is stored as zeros. A backup begun by an older build
+  and continued by this one would therefore be refused only because the exclusion splits the
+  pieces differently (or, with a new snapshot, because the storage files lie elsewhere): that is
+  likely, not guaranteed by the hash. If it were not refused, the resume re-reads every piece
+  already written from the new plan's source and compares it, and stops on any difference, so a
+  piece written as data where the new plan says zeros fails instead of being mixed in.
 * **Behaviour change:** a live backup of an NTFS volume whose file table cannot be read completely
   now stops (it used to produce an archive that might fail read-back). The message names offline
   mode.
 * **Names in the manifest:** each exclusion records the storage file's name, which contains a
   snapshot ID. It is a random ID that no longer exists once the backup ends.
+
+## Limits of read-back
+
+Read-back compares the hash of each piece, read again from the same snapshot or lock, with the
+hash the archive recorded. It is a check of the archive against the source as read twice. It is
+**not** a proof that every byte was compared in every case:
+
+* **A piece that overlaps an unreadable range is not failed when it differs.** Ranges the source
+  could not be read in are stored as zeros and listed in the results. A piece that overlaps one
+  is exempt from the comparison as a whole, so a difference elsewhere in that piece is not found.
+* **A piece that cannot be read again counts as verified.** If the second read fails, the piece
+  is not compared and not counted as a failure, whether or not it was readable at backup time.
+  The result does not list such pieces. This is how read-back behaved before the exclusion; it is
+  a weakness, and changing it is a separate decision (a read failure would then fail the backup).
+* **A stretch stored as zeros on purpose is compared with zeros**, which is what the archive was
+  built to hold, not with the source. Read-back says nothing about the source there; that is the
+  exclusion's point and why each range is listed.
+* The second read may be served by the system's cache rather than the device.
+
+So "strict byte-for-byte outside the excluded ranges" holds for pieces that were readable both
+times and do not overlap an unreadable range. `BACKUP.md` and `DSB-FORMAT.md` describe the same
+limits.
 
 ## Remaining validation gaps
 
@@ -105,6 +137,8 @@ Unit: the exact finder (found, not taken for another file, case, missing piece, 
 named stream, damaged record, outside the volume, not NTFS); range arithmetic (cut and intersect
 add up to the original); a zero source; read-back passes when only the zeroed stretch differs
 from the source and fails on any changed byte elsewhere (four positions), and fails if the archive
-holds anything but zeros for the stretch. Ignored (virtual disks only, from `app/src-tauri`):
+holds anything but zeros for the stretch; the warning and the listing for a partition with
+exclusions, and the restore plans of every kind (whole disk, smaller disk, chosen partitions,
+layout only) naming the right partition and no other. Ignored (virtual disks only, from `app/src-tauri`):
 `real_vss_exclusion_covers_everything_that_changes`, `real_vss_backup_restore_validation`, and
 `real_backup_and_restore` run 30 times in a row.

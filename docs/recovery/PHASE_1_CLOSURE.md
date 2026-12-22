@@ -591,6 +591,13 @@ Round 10 (destructive tests, one at a time, new virtual disks): `real_disk_clone
 
 Criteria and status: `PHASE_1_ACCEPTANCE.md`. Phase 1 is **not complete**.
 
+## The live-backup exclusion and the review of `6c11ab9` (round 11)
+
+* **Cause of the `real_backup_and_restore` failure:** Windows writes to the snapshot's own storage files while the snapshot exists, so a second read of them differs. Windows 11 Pro cannot put that storage on another volume. `VSS_SNAPSHOT_STORAGE.md` has the evidence, the design and its limits.
+* **Change:** a live backup of an NTFS volume finds those files' clusters exactly (an error if it cannot prove them), stores them as zeros, lists each range in the manifest and the result, and labels the image as not sector-for-sector. Results (virtual disks only): `real_backup_and_restore` 30 of 30 consecutive runs; restored volumes mount, files identical, `chkdsk` clean, two snapshot cycles clean (with and without an existing restore point on the source).
+* **Review findings fixed after `6c11ab9`:** the restore plan (desktop app, `dsb restore`, recovery window) and `dsb info` now say which partitions hold zeroed ranges; the erase rule of the destructive tests and the model recorded for an archive's source read the model Windows reported, not the name a screen shows (main now lets a person rename a drive); the documents were corrected, in particular the limits of read-back (a piece overlapping an unreadable range is not failed, a piece that cannot be read again counts as verified, zeroed stretches are compared with zeros) and the plan hash (it does not cover whether a piece is stored as zeros).
+* **Not done:** read-back was not changed; the ISO was not rebuilt; no physical device, bootable restore or the five unrun destructive tests. Phase 1 is **not complete**.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.
