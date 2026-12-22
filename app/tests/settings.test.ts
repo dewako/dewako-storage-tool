@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_LIMITS, findAlerts } from "../src/alerts.ts";
-import { DEFAULT_SETTINGS, historySpacing, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
+import { defaults } from "../src/backupPlan.ts";
+import { DEFAULT_SETTINGS, backupPrefs, historySpacing, needsGate, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
 
 test("nothing stored gives the defaults, and bad values are repaired", () => {
   assert.deepEqual(readSettings(undefined), DEFAULT_SETTINGS);
@@ -37,4 +38,15 @@ test("temperature history is cut to the days kept", () => {
   assert.equal(pruneHistory(points, 7, now).length, 3);
   assert.equal(historySpacing(1) >= 55_000, true);
   assert.equal(historySpacing(30) > historySpacing(1), true);
+});
+
+test("the safety and backup defaults are repaired and reach a new backup", () => {
+  const s = readSettings({ backupCompression: "bogus", backupVerify: "readback", backupSplitMb: 10, typeToConfirm: true, backupFolder: "E:\\Backups" });
+  assert.equal(s.backupCompression, DEFAULT_SETTINGS.backupCompression);
+  assert.equal(s.backupVerify, "readback");
+  assert.equal(s.backupSplitMb, 64);
+  assert.ok(s.typeToConfirm && needsGate(s) && !needsGate(DEFAULT_SETTINGS));
+  const c = defaults(new Date(2026, 11, 1), backupPrefs(s));
+  assert.deepEqual([c.compression, c.verify, c.splitMb, c.encrypt, c.folder], ["zstd", "readback", 64, true, "E:\\Backups"]);
+  assert.equal(defaults(new Date(2026, 11, 1)).verify, "chunks");
 });

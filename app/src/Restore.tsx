@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { currentSettings } from "./settings";
 import {
   ArchiveInfo, Disk, Issues, JobPanel, Popup, Warning, Verification, diskName, errText, mb, useJob, when,
 } from "./backupShared";
@@ -30,7 +31,7 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
   const [targets, setTargets] = useState<Disk[]>([]);
   const [target, setTarget] = useState<Disk | null>(null);
   const [map, setMap] = useState<Record<number, number | null>>({});
-  const [verify, setVerify] = useState(true);
+  const [verify, setVerify] = useState(() => currentSettings().verifyRestore);
   const [letters, setLetters] = useState(true);
   const [plan, setPlan] = useState<PlanView | null>(null);
   const [planErr, setPlanErr] = useState("");

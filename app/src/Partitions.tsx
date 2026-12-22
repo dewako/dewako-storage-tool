@@ -3,6 +3,8 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { resizeRange } from "./resize";
+import { currentSettings } from "./settings";
+import { useSafetyGate } from "./SafetyGate";
 import Planner, { CapabilityTable, ExfatRollback, OperationsRecovery, type Incoming } from "./Planner";
 
 type Part = {
@@ -70,6 +72,7 @@ const isProtected = (part?: Part) => !!part && !ORDINARY.includes(part.type);
 /** Why changes are off for this disk or partition, or "" when they are allowed. */
 const blocked = (disk: Disk, part?: Part) =>
   disk.responding === false ? "This disk is not responding, so Windows cannot change it right now."
+  : disk.system && currentSettings().lockWindowsDisk ? "Changes to the Windows disk are turned off in Settings."
   : disk.readonly ? "This disk is read-only."
   : disk.managed ? disk.managed
   // On the Windows disk, its System, Reserved and Recovery partitions are locked; the
@@ -240,6 +243,7 @@ function Operation({ disk, part, region, start, size, setSize, onDone, onPlan }:
   const [letter, setLetter] = useState("");
   const [style, setStyle] = useState("GPT");
   const [warn, setWarn] = useState(false);
+  const gate = useSafetyGate(disk.number);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -324,7 +328,7 @@ function Operation({ disk, part, region, start, size, setSize, onDone, onPlan }:
         </div>
       )}
       <div className="row">
-        <button disabled={busy} onClick={() => (risky ? setWarn(true) : apply())}>Apply</button>
+        <button disabled={busy} onClick={() => (risky || gate.needed ? setWarn(true) : apply())}>Apply</button>
         {toPlan(action, part, { size, fs, label, letter }) && (
           <button type="button" disabled={busy} onClick={() => onPlan(toPlan(action, part, { size, fs, label, letter })!)}
             title="Queue it with other changes, preview the result and apply them together">
@@ -343,7 +347,8 @@ function Operation({ disk, part, region, start, size, setSize, onDone, onPlan }:
               : action === "format" || action === "delete" ? "All files on it will be lost." : ""}
             {guarded && ` This is a protected ${part?.type} partition: a computer or recovery tool that relies on it may stop working.`}
           </p>
-          <button type="button" className="danger" autoFocus onClick={apply}>Proceed</button>
+          {gate.view}
+          <button type="button" className="danger" autoFocus={!gate.needed} disabled={!gate.ready} onClick={apply}>Proceed</button>
         </Popup>
       )}
       {message && <div>{message}</div>}
@@ -488,7 +493,7 @@ export default function Partitions() {
             Disk {d.number}: {d.model} · {gb(d.size)} · {d.style}
             {d.system && " · Windows disk"}
             {d.readonly && " · read-only"}
-            {d.style !== "RAW" && d.responding !== false && planning !== d.number && (
+            {d.style !== "RAW" && d.responding !== false && planning !== d.number && !blocked(d) && (
               <button type="button" className="plan-open" onClick={() => plan(d)}>Analyse and plan changes…</button>
             )}
           </h2>

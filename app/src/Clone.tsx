@@ -5,6 +5,7 @@ import { AdminButton } from "./Imaging";
 import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
 import { Warning, clock, useElapsed } from "./backupShared";
+import { currentSettings } from "./settings";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
 type Drive = { id: number; name: string; size: number };
@@ -53,7 +54,7 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const [sourcePart, setSourcePart] = useState("");
   const [warn, setWarn] = useState(false);
   const [newId, setNewId] = useState(true);
-  const [verify, setVerify] = useState(true);
+  const [verify, setVerify] = useState(() => currentSettings().verifyClone);
   const [cloneMode, setCloneMode] = useState<CloneMode>("smart");
   const [table, setTable] = useState("keep");
   const [grow, setGrow] = useState(false);

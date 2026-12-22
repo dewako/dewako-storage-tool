@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useIdentity } from "./identity";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { backupPrefs } from "./settings";
 import {
   Config, defaults, loadConfig, requestOf, savable, stepProblems, STEPS, joinPath,
 } from "./backupPlan";
@@ -55,7 +56,7 @@ function DiskMap({ disk, picked, onToggle }: { disk: Disk; picked: (offset: numb
 export default function Backup() {
   const ident = useIdentity();
   const today = useMemo(() => new Date(), []);
-  const [cfg, setCfg] = useState<Config>(() => defaults(today));
+  const [cfg, setCfg] = useState<Config>(() => defaults(today, backupPrefs()));
   const set = (p: Partial<Config>) => { setCfg((c) => ({ ...c, ...p })); setStarted(false); };
   const [advanced, setAdvanced] = useState(false);
   /** "custom…" was chosen, so the size box stays open while a listed size is typed in it. */

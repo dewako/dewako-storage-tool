@@ -2,6 +2,7 @@ import PixelBar from "./PixelBar";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
+import { useSafetyGate } from "./SafetyGate";
 import { MIB, firstFit, gaps, mb, size, swap, type Span } from "./planMath";
 
 // ---- Shapes the backend sends (src-tauri/src/storage). ----
@@ -685,6 +686,7 @@ function ConfirmPlan({ plan, disk, queue, protectedOk, setProtectedOk, onCancel,
   onCancel: () => void; onProceed: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const gate = useSafetyGate(disk.number);
   useEffect(() => { if (!ref.current?.open) ref.current?.showModal(); }, []);
   const moves = plan.steps.reduce((n, s) => n + s.moves, 0);
   return (
@@ -711,8 +713,9 @@ function ConfirmPlan({ plan, disk, queue, protectedOk, setProtectedOk, onCancel,
           I understand this changes a protected partition (boot, recovery or reserved), and a computer or tool relying on it may stop working.
         </label>
       )}
+      {gate.view}
       <div className="row">
-        <button type="button" className="danger" autoFocus disabled={plan.protected && !protectedOk} onClick={onProceed}>Proceed</button>
+        <button type="button" className="danger" autoFocus={!gate.needed} disabled={(plan.protected && !protectedOk) || !gate.ready} onClick={onProceed}>Proceed</button>
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
     </dialog>

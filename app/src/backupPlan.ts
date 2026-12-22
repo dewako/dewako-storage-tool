@@ -48,7 +48,10 @@ export function defaultName(d: Date): string {
   return `Dewako_Backup_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.dsb`;
 }
 
-export function defaults(today: Date): Config {
+/** What the Settings tab lets a new backup start with. */
+export type BackupPrefs = Partial<Pick<Config, "compression" | "verify" | "splitMb" | "encrypt" | "folder">>;
+
+export function defaults(today: Date, prefs: BackupPrefs = {}): Config {
   return {
     kind: "disk", disk: null, diskId: "", wholeDisk: true, parts: [], excluded: [], files: [], filesLive: "auto",
     method: "auto", rawAllowed: true, live: "auto", forceDismount: false,
@@ -56,6 +59,7 @@ export function defaults(today: Date): Config {
     folder: "", name: defaultName(today), splitMb: 0, description: "", tags: "",
     perfMode: "auto", custom: { chunkMb: 4, workers: 4, readers: 2, window: 16, background: false }, onError: "stop",
     verify: "chunks", restoreTest: false, restoreTestFolder: "",
+    ...prefs,
   };
 }
 

@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { ALERT_KINDS, DEFAULT_SETTINGS, Settings } from "./settings";
 
 const POLL: [number, string][] = [[30, "30 seconds"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [0, "Only when I press Refresh"]];
+const SPLITS = [0, 650, 4000, 25000];
 const hours = Array.from({ length: 24 }, (_, h) => h);
 const at = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
@@ -26,7 +28,7 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
         }} />
     </label>
   );
-  const check = (label: string, key: "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion") => (
+  const check = (label: string, key: "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
     <label className="check">
       <input type="checkbox" checked={settings[key]} onChange={(e) => set({ [key]: e.currentTarget.checked })} />
       {label}
@@ -124,6 +126,67 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
           </label>
         </div>
         <div className="column">{check("Reduce motion (no pouring, filling or counting effects)", "reduceMotion")}</div>
+      </div>
+
+      <div className="card">
+        <h2>Safety</h2>
+        <div className="column">
+          {check("Turn off every change to the disk Windows runs from, in the partition tools", "lockWindowsDisk")}
+          {check("Make me type the disk's number before a partition change", "typeToConfirm")}
+          {check("Make me tick that the disk is backed up before a partition change", "backupReminder")}
+        </div>
+        <small>
+          These add to the checks the app already makes. Nothing destructive ever starts by itself: every change
+          waits for you to press its button. Clone and restore already ask for their own typed confirmation.
+        </small>
+      </div>
+
+      <div className="card">
+        <h2>Backup defaults</h2>
+        <div className="row">
+          <label>Compression
+            <select value={settings.backupCompression} onChange={(e) => set({ backupCompression: e.currentTarget.value as Settings["backupCompression"] })}>
+              <option value="none">None</option>
+              <option value="lz4">LZ4</option>
+              <option value="zstd">Zstandard (recommended)</option>
+              <option value="zstd-high">Zstandard high</option>
+            </select>
+          </label>
+          <label>Verify afterwards
+            <select value={settings.backupVerify} onChange={(e) => set({ backupVerify: e.currentTarget.value as Settings["backupVerify"] })}>
+              <option value="none">None</option>
+              <option value="structure">Structure</option>
+              <option value="chunks">Every chunk</option>
+              <option value="readback">Read-back</option>
+            </select>
+          </label>
+          <label>Split into parts of
+            <select value={SPLITS.includes(settings.backupSplitMb) ? settings.backupSplitMb : -1}
+              onChange={(e) => set({ backupSplitMb: Number(e.currentTarget.value) < 0 ? settings.backupSplitMb || 2000 : Number(e.currentTarget.value) })}>
+              <option value={0}>One file</option>
+              <option value={650}>650 MB (CD)</option>
+              <option value={4000}>4000 MB (FAT32)</option>
+              <option value={25000}>25 000 MB</option>
+              {!SPLITS.includes(settings.backupSplitMb) && <option value={-1}>{settings.backupSplitMb} MB</option>}
+            </select>
+          </label>
+        </div>
+        <div className="row">
+          <label className="grow">Save archives in
+            <input type="text" value={settings.backupFolder} placeholder="Ask me each time"
+              onChange={(e) => set({ backupFolder: e.currentTarget.value })} />
+          </label>
+          <button type="button" onClick={async () => {
+            const folder = await open({ directory: true, title: "Folder for new backups" }).catch(() => null);
+            if (typeof folder === "string") set({ backupFolder: folder });
+          }}>Browse…</button>
+        </div>
+        <div className="column">
+          {check("Encrypt new backups", "backupEncrypt")}
+          {check("Verify after restoring, ticked at the start", "verifyRestore")}
+          {check("Verify after cloning, ticked at the start", "verifyClone")}
+        </div>
+        <small>These are only where a new backup, restore or clone starts. Each can still be changed on its own screen.</small>
       </div>
 
       <div className="card">
