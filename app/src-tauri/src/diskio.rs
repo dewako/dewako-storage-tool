@@ -70,6 +70,7 @@ impl Read for At<'_> {
 }
 impl Write for At<'_> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        crate::disks::same_media(self.inner)?;
         self.inner.write(buffer)
     }
     fn flush(&mut self) -> std::io::Result<()> {

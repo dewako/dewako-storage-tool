@@ -22,6 +22,7 @@ fn usage() -> ! {
     eprintln!(
         "Dewako Secure Backup console tool\n\n\
          dsb disks\n\
+         dsb allow-writing N     (recovery environment: disks start write-protected)\n\
          dsb info    <archive>\n\
          dsb verify  <archive> [--chunks]\n\
          dsb restore <archive> --disk N [--keep-id] [--no-verify] [--letters]\n\
@@ -180,6 +181,9 @@ fn info(path: &str) {
         println!("Source    {} {} ({}-byte sectors, {})", m.source.model, mb(m.source.size), m.source.logical_sector, m.source.style);
         for p in &m.partitions {
             println!("  {:>3}  at {:>8} MB  {:>10}  {:<7} {:?}  {}", p.number, p.offset >> 20, mb(p.length), p.fs, p.method, p.consistency);
+            for line in p.exclusion_lines() {
+                println!("         Excluded  {line}");
+            }
         }
         if !m.files.is_empty() {
             println!("  {} files and folders", m.files.len());
@@ -193,8 +197,28 @@ fn info(path: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else { usage() };
+    for problem in app_lib::ops::mount_read_only() {
+        eprintln!("{problem}");
+    }
     match cmd {
         "disks" => disks(),
+        "allow-writing" => {
+            let disk: u32 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            // The device that is there now is the one the person is asked about.
+            let instance = app_lib::ops::layout().as_array().into_iter().flatten().find(|d| d["number"] == disk).and_then(|d| d["instance"].as_str().map(String::from)).unwrap_or_else(|| fail("No such disk."));
+            eprintln!("Windows will write to disk {disk}, also on its own, which can destroy deleted files. Type ALLOW to go on.");
+            let mut typed = String::new();
+            let _ = std::io::stdin().read_line(&mut typed);
+            if typed.trim() != "ALLOW" {
+                fail("Not confirmed. Nothing was changed.");
+            }
+            app_lib::ops::allow_writing(disk, &instance).unwrap_or_else(|e| fail(e));
+            if app_lib::ops::layout().as_array().into_iter().flatten().any(|d| d["number"] == disk && d["offline"] == true) {
+                println!("Writing to disk {disk} is allowed until restart. It stays offline (same disk ID as another disk): bring it online in the recovery window.");
+            } else {
+                println!("Disk {disk} is writable until restart.");
+            }
+        }
         "info" => info(args.get(1).unwrap_or_else(|| usage())),
         "verify" => {
             let path = args.get(1).unwrap_or_else(|| usage()).clone();

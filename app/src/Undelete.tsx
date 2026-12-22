@@ -2,11 +2,11 @@ import PixelBar from "./PixelBar";
 import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderField } from "./Recovery";
-import { undeleteMessage } from "./undeleteMessage";
+import { restoredMessage, undeleteMessage, type Recovered } from "./undeleteMessage";
 
 type Deleted = { id: number; folder: string; name: string; size: number; condition: string };
 type Scanned = { files: Deleted[]; warnings: string[] };
-type Restored = { folder: string; saved: number; failed: string[] };
+type Restored = Recovered & { failed: string[] };
 type Node = { name: string; folders: Map<string, Node>; files: Deleted[]; ids: number[] };
 
 /** File name endings and the PhotoRec family that finds them. */
@@ -158,7 +158,7 @@ export default function Undelete({ source, volumes, folder }: Props) {
     const done = await invoke<Restored>("undelete_recover", {
       source, letter, ids: [...picked], folder: folder.trim(),
     });
-    setMessage(`Saved ${done.saved} of ${picked.size} files to ${done.folder}`);
+    setMessage(restoredMessage(done, picked.size));
     setFailed(done.failed);
   });
 

@@ -55,6 +55,8 @@ pub(crate) fn open_read(number: u32) -> Result<Disk, String> {
 /// Opens a disk to write data, with every write going through the drive's cache.
 pub(crate) fn open_write(number: u32) -> Result<Disk, String> {
     use std::os::windows::fs::OpenOptionsExt;
+    #[cfg(test)]
+    crate::disks::test_pause();
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -62,6 +64,7 @@ pub(crate) fn open_write(number: u32) -> Result<Disk, String> {
         .custom_flags(0x8000_0000) // FILE_FLAG_WRITE_THROUGH
         .open(format!(r"\\.\PhysicalDrive{number}"))
         .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))?;
+    crate::disks::authorize(&file, number)?;
     let (sector, length) = geometry(&file)?;
     Ok(Disk { file, length, sector })
 }
@@ -329,8 +332,16 @@ fn snapshot(layout: &[u8]) -> Vec<PartSnapshot> {
         .collect()
 }
 
-fn fresh(number: u32) -> Result<(File, Vec<u8>), String> {
+/// The disk opened to have its table written, and the table as it is on that handle.
+fn fresh_for_write(number: u32) -> Result<(File, Vec<u8>), String> {
     let disk = native::open_disk(number)?;
+    let layout = native::read_layout(&disk)?;
+    Ok((disk, layout))
+}
+
+/// For looking only: writing through this handle fails.
+fn fresh(number: u32) -> Result<(File, Vec<u8>), String> {
+    let disk = native::open_layout(number)?;
     let layout = native::read_layout(&disk)?;
     Ok((disk, layout))
 }
@@ -526,7 +537,8 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
     let x = rec.after.clone().ok_or("The record is incomplete.")?;
     let fs_kind = FsKind::from_name(&rec.fs);
     if rec.stage == "planned" {
-        let (disk, layout) = fresh(n)?;
+        let disk = native::open_disk(n)?;
+        let layout = native::read_layout(&disk)?;
         let target = Target { disk: n, number: b.number, offset: b.offset, windows_id: rec.disk.windows_id.clone() };
         let index = native::find(&layout, &target)?;
         if !native::gpt(&layout) && index >= 4 {
@@ -602,7 +614,7 @@ fn move_partition(rec: &mut Record) -> Result<(), String> {
     }
     if rec.stage == "boot-updated" {
         native::step(Some("Putting the partition back in the table"));
-        let (disk, layout) = fresh(n)?;
+        let (disk, layout) = fresh_for_write(n)?;
         if !snapshot(&layout).iter().any(|p| p.offset == x.offset && p.length == x.length) {
             let entry = unhex(&rec.raw_entry);
             if entry.len() != native::ENTRY {
@@ -750,6 +762,10 @@ fn recover(mut rec: Record, action: &str) -> Result<String, String> {
     }
     let (n, _, _) = locate(&rec).ok_or("The disk is not connected.")?;
     rec.disk.number = n;
+    // Resuming or restoring writes the disk; only looking and closing the record do not.
+    if !matches!(action, "verify" | "dismiss") {
+        crate::disks::write_allowed(n)?;
+    }
     match action {
         "verify" => {
             verify(&rec)?;
@@ -761,7 +777,11 @@ fn recover(mut rec: Record, action: &str) -> Result<String, String> {
         }
         "restore-entry" => {
             let b = rec.before.clone().ok_or("The record is incomplete.")?;
-            let (disk, layout) = fresh(n)?;
+            let disk = native::open_disk(n)?;
+            let layout = native::read_layout(&disk)?;
+            if !native::layout_id(&layout).eq_ignore_ascii_case(&rec.disk.windows_id) {
+                return Err("The disk changed. Refresh and try again.".into());
+            }
             let sector = native::sector_size(&disk)?;
             let fs = match probe(n, b.offset) {
                 FsKind::Fat32 => "FAT32",
@@ -835,7 +855,7 @@ fn resume(rec: &mut Record) -> Result<(), String> {
         Some(Op::Move { .. }) => move_partition(rec),
         Some(Op::Resize { length, .. }) => {
             let b = rec.before.clone().ok_or("The record is incomplete.")?;
-            let (disk, layout) = fresh(n)?;
+            let (disk, layout) = fresh_for_write(n)?;
             let target = Target { disk: n, number: b.number, offset: b.offset, windows_id: rec.disk.windows_id.clone() };
             let found = snapshot(&layout).into_iter().find(|p| p.offset == b.offset).ok_or("The partition is not in the table.")?;
             let target = Target { number: found.number, ..target };
@@ -855,6 +875,7 @@ fn resume(rec: &mut Record) -> Result<(), String> {
             } else {
                 let sector = native::sector_size(&disk)?;
                 let (volume, _) = native::wait_for_volume(&target, true)?;
+                crate::disks::same_media(&disk).map_err(|e| format!("Could not grow the file system: {e}."))?;
                 crate::volresize::extend(&volume, length / sector)?;
                 stage(rec, "fs-extended")
             }
@@ -1051,7 +1072,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_extend_over_recovery() {
-        let n: u32 = std::env::var("DEWAKO_EXTEND_DISK").expect("DEWAKO_EXTEND_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_EXTEND_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         let find = |d: &VDisk, kind: &str| d.parts.iter().filter(|p| p.kind == kind).max_by_key(|p| p.length).expect(kind).clone();
@@ -1104,7 +1125,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_plan_engine() {
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").expect("DEWAKO_PLAN_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         assert!(a.vdisk.style == "GPT" && !a.vdisk.system);
@@ -1210,7 +1231,7 @@ mod tests {
     #[ignore]
     fn real_move_child() {
         let Ok(offset) = std::env::var("DEWAKO_CHILD_MOVE") else { return };
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").unwrap().parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let (from, to): (u64, u64) = {
             let mut it = offset.split(',').map(|x| x.parse::<u64>().unwrap());
             (it.next().unwrap(), it.next().unwrap())
@@ -1229,7 +1250,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_crash_during_move() {
-        let n: u32 = std::env::var("DEWAKO_PLAN_DISK").expect("DEWAKO_PLAN_DISK").parse().unwrap();
+        let n: u32 = crate::disks::test_disk("DEWAKO_PLAN_DISK");
         let a = analyze_disk(n).unwrap();
         assert!(a.model.contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", a.model);
         let dir = std::env::temp_dir().join("dewako-crash-test");

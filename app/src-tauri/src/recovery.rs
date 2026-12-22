@@ -159,6 +159,7 @@ pub fn destination(source: u32, folder: &str) -> Result<(String, Value), String>
         return Err("The source drive is no longer connected.".into());
     }
     check_destination(source, real, &drives)?;
+    crate::disks::authorize_path(real)?;
     Ok((real.to_string(), drives))
 }
 

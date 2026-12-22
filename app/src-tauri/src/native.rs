@@ -221,7 +221,8 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
     if let Some(plan) = &own {
         // Free space belongs to no volume, so the file system goes on before the partition.
         step(Some("Writing the file system"));
-        let mut writer = &disk;
+        disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
+        let mut writer = disks::Checked(&disk);
         crate::fsformat::write(&mut writer, offset, plan).map_err(|e| format!("Could not write the file system: {e}."))?;
     }
     step(Some("Writing the partition table"));
@@ -238,7 +239,7 @@ fn create_in(disk_number: u32, windows_id: &str, size: Option<u64>, at: Option<u
             let _ = sys::add_mount(&format!(r"{letter}:\"), &volume);
         }
     }
-    format_volume(&target, fs, label)
+    format_volume(&disk, &target, fs, label)
 }
 
 /// The table with a new disk ID: a new GPT disk GUID, with a new unique GUID for each
@@ -273,6 +274,13 @@ pub(crate) fn with_new_ids(layout: &[u8], fresh: &mut dyn FnMut() -> [u8; 16]) -
 /// drive letter get one.
 #[cfg(windows)]
 pub fn bring_online(disk_number: u32, windows_id: &str, new_id: bool) -> Result<(), String> {
+    // Online without the read-only attribute lets Windows mount, and so write to, the
+    // disk. Refused first of all for a disk that was not allowed; `open_disk` checks
+    // the handle that writes again.
+    disks::write_allowed(disk_number)?;
+    if !new_id && crate::environment::is_winpe() && disks::online_twin(disk_number) {
+        return Err("Another online disk has the same disk ID. Press Refresh and try again.".into());
+    }
     let disk = open_disk(disk_number)?;
     let layout = read_layout(&disk)?;
     if layout.len() < HEAD || le32(&layout, 0) > 1 {
@@ -411,6 +419,7 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
         let mut request = [0u8; 16];
         put32(&mut request, 0, target.number);
         request[8..].copy_from_slice(&(new_length - length).to_le_bytes());
+        disks::same_media(&disk).map_err(|e| format!("Could not grow the partition: {e}."))?;
         let volume = if sys::ioctl(&disk, IOCTL_DISK_GROW_PARTITION, &request, 0).is_err() {
             write_layout(&disk, target.disk, &with_length(&layout, index, new_length))?;
             stage("table-written")?;
@@ -421,11 +430,16 @@ pub fn resize_staged(target: &Target, new_length: u64, stage: &mut dyn FnMut(&st
             volume
         };
         step(Some("Growing the file system"));
+        // NTFS writes through the volume: the drive must still hold the same medium.
+        disks::same_media(&disk).map_err(|e| format!("Could not grow the file system: {e}."))?;
         crate::volresize::extend(&volume, new_length / sector)?;
+        disks::same_media(&disk).map_err(|e| format!("The medium in the drive changed while the file system was being grown ({e}). Check the disk before using it."))?;
         stage("fs-extended")?;
     } else if new_length < length {
         step(Some("Preparing to shrink"));
+        disks::same_media(&disk).map_err(|e| format!("Could not shrink the file system: {e}."))?;
         crate::volresize::shrink(&volume, new_length, &|s| step(Some(&s)))?;
+        disks::same_media(&disk).map_err(|e| format!("The medium in the drive changed while the file system was being shrunk ({e}). Check the disk before using it."))?;
         stage("fs-shrunk")?;
         step(Some("Writing the partition table"));
         let fresh = read_layout(&disk)?;
@@ -473,7 +487,7 @@ fn exfat_resize(
     }
     let length = le64(layout, HEAD + ENTRY * index + 16);
     let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
-    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: disk_end, sector };
+    let device = crate::storage::device::Disk { file: disks::duplicate(&disk).map_err(|e| e.to_string())?, length: disk_end, sector };
     let fs_length = |device: &crate::storage::device::Disk| -> Result<u64, String> {
         let boot = crate::storage::device::Device::read_span(device, target.offset, 512).map_err(|e| format!("Could not read the volume: {e}."))?;
         Ok(ex::geometry(&boot)?.length)
@@ -606,7 +620,7 @@ pub fn exfat_rollback(id: &str) -> Result<String, String> {
         }
         None => None,
     };
-    let device = crate::storage::device::Disk { file: disk.try_clone().map_err(|e| e.to_string())?, length: le64(&geometry, 24), sector };
+    let device = crate::storage::device::Disk { file: disks::duplicate(&disk).map_err(|e| e.to_string())?, length: le64(&geometry, 24), sector };
     let path = ex::undo_dir()?.join(format!("{}.undo", undo.id));
     ex::restore(&device, &path)?;
     drop(lock);
@@ -684,6 +698,8 @@ pub fn grow_last(disk_number: u32) -> Result<String, String> {
 /// disk must not be open: Windows refuses the change while it is.
 #[cfg(windows)]
 pub fn show_volumes(disk_number: u32) -> Result<(), String> {
+    // Unhiding a partition changes the table through the volume.
+    disks::write_allowed(disk_number)?;
     use std::os::windows::fs::OpenOptionsExt;
     const GET_ATTRIBUTES: u32 = 0x0056_0038; // IOCTL_VOLUME_GET_GPT_ATTRIBUTES
     const SET_ATTRIBUTES: u32 = 0x0056_0034; // IOCTL_VOLUME_SET_GPT_ATTRIBUTES
@@ -694,7 +710,7 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
     let open = |number: u32| std::fs::OpenOptions::new().read(true).write(true).share_mode(3).open(device(number));
     // A hidden volume has no name yet, so its device is what shows it was added.
     let (numbers, mbr) = loop {
-        let layout = read_layout(&open_disk(disk_number)?)?;
+        let layout = read_layout(&open_layout(disk_number)?)?;
         let count = (le32(&layout, 4) as usize).min((layout.len() - HEAD) / ENTRY);
         let numbers: Vec<u32> = (0..count)
             .map(|i| &layout[HEAD + ENTRY * i..])
@@ -713,6 +729,8 @@ pub fn show_volumes(disk_number: u32) -> Result<(), String> {
     loop {
         for &number in &numbers {
             let Ok(volume) = open(number) else { continue };
+            // Unhiding writes the table of whatever disk this very handle is on.
+            disks::authorize_volume(&volume)?;
             if !mbr {
                 // GPT: the volumes come up offline. On MBR they come up hidden, and
                 // bringing a hidden one "online" takes it offline instead, after which
@@ -779,7 +797,7 @@ pub(crate) fn remount(target: &Target, letters: &[String]) -> Result<String, Str
 /// and creates a new partition of that size in the space it gave up.
 #[cfg(windows)]
 pub fn split(target: &Target, size: u64, fs: &str, label: &str) -> Result<(), String> {
-    let layout = read_layout(&open_disk(target.disk)?)?;
+    let layout = read_layout(&open_layout(target.disk)?)?;
     let index = find(&layout, target)?;
     let end = target.offset + le64(&layout, HEAD + ENTRY * index + 16);
     // The shrunk partition ends on a 1 MiB boundary, so the new one starts right there.
@@ -855,9 +873,24 @@ pub(crate) fn letters_later(target: Target, letters: Vec<String>) {
 #[cfg(windows)]
 pub(crate) fn open_disk(number: u32) -> Result<File, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
+    #[cfg(test)]
+    crate::disks::test_pause();
+    let disk = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .share_mode(3)
+        .open(format!(r"\\.\PhysicalDrive{number}"))
+        .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))?;
+    disks::authorize(&disk, number)?;
+    Ok(disk)
+}
+
+/// A handle that can only read, for looking at a table. Writing through it fails.
+#[cfg(windows)]
+pub(crate) fn open_layout(number: u32) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
         .share_mode(3)
         .open(format!(r"\\.\PhysicalDrive{number}"))
         .map_err(|e| crate::disks::disk_error("Could not open the disk", &e))
@@ -872,6 +905,7 @@ pub(crate) fn read_layout(disk: &File) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 /// Writes disk `number`'s partition table and records the result for the screen.
 pub(crate) fn write_layout(disk: &File, number: u32, layout: &[u8]) -> Result<(), String> {
+    disks::same_media(disk).map_err(|e| format!("Could not write the partition table: {e}."))?;
     sys::ioctl(disk, IOCTL_DISK_SET_DRIVE_LAYOUT_EX, layout, 0)
         .map_err(|e| format!("Could not write the partition table: {e}"))?;
     let _ = disks::reread(disk);
@@ -936,7 +970,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     let index = find(&layout, target)?;
     let Ok(removed) = without(&layout, index) else {
         // A logical MBR partition: format it where it is.
-        return format_volume(target, fs, label);
+        return format_volume(&disk, target, fs, label);
     };
     let length = le64(&layout, HEAD + ENTRY * index + 16);
     let letters = volume_on(target).map(|(_, l)| l).unwrap_or_default();
@@ -944,15 +978,17 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
         let _ = sys::remove_mount(&format!(r"{letter}\"));
     }
     let sector = sector_size(&disk)?;
-    // exFAT and FAT32 are written by this app while the partition is out of the table,
-    // so no volume exists to lock; NTFS is left to Windows' formatter.
+    // NTFS, exFAT and FAT32 are all written by this app while the partition is out of the
+    // table, so no volume exists to lock. Windows' formatter is left for a logical MBR
+    // partition formatted where it is, and is not used in the recovery environment.
     let own = own_plan(fs, length, target.offset, sector, label)?;
     step(Some("Replacing the partition"));
     write_layout(&disk, target.disk, &removed)?;
     let lost = |e: String| format!("{e} The old partition is gone: create a new one in the free space.");
     if let Some(plan) = &own {
         step(Some("Writing the file system"));
-        let mut writer = &disk;
+        disks::same_media(&disk).map_err(|e| format!("Could not write the file system: {e}."))?;
+        let mut writer = disks::Checked(&disk);
         crate::fsformat::write(&mut writer, target.offset, plan)
             .map_err(|e| lost(format!("Could not write the file system: {e}.")))?;
     }
@@ -970,7 +1006,7 @@ pub fn format(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     for letter in &letters {
         let _ = sys::add_mount(&format!(r"{letter}\"), &volume);
     }
-    format_volume(&new, fs, label)
+    format_volume(&disk, &new, fs, label)
 }
 
 /// The partition now at `target`'s offset, after Windows renumbered the table.
@@ -995,7 +1031,8 @@ pub(crate) fn sector_size(disk: &File) -> Result<u64, String> {
 
 /// Formats the partition's current volume, quick, with Windows' own formatter.
 #[cfg(windows)]
-fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
+fn format_volume(disk: &File, target: &Target, fs: &str, label: &str) -> Result<(), String> {
+    crate::protect::formatter_offered(crate::environment::is_winpe())?;
     let (volume, letters) = wait_for_volume(target, true)?;
     // Windows' formatter needs a drive letter: lend one if the volume has none.
     let lent = match letters.first() {
@@ -1009,6 +1046,8 @@ fn format_volume(target: &Target, fs: &str, label: &str) -> Result<(), String> {
     };
     let root = lent.clone().unwrap_or_else(|| format!(r"{}\", letters[0]));
     step(Some("Formatting with Windows' formatter"));
+    // The formatter opens by letter, so this is only as late as the check can be made.
+    disks::same_media(disk).map_err(|e| format!("Could not format: {e}."))?;
     let mut result = format_ex(&root, fs, label);
     if result.as_ref().is_err_and(|e| e == IN_USE) {
         // Open files: unmount the volume, which closes them, and try once more. Only
@@ -1061,6 +1100,7 @@ extern "system" fn format_callback(command: u32, _action: u32, info: *mut std::f
 
 #[cfg(windows)]
 fn format_ex(volume: &str, fs: &str, label: &str) -> Result<(), String> {
+    disks::authorize_path(volume)?;
     type FormatEx = unsafe extern "system" fn(
         root: *const u16,
         media: u32,

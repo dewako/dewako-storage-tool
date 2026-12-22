@@ -16,6 +16,7 @@ echo  recovery path:
 echo.
 echo    DewakoLauncher                    open the Dewako desktop again
 echo    dsb disks                         list disks
+echo    dsb allow-writing N               disks start write-protected: allow writing to disk N
 echo    dsb info  ARCHIVE.dsb             show an archive (asks for its password)
 echo    dsb verify ARCHIVE.dsb --chunks   check every chunk
 echo    dsb restore ARCHIVE.dsb --disk N  restore to disk N (asks you to type a confirmation)

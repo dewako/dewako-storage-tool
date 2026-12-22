@@ -146,7 +146,8 @@ the index is lost.
 Kind (`disk`, `partitions`, `files`), description, tags, the source disk (model,
 serial, size, logical and physical sector, GPT/MBR, table id, bus), every partition
 entry (offset, length, type, GUIDs, name, attributes, letter, label, file system, its
-support status, capture method, bytes captured, consistency, notes), the disk ranges
+support status, capture method, bytes captured, consistency, notes, and an optional
+`exclusions` list of ranges stored as zeros on purpose), the disk ranges
 captured outside partitions, compression and encryption settings, chunk size, live
 mode, the file list for file archives, limitations, and the plan hash (BLAKE3 of the
 list of extents to capture; a resumed backup must match it).
@@ -160,7 +161,9 @@ any chunk directly.
 ### Results (JSON)
 
 Finished time, bytes read and stored, chunk counts (zero, raw, compressed), unreadable
-ranges (stored as zeros and listed), number of sessions (more than one when the backup
+ranges (stored as zeros and listed; a file archive also has `unreadable_files`, each range with
+its file's number and its place in that file, optional and written only when there are some),
+number of sessions (more than one when the backup
 was continued after an interruption), timings per stage, CPU and peak memory, and the
 consistency of each volume.
 
@@ -191,7 +194,7 @@ consistency of each volume.
 |---|---|---|
 | Structure | header hash, part headers, every record header CRC and payload hash, sequence, records root, trailer | no (MACs checked when unlocked) |
 | Every chunk | structure, plus every chunk opened (authenticated), decompressed, and its BLAKE3 compared with the prelude | yes, if encrypted |
-| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared | yes |
+| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared by hash; not for a piece that overlaps an unreadable range of its own disk or file, a piece that cannot be read again, or a stretch stored as zeros on purpose (see the limits in `BACKUP.md`) | yes |
 | Restore test | restored into a disposable virtual disk, partition table and file systems validated, then deleted | yes |
 
 No level claims that a restored system will boot.

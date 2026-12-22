@@ -674,3 +674,234 @@ fn a_whole_disk_fits_a_smaller_disk_by_shrinking_ntfs_and_moving_the_rest() {
     let fat = sfs::analyze(&Part { dev: &dest, offset: 23 * MIB, length: 40 * MIB }, false, false);
     assert_eq!(fat.start_field, 23 * MIB / 512);
 }
+
+/// Part of a partition that is in the archive as zeros on purpose (Windows' own snapshot
+/// storage of a live backup) is announced by every kind of restore plan, for that partition
+/// only, and by no plan for an archive that holds everything exactly.
+#[test]
+fn every_restore_plan_names_the_partitions_that_hold_zeroed_ranges() {
+    let src: Arc<dyn Device> = Arc::new(source_disk(true, 512));
+    let (made, _) = make_archive(src, true, Choice::Auto, None, 0, Compression::RECOMMENDED);
+    let (_a, mut m, idx) = load(&made.path, None);
+    let (ntfs, other) = (m.partitions[0].number, m.partitions[2].number);
+    let warned = |plan: &restore::RestorePlan, number: u32| plan.warnings.iter().filter(|w| w.starts_with(&format!("Partition {number} (")) && w.contains("snapshot storage") && w.contains("restored as zeros")).count();
+
+    // An exact archive: nothing to say.
+    let dest = Memory::new(100 * MIB, 512);
+    let exact = restore::plan(&m, &idx, &Scope::Disk { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!((warned(&exact, ntfs), warned(&exact, other)), (0, 0), "{:?}", exact.warnings);
+
+    m.partitions[0].exclusions = vec![super::manifest::Exclusion { what: "System Volume Information\\{x}".into(), offset: 4096, length: 32 * MIB, why: "test".into() }];
+
+    // A whole disk onto the same layout, and onto a smaller disk that shrinks NTFS (a different code path).
+    let whole = restore::plan(&m, &idx, &Scope::Disk { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!((warned(&whole, ntfs), warned(&whole, other)), (1, 0), "{:?}", whole.warnings);
+    let small = restore::plan(&m, &idx, &Scope::Disk { new_identity: false }, 80 * MIB, 512).unwrap();
+    assert!(small.fit.is_some());
+    assert_eq!((warned(&small, ntfs), warned(&small, other)), (1, 0), "{:?}", small.warnings);
+
+    // Chosen partitions: only a restored partition is announced, not one left out of the mapping.
+    let with = |part: u16, at: u64, len: u64| Scope::Partitions { map: vec![Mapping { part, dest_offset: at, dest_length: len }] };
+    let dest2 = Memory::new(80 * MIB, 512);
+    let ntfs_only = restore::plan(&m, &idx, &with(0, 4 * MIB, 30 * MIB), dest2.len(), 512).unwrap();
+    assert_eq!((warned(&ntfs_only, ntfs), warned(&ntfs_only, other)), (1, 0), "{:?}", ntfs_only.warnings);
+    let exfat_only = restore::plan(&m, &idx, &with(2, 40 * MIB, 20 * MIB), dest2.len(), 512).unwrap();
+    assert_eq!((warned(&exfat_only, ntfs), warned(&exfat_only, other)), (0, 0), "{:?}", exfat_only.warnings);
+
+    // Only the table: no partition data is written, so nothing is zeroed by it.
+    let layout = restore::plan(&m, &idx, &Scope::LayoutOnly { new_identity: true }, dest.len(), 512).unwrap();
+    assert_eq!(warned(&layout, ntfs), 0, "{:?}", layout.warnings);
+
+    // The same text lists it for a person reading the archive (dsb info).
+    assert_eq!(m.partitions[0].exclusion_lines().len(), 1);
+    assert!(m.partitions[2].exclusion_lines().is_empty());
+}
+
+/// A source "file" in memory, of which one stretch cannot be read.
+struct BadSpot(Arc<Memory>, Option<(u64, u64)>);
+impl Device for BadSpot {
+    fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+        if self.1.is_some_and(|(from, len)| o < from + len && from < o + b.len() as u64) {
+            return Err(std::io::Error::other("unreadable"));
+        }
+        self.0.read_at(o, b)
+    }
+    fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::other("read only"))
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn sector(&self) -> u64 {
+        512
+    }
+}
+
+const FILE_PIECE: u64 = 64 * 1024;
+
+/// Source `n + 1` is file `n`; `bad[n]` is a stretch of it that cannot be read.
+fn open_files(files: &[Arc<Memory>], bad: [Option<(u64, u64)>; 3]) -> Opener {
+    let files = files.to_vec();
+    Arc::new(move |i| Ok(Box::new(BadSpot(files[i - 1].clone(), bad[i - 1])) as Box<dyn Device>))
+}
+
+/// A real file backup of three files of two pieces each, with the given bad stretches.
+struct FileBackup {
+    made: Made,
+    files: Vec<Arc<Memory>>,
+    pieces: Vec<capture::Extent>,
+    idx: Vec<format::IndexEntry>,
+    results: super::manifest::Results,
+}
+
+impl FileBackup {
+    fn with(bad: [Option<(u64, u64)>; 3]) -> FileBackup {
+        let files: Vec<Arc<Memory>> = (0..3u8)
+            .map(|n| {
+                let m = Arc::new(Memory::new(2 * FILE_PIECE, 512));
+                m.data.lock().unwrap().fill(n + 1);
+                m
+            })
+            .collect();
+        let extents: Vec<capture::Extent> = (0..3)
+            .map(|n| capture::Extent { offset: n, length: 2 * FILE_PIECE, part: super::files::FILE_PART, source: n as usize + 1, source_offset: 0 })
+            .collect();
+        let pieces = capture::pieces(&extents, FILE_PIECE);
+        let m = Manifest {
+            format: "DSB 1.0".into(),
+            tool: TOOL.into(),
+            created: 0,
+            kind: "files".into(),
+            description: "test".into(),
+            tags: vec![],
+            source: SourceDisk::default(),
+            partitions: vec![],
+            disk_ranges: vec![],
+            method: "files".into(),
+            compression: Compression::RECOMMENDED,
+            encryption: "none".into(),
+            chunk_size: FILE_PIECE as u32,
+            mode: "test".into(),
+            files: vec![],
+            file_roots: vec![],
+            limitations: vec![],
+            plan_hash: capture::plan_hash(&pieces),
+        };
+        let dir = tmpdir("files-readback");
+        let path = dir.join("F.dsb");
+        let made = Made { path: path.clone(), dir };
+        let job = Job {
+            path: &path,
+            split: 0,
+            secrets: None,
+            manifest: m,
+            pieces: pieces.clone(),
+            perf: Performance { chunk_size: FILE_PIECE as u32, workers: 2, readers: 2, window: 4, background: false, on_error: "skip".into() },
+            open: open_files(&files, bad),
+            stats: Arc::new(Stats::default()),
+            cancel: &AtomicBool::new(false),
+        };
+        let (_, results) = backup(job, &mut |_, _, _| {}).unwrap();
+        let (_, _, idx) = load(&made.path, None);
+        FileBackup { made, files, pieces, idx, results }
+    }
+
+    /// Read-back with one byte of one file changed for its duration.
+    fn read_back_with_change(&self, bad_now: [Option<(u64, u64)>; 3], change: Option<(usize, u64)>) -> Result<super::engine::ReadBack, String> {
+        let flip = || {
+            if let Some((file, at)) = change {
+                self.files[file].data.lock().unwrap()[at as usize] ^= 0x40;
+            }
+        };
+        flip();
+        let total = self.pieces.iter().map(|p| p.length).sum();
+        let r = super::engine::read_back(&self.idx, &self.pieces, &open_files(&self.files, bad_now), &self.results.unreadable, &self.results.unreadable_files, total);
+        flip();
+        r
+    }
+}
+
+const NONE_BAD: [Option<(u64, u64)>; 3] = [None, None, None];
+
+/// Only file `file` has a bad stretch.
+fn one_bad(file: usize, from: u64, len: u64) -> [Option<(u64, u64)>; 3] {
+    let mut bad = NONE_BAD;
+    bad[file] = Some((from, len));
+    bad
+}
+
+/// An unreadable sector excuses nothing in any other file. Every pair of files is tried, with the
+/// bad sector and the change in either order, at the start of the file (where the old matching by
+/// file number reached furthest) and in either piece of the changed file.
+#[test]
+fn a_bad_sector_in_one_file_never_excuses_a_difference_in_another() {
+    for bad in 0..3 {
+        let b = FileBackup::with(one_bad(bad, 100, 100));
+        assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: bad as u64, offset: 0, length: 512 }]);
+        for changed in (0..3).filter(|c| *c != bad) {
+            for at in [1000, FILE_PIECE + 1000] {
+                let e = b.read_back_with_change(NONE_BAD, Some((changed, at))).unwrap_err();
+                assert!(e.contains(&format!("file number {changed} ")) && e.contains(&format!("at byte {} of that file", at / FILE_PIECE * FILE_PIECE)), "bad {bad}, changed {changed} at {at}: {e}");
+            }
+        }
+        assert!(b.made.path.exists());
+    }
+}
+
+/// The bad sector's own file is still treated as a disk is: the piece that holds the sector is
+/// not failed when it differs or cannot be read, and is counted; every other piece of that file
+/// is compared and fails.
+#[test]
+fn a_bad_sector_excuses_only_the_piece_of_its_own_file_that_holds_it() {
+    // In the second piece of file 1.
+    let b = FileBackup::with(one_bad(1, FILE_PIECE + 100, 100));
+    assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: 1, offset: FILE_PIECE, length: 512 }]);
+    // The list by number alone does not say where: it is kept only for its count.
+    assert_eq!(b.results.unreadable.len(), 1);
+
+    // The sector reads at read-back, so the piece differs from the zeros that were stored.
+    let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.overlap_pieces, rb.overlap_bytes, rb.unreadable_pieces), (6, 5, 1, FILE_PIECE, 0), "{rb:?}");
+    let t = rb.text();
+    assert!(t.starts_with("NOT every chunk was compared") && t.contains("overlap a range listed as unreadable"), "{t}");
+    assert!(!t.contains("every chunk's content matched"), "{t}");
+    assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "chunks (read-back incomplete)");
+
+    // The sector still fails: not compared, and known to be listed.
+    let rb = b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap();
+    assert_eq!((rb.matched_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (5, 1, 0, 0), "{rb:?}");
+    assert!(rb.text().contains("all overlap ranges listed as unreadable"), "{}", rb.text());
+
+    // The other piece of the same file has no bad sector: a difference there fails.
+    let e = b.read_back_with_change(NONE_BAD, Some((1, 1000))).unwrap_err();
+    assert!(e.contains("file number 1 ") && e.contains("at byte 0 of that file"), "{e}");
+
+    // A piece of another file that becomes unreadable is not excused as listed.
+    let rb = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap();
+    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces), (1, 1), "{rb:?}");
+    assert!(rb.text().contains("the backup could read them"), "{}", rb.text());
+}
+
+/// Healthy files: nothing is listed, the read-back is complete and says so, and a difference fails.
+#[test]
+fn healthy_files_read_back_completely_and_any_difference_fails() {
+    let b = FileBackup::with(NONE_BAD);
+    assert!(b.results.unreadable.is_empty() && b.results.unreadable_files.is_empty());
+    let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.matched_bytes), (6, 6, 6 * FILE_PIECE));
+    assert!(rb.complete());
+    assert!(rb.text().starts_with("every chunk's content matched the source"), "{}", rb.text());
+    assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "readback");
+    for file in 0..3 {
+        let e = b.read_back_with_change(NONE_BAD, Some((file, 2 * FILE_PIECE - 1))).unwrap_err();
+        assert!(e.contains(&format!("file number {file} ")), "{e}");
+    }
+    // A record without the list, as every archive made before it is, still reads; an empty list
+    // is not written.
+    let json = serde_json::to_value(&b.results).unwrap();
+    assert!(json.get("unreadable_files").is_none(), "{json}");
+    assert!(serde_json::from_value::<super::manifest::Results>(json).unwrap().unreadable_files.is_empty());
+}

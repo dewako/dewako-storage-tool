@@ -110,6 +110,9 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
         return Err("This disk holds Windows, so that is not offered for it.".into());
     }
     if disk["readonly"].as_bool() != Some(false) {
+        if disk["offline"] == true && !disk["duplicate_of"].is_null() {
+            return Err(offline_reason(disk) + " Allow writing to it first (Disks page) to bring it online.");
+        }
         return Err("This disk is read-only.".into());
     }
     if let Some(reason) = disk["managed"].as_str().filter(|r| !r.is_empty()) {
@@ -334,7 +337,7 @@ fn plan(request: &Request, layout: &Value) -> Result<Plan, String> {
 /// Why Windows keeps the disk offline, in plain words.
 fn offline_reason(disk: &Value) -> String {
     match disk["duplicate_of"].as_u64() {
-        Some(n) => format!("Windows keeps this disk offline because it has the same disk ID as disk {n}: it is an exact copy of it."),
+        Some(n) => format!("This disk is kept offline because it has the same disk ID as disk {n}."),
         None => "Windows keeps this disk offline.".into(),
     }
 }
@@ -504,6 +507,10 @@ fn apply(request: Request) -> Result<(), String> {
             .ok_or("The partition changed. Refresh and try again.")?;
         return crate::disks::set_label(volume, request.label.as_deref().unwrap_or(""));
     }
+    // The storage service takes a disk number, which nothing can hold to one device.
+    if crate::environment::is_winpe() {
+        return Err("This change goes through Windows' storage service, which cannot be tied to the disk you allowed, so it is not offered in the recovery environment.".into());
+    }
     // P_PART is cleared unless this request names a partition.
     let mut all = vec![("P_PART", String::new()), ("P_AT", String::new())];
     all.extend(env);
@@ -587,6 +594,7 @@ pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
         if disk["system"] != false || disk["readonly"] != false {
             return Err("This disk is protected, so nothing on it is repaired.".into());
         }
+        crate::disks::authorize_path(&format!(r"{letter}:\"))?;
         if crate::storage::engine::hibernated(part["volume"].as_str().unwrap_or("")) {
             return Err(crate::storage::planner::HIBERNATED.into());
         }
@@ -621,6 +629,9 @@ pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
 pub fn partition_tool(letter: String, tool: String) -> Result<String, String> {
     let layout = disk_layout()?;
     let command = tool_script(&letter, &tool, &layout)?;
+    if tool != "check" && crate::environment::is_winpe() {
+        return Err("That tool is not offered in the recovery environment.".into());
+    }
     if tool == "check" && !["NTFS", "ReFS"].contains(&fs_of(&letter, &layout).as_str()) {
         let mut command = std::process::Command::new("chkdsk.exe");
         command.arg(format!("{letter}:"));
@@ -686,7 +697,8 @@ mod tests {
     #[test]
     #[ignore]
     fn real_partition_changes() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        require_automount();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -695,7 +707,7 @@ mod tests {
             d["partitions"].as_array().unwrap().iter()
                 .find(|p| p["type"] == "Basic" || p["type"] == "IFS").cloned()
         };
-        let run = |action: &str, edit: &dyn Fn(&mut Request)| {
+        let run = |action: &str, edit: &dyn Fn(&mut Request), done: &dyn Fn(&Option<Value>) -> bool| {
             let d = disk();
             let mut r = Request { action: action.into(), disk: number, id: d["id"].as_str().unwrap().into(),
                 confirm: "yes".into(), ..Request::default() };
@@ -707,7 +719,7 @@ mod tests {
             let result = apply_partition(r);
             println!("{action:<8} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
             result.unwrap();
-            let after = ours(&disk());
+            let after = settled(|| ours(&disk()), done);
             println!("         now: {}", after.as_ref().map_or("no partition".into(), |p| p.to_string()));
             after
         };
@@ -718,21 +730,24 @@ mod tests {
                 partition: p["number"].as_u64(), offset: p["offset"].as_u64(), confirm: "protected".into(),
                 ..Request::default() }).unwrap();
         }
-        let made = run("create", &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Made".into()))).unwrap();
+        let is = |p: &Option<Value>, key: &str, value: &str| p.as_ref().is_some_and(|p| p[key] == value);
+        let made = run("create", &|r| (r.size_mb, r.fs, r.label) = (Some(100), Some("NTFS".into()), Some("Made".into())),
+            &|p| is(p, "fs", "NTFS") && is(p, "label", "Made")).unwrap();
         assert_eq!((made["fs"].as_str(), made["label"].as_str()), (Some("NTFS"), Some("Made")));
-        let named = run("label", &|r| r.label = Some("Renamed".into())).unwrap();
+        let named = run("label", &|r| r.label = Some("Renamed".into()), &|p| is(p, "label", "Renamed")).unwrap();
         assert_eq!(named["label"], "Renamed");
         let used: Vec<String> = disk_layout().unwrap().as_array().unwrap().iter()
             .flat_map(|d| d["partitions"].as_array().unwrap().clone())
             .filter_map(|p| p["letter"].as_str().map(String::from)).collect();
         let free = ('M'..='Y').map(String::from).find(|l| !used.contains(l)).unwrap();
-        let lettered = run("letter", &|r| r.letter = Some(free.clone())).unwrap();
+        let lettered = run("letter", &|r| r.letter = Some(free.clone()), &|p| is(p, "letter", &free)).unwrap();
         assert_eq!(lettered["letter"].as_str(), Some(free.as_str()));
-        let unlettered = run("unletter", &|_| {}).unwrap();
+        let unlettered = run("unletter", &|_| {}, &|p| is(p, "letter", "")).unwrap();
         assert_eq!(unlettered["letter"], "");
-        let formatted = run("format", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Fresh".into()))).unwrap();
+        let formatted = run("format", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Fresh".into())),
+            &|p| is(p, "fs", "exFAT") && is(p, "label", "Fresh")).unwrap();
         assert_eq!((formatted["fs"].as_str(), formatted["label"].as_str()), (Some("exFAT"), Some("Fresh")));
-        assert!(run("delete", &|_| {}).is_none());
+        assert!(run("delete", &|_| {}, &|p| p.is_none()).is_none());
     }
 
     /// An exact copy of a virtual disk, attached next to its original, so Windows keeps
@@ -743,8 +758,8 @@ mod tests {
     #[test]
     #[ignore]
     fn real_offline_copy() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
-        let twin: u64 = std::env::var("DEWAKO_TWIN").expect("DEWAKO_TWIN").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
+        let twin: u64 = crate::disks::test_disk("DEWAKO_TWIN");
         let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
         let run = |action: &str, edit: &dyn Fn(&mut Request)| {
             let mut r = Request { action: action.into(), disk: number, id: disk()["id"].as_str().unwrap().into(), confirm: "yes".into(), ..Request::default() };
@@ -801,7 +816,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_windows_disk_path() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         unsafe { std::env::set_var("DEWAKO_TEST_AS_WINDOWS_DISK", number.to_string()) };
         let disk = || disk_layout().unwrap().as_array().unwrap().iter().find(|d| d["number"].as_u64() == Some(number)).unwrap().clone();
         let parts = || disk()["partitions"].as_array().unwrap().iter().filter(|p| ordinary(p["type"].as_str().unwrap())).cloned().collect::<Vec<_>>();
@@ -1040,13 +1055,49 @@ mod tests {
         }
     }
 
+    /// Windows shows a new, reformatted or relettered volume a moment after the change
+    /// returns: read until `ok`, or give up after a minute and let the assert report.
+    fn settled<T>(read: impl Fn() -> T, ok: impl Fn(&T) -> bool) -> T {
+        let started = std::time::Instant::now();
+        loop {
+            let value = read();
+            if ok(&value) || started.elapsed().as_secs() >= 60 {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// With automatic mounting off a new volume never appears, however long one waits.
+    fn require_automount() {
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr", "/v", "NoAutoMount"])
+            .output().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("0x1"),
+            "Automatic mounting is off (mountvol /N), so new volumes never appear. Run this in a VM with it on (mountvol /E).");
+    }
+
+    /// An EFI, a reserved, a data and a recovery partition, in that order, on an empty disk.
+    fn make_protected_layout(number: u64) {
+        let script = std::env::temp_dir().join("dewako-test-layout.txt");
+        std::fs::write(&script, format!("select disk {number}\r\n\
+            create partition efi size=100\r\nformat quick fs=fat32\r\n\
+            create partition primary size=300\r\nformat quick fs=ntfs\r\n\
+            create partition primary size=300\r\nformat quick fs=ntfs\r\n\
+            set id=de94bba4-06d1-4d40-a16a-bfd50179d6ac\r\n")).unwrap();
+        let out = std::process::Command::new("diskpart").arg("/s").arg(&script).output().unwrap();
+        assert!(out.status.success(), "diskpart: {}", String::from_utf8_lossy(&out.stdout));
+    }
+
     /// Delete, format and letters on protected and ordinary partitions of a spare or
-    /// virtual disk, timed. Run elevated with DEWAKO_PART_DISK set:
+    /// virtual disk, timed. An empty GPT disk (1 GB or more) gets the partitions it
+    /// needs. Run elevated, with automatic mounting on, DEWAKO_PART_DISK set:
     /// `cargo test real_native_changes -- --ignored --nocapture --test-threads 1`.
     #[test]
     #[ignore]
     fn real_native_changes() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        require_automount();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1067,17 +1118,23 @@ mod tests {
             println!("{action:<8} {kind:<9} {:>5.1}s {result:?}", started.elapsed().as_secs_f64());
             result
         };
+        if parts().iter().all(|p| p["type"] == "Reserved") {
+            make_protected_layout(number);
+        }
+        let parts_have = |kind: &str| parts().iter().any(|p| p["type"] == kind);
+        assert!(settled(|| ["System", "Basic", "Recovery"].iter().all(|k| parts_have(k)), |all| *all),
+            "needs a System, a data and a Recovery partition, or an empty disk");
         show();
         assert!(run("delete", "Recovery", "yes", &|_| {}).unwrap_err().contains("PROTECTED"));
         run("format", "Basic", "yes", &|r| (r.fs, r.label) = (Some("NTFS".into()), Some("Data".into()))).unwrap();
         let free = ('M'..='Y').map(String::from).find(|l| !std::path::Path::new(&format!("{l}:\\")).exists()).unwrap();
         run("letter", "Basic", "yes", &|r| r.letter = Some(free.clone())).unwrap();
+        assert!(settled(|| parts().iter().any(|p| p["letter"] == free.as_str() && p["fs"] == "NTFS" && p["label"] == "Data"), |found| *found));
         show();
-        assert!(parts().iter().any(|p| p["letter"] == free.as_str() && p["fs"] == "NTFS" && p["label"] == "Data"));
         run("unletter", "Basic", "yes", &|r| r.letter = Some(free.clone())).unwrap();
         run("format", "Recovery", "PROTECTED", &|r| (r.fs, r.label) = (Some("exFAT".into()), Some("Was_Rec".into()))).unwrap();
+        assert!(settled(|| parts().iter().any(|p| p["type"] == "Basic" && p["fs"] == "exFAT" && p["label"] == "Was_Rec"), |found| *found));
         show();
-        assert!(parts().iter().any(|p| p["type"] == "Basic" && p["fs"] == "exFAT" && p["label"] == "Was_Rec"));
         run("delete", "System", "protected", &|_| {}).unwrap();
         while parts().iter().any(|p| p["type"] == "Reserved") {
             run("delete", "Reserved", "protected", &|_| {}).unwrap();
@@ -1094,7 +1151,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_own_formats() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1174,7 +1231,7 @@ mod tests {
         // A ReFS volume on a virtual disk (on Windows 11 Pro, a Dev Drive of 50 GB or more):
         // it is extended by 4 GB through Windows, files stay, and a shrink is refused.
         // `DEWAKO_REFS_DISK=n cargo test real_refs_extend -- --ignored --nocapture` (elevated).
-        let number: u64 = std::env::var("DEWAKO_REFS_DISK").expect("DEWAKO_REFS_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_REFS_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1205,7 +1262,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_resize() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1306,6 +1363,7 @@ mod tests {
     #[ignore]
     fn real_exfat_rollback() {
         for u in crate::exfatresize::pending() {
+            crate::disks::require_disposable(u.disk.into());
             println!("{}: {:?}", u.what, crate::native::exfat_rollback(&u.id));
         }
         assert!(crate::exfatresize::pending().is_empty());
@@ -1322,7 +1380,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_exfat_resize() {
-        let number: u64 = std::env::var("DEWAKO_PART_DISK").expect("DEWAKO_PART_DISK").parse().unwrap();
+        let number: u64 = crate::disks::test_disk("DEWAKO_PART_DISK");
         let disk = || {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(number)).unwrap().clone()
@@ -1478,6 +1536,9 @@ mod tests {
     fn real_fast_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u64>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n);
+        }
         let disk = |n: u64| {
             disk_layout().unwrap().as_array().unwrap().iter()
                 .find(|d| d["number"].as_u64() == Some(n)).unwrap().clone()

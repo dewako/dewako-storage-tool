@@ -382,6 +382,225 @@ The bot's two findings on `ee01f41`:
 
 Local results: `app` 240 passed, 34 ignored, plus the timing test; `winpe` 24 passed, 1 ignored; Node 35; front-end build passed; 9 of 9 wait tests. The virtual-volume check and the VM were not run again: `wait-volume.ps1` and the recovery code did not change. The ISO from `fd1d658` was **not** rebuilt.
 
+## Source-disk protection: review round 3 and remaining limitations (pull request 3)
+
+Code at `f70c67f`; ISO `0352dce1663e0c8ae3be2aace5134325bfc3fcededad8a69c9a69abf10bf5e3f` (built from that commit; the programs inside are listed in its `SHA256SUMS.txt`). Details: `WINPE_SOURCE_PROTECTION.md`; the owner's hardware procedure: `PHYSICAL_VALIDATION.md`.
+
+**What changed in this round.** An independent read of every write path found three real gaps, all fixed: "Bring the disk online" could bring a disk that protection had left offline online writable; journal recovery and exFAT rollback wrote with only the kernel attribute standing in the way; and a disk that answered no query was dropped from the list, leaving its volumes open. Raw writes now need the per-device allowance, and unanswered disks close their volumes. Two helper scripts for physical tests were added under `testing/physical/` (`prepare-test-media.ps1`, `hash-disk.ps1`).
+
+**Verified (virtual machines and the build host only).**
+* `app` 263 passed (37 ignored) plus the timing test; `winpe` 25 passed (1 ignored); Node 37; front-end build; 9 of 9 wait tests. Folders the tests delete from were new and inside this run.
+* Final ISO, source disk hash `2D06E9D8…E663` identical before and after: boot only and app open, UEFI with Secure Boot and BIOS.
+* Earlier rounds on the previous ISO (same protection code before this round's gates): recoveries from all volumes (11 of 11 match), hot-swap refusal, test variant with writable arrival. **Not repeated on this ISO**: recovery sessions, hot-swap, clone, backup, restore, partition create.
+* `hash-disk.ps1` agrees with PowerShell 7 and Python hashers on a virtual disk and runs inside WinPE; `prepare-test-media.ps1` refuses the system disk, an NVMe disk and a 2 TB USB disk (`-CheckOnly`) and works on a new virtual disk.
+
+**Not verified.**
+* Physical USB sticks and memory cards at WinPE boot. This is the main open question; no virtual machine can present them. Tests T1 to T7 in `PHYSICAL_VALIDATION.md` need the owner and disposable media.
+* A physical PC, physical hot-swap, and that a new arrival always gets a new device name (observed only with virtual disks; undocumented).
+* The new gates (online, journal recovery, exFAT rollback) are unit-tested through their decision functions only; no VM run tries to write through them.
+* BitLocker, dirty or hibernated NTFS, dynamic disks, Storage Spaces, 4K sectors, `chkdsk` repair, interrupted-job resume, `dsb` under protection.
+
+**Known limitations, not fixed.**
+* The installed Windows app has no source protection: no offline policy, no read-only mount, no volume filter. It only refuses a recovery destination on the source disk and requires a writable, non-system target for restore, clone and partition changes. Backup does not refuse a destination on the source; the speed test, `defrag` ("optimize") and TestDisk can write to a chosen volume. Windows itself writes to mounted NTFS. Run recovery from the boot media.
+* In the recovery environment the command prompt, bundled tools and `manage-bde` can still write to a disk that stays writable, and `diskpart` can clear the read-only attribute. Protection holds for the programs of this suite.
+* The app's own disk id (serial, size, signature) can collide for blank equal-size disks; the stronger device identity is used only for the WinPE allowance.
+* `is_winpe()` false (or `DEWAKO_WINPE=0`) turns filtering off. Smaller races between the letter mask and the scan, and the allowance being recorded just before the disk is made writable, are noted in the review table.
+* Whether opening a volume with no access rights mounts it, and whether a lock on a source volume writes, are unknown; the VM runs found no change.
+* Only my own independent reviews so far (code read by a subagent, run by me). The bot review of the pull request never ran (plan limit).
+
+## Integration verification of the write gates (round 4)
+
+Code and ISO commit `45dcd276620d0038fbde6275aa2f1d3a0f052735`; ISO SHA-256 `e809fb9bc172dd328aad180ec2eb95c5795c3be75984366e08a6a9f5aa4a0536`, built from a fresh clone of that commit (`git_uncommitted_changes: false`), with `npm ci` and `cargo --locked`. The five diagnostic programs are prebuilt and outside the repository; the builder accepts only the files listed in `recovery/desktop-tools.sha256` (a modified copy was refused). Their source is not verified. Virtual disks only.
+
+The gate tests below ran in a VM booted from the previous ISO (`f70c67f`, `0352dce1…`) with a test binary built from the same product source as `45dcd27` (the two differ only in test code, the media builder and docs). They were not repeated on the new ISO.
+
+**In the recovery environment** (Secure Boot VM, `gatecheck.rs` calling the real operations; "identical" is a whole-disk SHA-256 taken inside WinPE before and after):
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | Bring an offline disk online without permission (both ID variants, and the Partitions page) | Refused; identical; still offline |
+| 2 | The same after allowing writing | Passed, but see the defect below: the duplicate had to be taken offline by hand, and by then Windows had given it a new ID itself, so the "new ID" path was not exercised here |
+| 3 | Resume an interrupted move (real kill mid-copy) | Refused and identical; after allowing, resumed; 300 files match, `chkdsk` clean |
+| 4 | Restore entry after an interrupted format (real kill) | Refused and identical; after allowing, the partition returned |
+| 5 | exFAT rollback after an interrupted resize (real kill) | Refused, identical, record kept; after allowing, rolled back to the pre-resize hash; 2000 files match, `chkdsk` clean. A first run was interrupted before any change, so it proved only the refusal |
+| 6 | Verify and dismiss on a protected disk | Worked; identical. The record was edited back to "interrupted" to reach this state |
+| 7 | Allow, replace the disk, retry | Refused for the move and the rollback with a byte copy of the disk, and for restore-entry with the same file re-attached. For online, only the never-allowed case was run |
+
+**On installed Windows** (virtual disks; the gates do nothing there): `real_offline_copy` (new-ID path), `real_plan_engine`, `real_crash_during_move` and `real_exfat_rollback` passed. The offline copy had to be set offline by hand, and the rollback test needs a pending record (it passes with none); both were provided. These tests list all of the PC's disks, as the app does, and write only to the virtual disks.
+
+**Boot checks on this ISO:** boot only and app open, Secure Boot and BIOS: the source disk took no writes (differencing disk unchanged). Recovery sessions were not repeated on this ISO.
+
+**Suites at `45dcd27`:** `app` 263 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; 9 wait tests.
+
+**Defect found, not fixed.** When two disks share an ID (a disk and its clone), start-up protection brings the second one online read-only, and Windows then presents it with no partitions; the app does not list it at all. No data is written. But the recovery environment cannot show or back up that copy, and "Bring the disk online" is unreachable for it. Taking it offline makes it appear again. A likely fix is to leave a duplicate offline; that is a code change and needs a decision.
+
+**Also noted.** Allowing writing to a duplicate lets Windows rewrite its disk ID. A program running from a disk crashes if writing is allowed to that disk (seen with the test harness; the suite runs from the RAM disk).
+
+**Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap.
+
+## Duplicate disks: defect fixed and integration repeated (round 5)
+
+**This section supersedes round 4's "defect found, not fixed".** Product code and ISO: commit `7921a64bea3ca7391eca74baf04774b444c23eaf`, ISO SHA-256 `32d4e1773c4d3b7b2a837150406a1744ec5d1d6553cbd2473953c621bfcc11b0`, built from a fresh clone (`git_uncommitted_changes: false`, `npm ci`, `cargo --locked`, the five tools matching `recovery/desktop-tools.sha256`). Virtual disks only.
+
+### Cause
+Start-up protection brought every disk online write-protected. For the second of two disks with one disk ID (GPT GUID or MBR signature), Windows cannot write a new ID to a protected disk. It then answers the size and partition-table queries with error 19 ("write protected"), and the app took a failed size query to mean "no media" and dropped the disk. Reproduced in the VM with GPT and MBR pairs.
+
+### Fix
+* Of the disks sharing an ID, one comes online write-protected (the one already online, else the lowest number). The others stay offline and read-only, where they are listed with their partitions and the reason.
+* Allowing writing to a held disk leaves it offline. Only "Bring the disk online" onlines it, giving it a new ID. Allowances stay per device.
+* A clone or restore whose target ends with the ID of an online disk leaves the target offline, and a clone no longer onlines a source that was already offline.
+* A disk already hidden this way is taken offline again at the next refresh.
+
+### Duplicate workflow, through the application's own screens
+| Step | Result | Disk hashes (whole disk, inside WinPE) |
+|---|---|---|
+| Listing, GPT and MBR pairs | Second disk listed `[OFFLINE: same ID as disk N]`, read-only | GPT `981E87CC…AC98` both, MBR `C4C5CCAB…D1F` both |
+| Bring online before authorizing | Refused with the reason | unchanged |
+| Allow writing to the held disk | Dialog names the twin; disk stays offline; the twin stays read-only | unchanged |
+| Bring online | New ID, volume mounted | copy became `6AA4070B…6390`; original unchanged |
+| Authorize, replace with another copy under the same number, then apply | Refused; new device, no permission | unchanged |
+| Unplug the online disk, refresh | Held copy opens read-only | unchanged |
+| Plug it back | It is now the one held | unchanged |
+
+### The eight scenarios on the final ISO
+The gate steps call the same operations as the screens (`gatecheck.rs`); the duplicate workflow above used the screens themselves.
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | Bring online without permission | Refused, identical (`981E87CC…`) |
+| 2 | Bring a held duplicate online after allowing | Passed with no step outside the application (`981E87CC…` to `5191D9B9…`) |
+| 3 | Resume an interrupted move | Refused and identical (`2962EFEA…`), then resumed; 300 files match, `chkdsk` clean |
+| 4 | Restore entry after an interrupted format | Refused and identical (`5A982738…`), then restored |
+| 5 | exFAT rollback | Refused and identical on a half-resized disk (`06D580C8…`), then rolled back to `95F9A11E…`; 2000 files match, `chkdsk` clean |
+| 6 | Verify and dismiss on a protected disk | Worked, identical (`A15BA4F7…`); the record was edited to reach this state |
+| 7 | Allow, replace the disk, retry | Refused and identical for bring-online, move, restore entry and rollback |
+| 8 | Existing tests on installed Windows | Offline copy, move, crash during move and exFAT rollback passed **with hand-made preconditions** (the copy set offline, a drive letter assigned, the pending record produced by the harness), so this is not a test of a user workflow |
+| + | Exact clone keeping the source's ID | Target left offline; source identical (`A15BA4F7…`) |
+
+Interrupted operations were made by killing the running process; disks were replaced by hot-removing and adding virtual disks.
+
+### This ISO: boot and recovery
+* Boot only and app open, Secure Boot and BIOS: the source took no writes.
+* Recovery sessions, Secure Boot and BIOS: source unchanged; 14 files written, each matching an original, covering 11 of the 13 manifest entries (the other two: a file that was never deleted, and one made unrecoverable).
+
+### Suites
+`app` 269 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; front-end build; 9 wait tests; `real_disk_attributes` on a new virtual disk; `undelete-check` (copy without its final delete): NTFS 45/45, exFAT 45/45, FAT32 40 good, 2 unverified correct, 1 wrong and flagged, 2 not listed, 0 wrong marked "good".
+
+### Commands
+```powershell
+cargo test --locked --manifest-path app/src-tauri/Cargo.toml -- --skip auto_keeps_threads_unless_overlapped_is_clearly_faster
+cargo test --locked --manifest-path app/src-tauri/Cargo.toml --lib auto_keeps_threads_unless_overlapped_is_clearly_faster
+cargo test --locked --manifest-path winpe/Cargo.toml
+cd app; npm ci; npm run build; node --test tests/*.test.ts
+pwsh -File testing/wait-volume.tests.ps1
+git clone --no-hardlinks --branch fix/winpe-source-protection <repository> clean
+.\recovery\Build-DewakoSuiteMedia.ps1 -ToolsDir <Desktop Tools> -OutputDir <new folder> -WorkDir <new folder>
+```
+Gate steps: `testing/gates/README.md`; the log of every step and hash is in the evidence folder.
+
+### Limitations of duplicate handling
+* Which of two copies is held depends on disk order, not on which is the original. To use the held one without writing to it, disconnect the other and press Refresh.
+* While both are connected the held copy's volumes cannot be browsed or searched for deleted files. Backing up or imaging an offline disk was not tested.
+* Not run in the VM: allowing writes to the online twin while another is held, restore onto a duplicate, three or more copies (unit-tested), recovering a disk that something else brought online and hid, the `dsb` message.
+* On the Disks page the long explanation in a held disk's card is cut off; it is complete on the Partitions page.
+
+**Still unverified:** boot protection of physical USB sticks and memory cards, any physical PC, physical hot-swap. CI has not run on the local commits.
+
+## Backend authorization of writes (round 6)
+
+**Product commits `382a7a5` and `2870874`, local until the owner approves a push.** No ISO was built from them: the runs below used test binaries of this code inside a VM booted from the round 5 ISO, so the screens and the launcher of this code have **not** been exercised.
+
+### The defect
+Clone, partition clone, restore and the partition changes judged a layout snapshot and then opened the disk **by number**, with no check of authorization on what they opened; the clone's overlapped writer opened a second write handle by number. Only Windows' read-only attribute protected a disk swapped in between.
+
+How far it was exploitable, as measured: with the replacement arriving as this VM delivers it (offline **and** read-only), the old code did **not** modify it (six operations; Windows refused). With the replacement made writable and left offline, to stand for media that arrives writable, the old code wrote to it in all six (clone, clone with overlapped I/O, restore, partition clone, delete, format). That arrival state was produced by a test hook; it was not observed on real hardware, which is untested.
+
+### The fix
+Each write handle is checked against the device it is open on (`disks::authorize`); the other layers and what is only checked by name are listed in `WINPE_SOURCE_PROTECTION.md`.
+
+### Swap tests
+The operation starts on an allowed disk, pauses in the backend before opening it for writing, and the disk is replaced by a byte copy. The replacement's SHA-256 is taken on the host before it is attached and in WinPE after the operation.
+
+| Operation | Read-only arrival | Writable arrival | Unauthorized (no swap) | Authorized |
+|---|---|---|---|---|
+| clone, restore, partial restore, partition clone, create, delete, format, grow, shrink, split | refused, identical | refused, identical | refused, identical | succeeded |
+| clone with overlapped writer | refused, identical | refused, identical | refused, identical | not run |
+| label, `chkdsk` repair, backup destination, recovery destination (checked by name) | refused because the volume was gone; identical | not run | refused, identical | succeeded |
+
+Restore and partition clone unmount the target before opening it, which writes to the original; for them only the host baseline is meaningful, and the first runs without it were repeated. After authorized clone, restore, partial restore and partition clone, the 20 files matched and `chkdsk` was clean.
+
+### Earlier scenarios, with the corrected code
+Bring online (refused and accepted), resume a move, restore entry, exFAT rollback, verify, dismiss, same-ID clone and a whole uninterrupted move passed; refusals were identical. One interrupted-move step failed once with "Could not write the journal: Access is denied" and passed on a fresh disk; the likely cause, not proven, is the test reading the journal every millisecond while it was being renamed. The same could happen if another program reads a journal while it is saved; that code is unchanged.
+
+The first commit of this round broke every partition move and resize resume (two table writes through a read-only handle). The unit tests did not see it; the VM and real-disk runs did.
+
+### Other tests
+`app` 270 passed (38 ignored) plus the timing test; `winpe` 25 (1 ignored); Node 37; front-end build; 9 wait tests. Real-disk tests on new virtual disks under installed Windows: move, crash during move, exFAT formats, resize, exFAT resize and clone passed. `real_partition_changes` and `real_native_changes` **failed**, the same way on the old code: the first found no file system on the new partition, the second needs a Recovery partition.
+
+### Limitations
+* Name-only tools (`chkdsk`, labels, destinations) are not bound to a device. (This line once listed `FormatEx`; it is not used in the recovery environment.)
+* A disk allowed separately is authorized even if it is not the one the screen showed.
+* Installed Windows has no backend authorization.
+* The "smaller disk" restore allows its own temporary virtual disk; that path was not run in the recovery environment.
+* The PowerShell paths are now refused there, so ReFS extension is not available in it.
+* Physical USB sticks, memory cards, physical PCs and hot-swap remain **unverified**.
+* No independent review of this round.
+
+## Review findings 1 to 5 fixed (round 7)
+
+Commits `9ce95ef`, `cd07bdc` and four test and document commits after them, pushed to pull request 3 with the owner's approval; head `15332f7`. The review that found them was the author's, not independent.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | The restore test failed in the recovery environment (the app's own virtual disk arrives offline and read-only) | The app makes its virtual disk writable after attaching it |
+| 2 | A card swapped in the same reader could keep an authorized handle | Media change count checked before writes |
+| 3 | Continuing a backup skipped the destination check | Checked before resuming |
+| 4 | Unhiding volumes after a clone opened them by disk number only | The volume is asked which disk it is on, and that disk is authorized |
+| 5 | The documents overstated what is bound to the handle | Corrected |
+
+**Verified on an ISO built from a clean clone of `15332f7`** (SHA-256 `496009da9a9265d18f2b0a11d51029eecefd5b1b60f81ebb7c64f41b970596c2`), virtual disks: Secure Boot source disks (NTFS, FAT32, exFAT) byte-identical in all 9 boot, open and recover runs, 4 of 4 deleted files recovered on each; the shipped `dsb test`; with a test build inside that ISO, refusal until allowed, three disk-swap cases, four simulated media changes and a whole move. `app` 272 passed.
+
+**Correction.** An earlier version of this section said `real_crash_during_move` failed on the host machine with "Files on Z: are open". It did not fail on its own: it uses the disk `real_plan_engine` leaves behind and reported "no partition at 1100 MB" after that test had stopped.
+
+## Review findings reassessed by consequence (round 8)
+
+A later review of `15332f7` found seven gaps; `REVIEW_FINDINGS.md` rates them by what an unintended write would cost and records the fixes: destructive tests are limited to small Windows virtual disks, the media check is made for each authorized handle and refuses when it cannot tell, the app's own writers are checked at every write, and the check is made again before Windows' formatter.
+
+**Verified on virtual disks** (test build and `dsb` of this code inside a VM booted from the `15332f7` ISO; **no ISO was built from this code**):
+* `app` 274 passed, 39 ignored, run one test at a time. Run in parallel, one disk-speed timing test failed once; alone it passed three times.
+* Simulated media change: clone (both write modes), restore, partition clone, create, delete, format, shrink, split and grow refused, disk byte-identical. Restore test, smaller-disk restore, converting clone and resumed backup succeeded.
+* Refusal until allowed, then success: bring online, resume a move, restore entry, exFAT rollback, resume backup. Same-ID clone and a whole move passed.
+* `real_partition_changes` and `real_native_changes` passed. The guard refused every physical disk of the test host.
+* `real_own_formats` on installed Windows failed once ("partition never mounted with a letter") and passed on the next run, as did the build from before these fixes. The cause of the failure is not known.
+
+**Not run for this code:** the disk-swap cases, the Secure Boot source-protection runs, BIOS boot, `real_plan_engine`, `real_crash_during_move` and the other destructive tests (the host had too little scratch space, so no further disk-intensive tests were run).
+
+**Phase 1 acceptance.** Criteria, their status and the plan for the final ISO validation are in `PHASE_1_ACCEPTANCE.md`; the remaining unchecked writes are classified in `WRITE_PATH_RISKS.md`; the ignored tests and a flaky timing test are described in `IGNORED_TESTS.md`. Phase 1 is **not complete**: the final ISO, BIOS boot, physical media and an independent review are outstanding.
+
+## Final validation (round 9)
+
+ISO built from a clean clone of `cea67c3`, SHA-256 `49bf34e5ff5bf9899a8aa57c932c02a7b3096bae6932b19ef962d8df89ad4bb4`, no test-hook strings in the shipped programs. Everything below used virtual disks only.
+
+* **Boot matrix:** 18 runs (NTFS, FAT32, exFAT; UEFI with Secure Boot and BIOS; boot only, boot and open, boot and recover). Every source disk byte-identical, parent disks unchanged, 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries.
+* **Authorization and refusals** (test build of the same code inside that ISO): bring online, resume move, restore entry, exFAT rollback, resume backup, verify and dismiss refused until allowed, then succeeded; same-ID clone; whole move; a disk replaced by a writable copy during clone, restore and format refused with the replacement unchanged; simulated medium change refused in every write path tried; restore test, smaller-disk restore, converting clone and resumed backup succeeded; a long file write stopped within a second of the allowance being removed.
+* **Destructive ignored tests:** see `IGNORED_TESTS.md`; 10 of the 22 ran; three needed installed Windows and passed there.
+* **Unit tests:** 276 passed serially.
+* **Not verified:** real card readers, USB sticks, physical PCs, an independent review, CI for the commits after `2b82050`.
+
+Round 10 (destructive tests, one at a time, new virtual disks): `real_disk_clone`, `real_partition_clone`, `real_extend_over_recovery`, `real_shrink_volume` passed; `real_offline_copy` passed in the recovery VM after its offline precondition was recorded (it fails on a host whose disk policy brings new disks online); `real_refs_extend` is blocked; `real_backup_and_restore` failed intermittently (4 of 7 runs, also on `490fbef`) and the run stopped, leaving 5 tests unrun. Details: `IGNORED_TESTS.md`.
+
+Criteria and status: `PHASE_1_ACCEPTANCE.md`. Phase 1 is **not complete**.
+
+## The live-backup exclusion and the review of `6c11ab9` (round 11)
+
+* **Cause of the `real_backup_and_restore` failure:** Windows writes to the snapshot's own storage files while the snapshot exists, so a second read of them differs. Windows 11 Pro cannot put that storage on another volume. `VSS_SNAPSHOT_STORAGE.md` has the evidence, the design and its limits.
+* **Change:** a live backup of an NTFS volume finds those files' clusters exactly (an error if it cannot prove them), stores them as zeros, lists each range in the manifest and the result, and labels the image as not sector-for-sector. Results (virtual disks only): `real_backup_and_restore` 30 of 30 consecutive runs; restored volumes mount, files identical, `chkdsk` clean, two snapshot cycles clean (with and without an existing restore point on the source).
+* **Review findings fixed after `6c11ab9`:** the restore plan (desktop app, `dsb restore`, recovery window) and `dsb info` now say which partitions hold zeroed ranges; the erase rule of the destructive tests and the model recorded for an archive's source read the model Windows reported, not the name a screen shows (main now lets a person rename a drive); the documents were corrected, in particular the limits of read-back (a piece overlapping an unreadable range is not failed, a piece that cannot be read again counts as verified, zeroed stretches are compared with zeros) and the plan hash (it does not cover whether a piece is stored as zeros).
+* **Read-back result (after the review of `565e2ff`):** the backup result said that every chunk matched the source even when read-back had skipped some. It now counts what was compared (`verification.readback_coverage`: matched, stored as zeros on purpose, could not be read again, differed over a listed unreadable range) and claims a full match only when every chunk was compared. Read-back's pass and fail behaviour is unchanged.
+* **File backups (final merge review of `136b7d7`):** unreadable ranges of a file backup are recorded by file number, so they also match other files' chunks and a difference there is tolerated. The result no longer gave an unreadable range as the reason, and reported the level reached.
+* **File backups fixed (approved after that review):** each unreadable range of a file is also listed with the file's number and the place in that file, and read-back matches a file's chunk only against its own file's ranges. A difference that another file's bad sector used to excuse now fails. Disk backups are unchanged.
+* **Not done:** read-back still does not fail on a piece it cannot read again, or on one that differs over an unreadable range of its own disk or file; the ISO was not rebuilt; no physical device, bootable restore or the five unrun destructive tests. Phase 1 is **not complete**.
+
 ## Decision for the owner
 
 Review and, if accepted, merge the correction pull request. Phase 2 needs separate approval.

@@ -208,6 +208,11 @@ The app shows the same table with a reason in every cell (`capability.rs`).
   `Win32_ShadowCopy`, context ClientAccessible). No VSS writers are involved, so open
   databases are as after a power cut. Application-consistent snapshots would need the
   VSS requester COM interface, which is not implemented.
+- The snapshot's own storage files (`System Volume Information\{id}{3808876b-…}`) are not stable
+  while the snapshot exists, so a live backup stores their clusters as zeros, found exactly from
+  the snapshot's file table (an error if that cannot be proved), lists them in the manifest and the
+  result, and labels the image "not a sector-for-sector image". Details and limits:
+  [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 - Other mounted volumes are locked for the whole capture ("consistent: nothing could
   write to it"); a BitLocker system volume cannot be captured live.
 - The Windows boot partition (the EFI system partition, FAT32) can be neither
@@ -257,9 +262,19 @@ VSS is refused ([WINPE.md](WINPE.md)).
 |---|---|
 | Structure | header hash, part headers, record header CRCs and payload hashes, sequence, records root, trailer; MACs when unlocked |
 | Every chunk | plus every chunk authenticated, decompressed and BLAKE3-matched |
-| Read-back | plus every chunk compared with the source read again while the snapshot or lock still holds |
+| Read-back | plus every chunk's hash compared with the source read again while the snapshot or lock still holds (limits below) |
 | Restore test | restored into a disposable VHDX; partition table and file systems validated; the VHDX deleted |
 | After a restore | every written chunk read back and compared; table compared; file systems validated |
+
+**Limits of read-back.** It compares each piece by its hash, so it is not a proof that every byte
+was compared in every case: a piece that overlaps a range that could not be read when backing up
+is not failed when it differs, a piece that cannot be read again is not compared and does not fail
+the backup, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
+the source, and the second read may come from the system's cache. The result counts each of these
+cases (`verification.readback_coverage`) and says that every chunk matched only when every chunk
+was compared. In a file backup a range that could not be read excuses only the file it is in.
+Details:
+[recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".
 

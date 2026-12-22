@@ -405,14 +405,18 @@ pub(crate) fn finish<T: Read + Write + Seek>(
 // ---- Windows side ----
 
 fn open_disk(id: u32, what: &str) -> Result<File, String> {
-    OpenOptions::new()
+    #[cfg(test)]
+    crate::disks::test_pause();
+    let disk = OpenOptions::new()
         .read(true)
         .write(true)
         .open(format!(r"\\.\PhysicalDrive{id}"))
         .map_err(|e| match e.kind() {
             ErrorKind::PermissionDenied => "Cloning needs administrator rights.".into(),
             _ => format!("Could not open the {what} disk: {e}"),
-        })
+        })?;
+    crate::disks::authorize(&disk, id)?;
+    Ok(disk)
 }
 
 /// Offline until the next restart at most: Windows unmounts the disk's volumes, so
@@ -565,7 +569,15 @@ pub fn start_clone(
     } else {
         (None, String::new())
     };
-    let freeze = if pair.freeze { Some(open_disk(source, "source")?) } else { None };
+    // In the recovery environment a source that is already offline stays so afterwards:
+    // it may be a held copy, which must not come online.
+    let held = crate::environment::is_winpe() && crate::disks::is_offline(source);
+    // Only its attributes change, so this is not a handle that writes data.
+    let freeze = if pair.freeze && !held {
+        Some(crate::disks::attribute_handle(source.into()).map_err(|e| format!("Could not open the source disk: {e}"))?)
+    } else {
+        None
+    };
     if let Some(disk) = &freeze {
         flush_volumes(source);
         take_offline(disk, "source")?;
@@ -695,15 +707,15 @@ pub fn start_clone(
             begin("Finishing", 0);
             let table_note = match &conversion {
                 Some((plan, to_gpt, notes)) => {
-                    crate::migrate::write(&mut dst, plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
+                    crate::migrate::write(&mut crate::disks::Checked(&dst), plan, pair.sector, pair.target_size, *to_gpt, &mut random_guid)?;
                     let notes: String = notes.iter().map(|n| format!(" {n}")).collect();
                     format!(" The partition table was converted to {}, with new disk and partition IDs.{notes}",
                         if *to_gpt { "GPT" } else { "MBR" })
                 }
                 None => {
                     let id = new_id.then(random_guid);
-                    let before = saved_ids(&mut dst, pair.sector);
-                    let mut text = match finish(&mut dst, pair.sector, pair.target_size, id, keep.as_ref())? {
+                    let before = saved_ids(&mut crate::disks::Checked(&dst), pair.sector);
+                    let mut text = match finish(&mut crate::disks::Checked(&dst), pair.sector, pair.target_size, id, keep.as_ref())? {
                         Table::Gpt if pair.target_size != pair.source_size => {
                             " The GPT backup table was moved to the end of the target.".to_string()
                         }
@@ -712,7 +724,7 @@ pub fn start_clone(
                     };
                     // New IDs would leave Windows' boot settings pointing at the old ones.
                     let after = saved_ids(&mut dst, pair.sector);
-                    for n in crate::bootfix::retarget(&mut dst, pair.sector, &before, &after)? {
+                    for n in crate::bootfix::retarget(&mut crate::disks::Checked(&dst), pair.sector, &before, &after)? {
                         text += &format!(" {n}");
                     }
                     text
@@ -752,7 +764,8 @@ pub fn start_clone(
         if let Some(disk) = &freeze {
             bring_online(disk);
         }
-        let online = bring_online(&dst);
+        let _ = crate::disks::reread(&dst);
+        let online = !crate::disks::must_stay_offline(target) && bring_online(&dst);
         let finished = result.as_ref().is_ok_and(|m| m.starts_with("Finished."));
         let mut entry = journal.into_inner();
         entry.target_table = table_id(&dst);
@@ -1456,6 +1469,9 @@ mod tests {
     fn real_disk_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n.into());
+        }
         let layout = crate::disks::list();
         let id = layout
             .as_array()
@@ -1490,6 +1506,9 @@ mod tests {
     fn real_partition_clone() {
         let number = |name: &str| std::env::var(name).expect(name).parse::<u32>().unwrap();
         let (source, target) = (number("DEWAKO_CLONE_SOURCE"), number("DEWAKO_CLONE_TARGET"));
+        for n in [source, target] {
+            crate::disks::require_disposable(n.into());
+        }
         let layout = crate::disks::layout();
         let first = |disk: u32| {
             let d = find_disk(&layout, disk).unwrap();

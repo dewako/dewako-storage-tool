@@ -138,8 +138,10 @@ pub fn start_image(source: u32, folder: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .as_secs();
     let output = format!(r"{}\Dewako_image_{stamp}.img", real.trim_end_matches('\\'));
-    let mut image =
-        File::create_new(&output).map_err(|e| format!("Could not create {output}: {e}"))?;
+    let mut image = crate::disks::Watched {
+        inner: File::create_new(&output).map_err(|e| format!("Could not create {output}: {e}"))?,
+        watch: crate::disks::DestinationWatch::new(&real),
+    };
     let mut log = File::create_new(format!("{output}.log")).map_err(|e| e.to_string())?;
     CANCEL.store(false, Ordering::SeqCst);
     *current = Some(Progress {

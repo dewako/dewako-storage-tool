@@ -71,6 +71,13 @@ fn reopen(file: &File, path: Option<&str>, write: bool) -> std::io::Result<Owned
     const SHARE: u32 = 3;
     const OVERLAPPED: u32 = 0x4000_0000;
     let access = if write { READ | WRITE } else { READ };
+    // For the replacement tests: the disk is swapped before the second handle opens it.
+    #[cfg(test)]
+    if let Some(seconds) = std::env::var("GATE_PAUSE_REOPEN").ok().filter(|_| write).and_then(|s| s.parse().ok()) {
+        println!("pausing {seconds} s before reopening the disk for writing");
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        crate::disks::test_unprotect_arrival();
+    }
     let handle = match path {
         Some(path) => {
             let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
@@ -83,7 +90,18 @@ fn reopen(file: &File, path: Option<&str>, write: bool) -> std::io::Result<Owned
     if handle == INVALID || handle.is_null() {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(Owned(handle))
+    let owned = Owned(handle);
+    // Opening by path goes by the disk number, which a replacement can have taken over.
+    // The new handle must be on the very device `file`, which was authorized, is on.
+    if path.is_some() {
+        // SAFETY: `owned` holds an open handle, borrowed here and not closed by the File.
+        let new = std::mem::ManuallyDrop::new(unsafe { <File as std::os::windows::io::FromRawHandle>::from_raw_handle(owned.0.cast()) });
+        let names = (crate::disks::sys::handle_name(file), crate::disks::sys::handle_name(&new));
+        if names.0.is_none() || names.0 != names.1 {
+            return Err(std::io::Error::other("the disk was removed or replaced"));
+        }
+    }
+    Ok(owned)
 }
 
 /// Page-aligned memory, which satisfies every disk's alignment requirement.
@@ -330,6 +348,11 @@ pub fn run(
     // Completions to handle: (slot, kind, ok, bytes, error).
     let mut events: VecDeque<(usize, Kind, Option<std::io::Error>)> = VecDeque::new();
     let source = source;
+    // The handle that was authorized; the overlapped one is on the same device.
+    let checked: Option<File> = match target.as_deref().filter(|_| writes) {
+        Some(f) => Some(crate::disks::duplicate(f)?),
+        None => None,
+    };
     let mut target = target;
 
     // Submits a request; a failure to submit becomes a completion with that error.
@@ -342,6 +365,12 @@ pub fn run(
         let buffer = slot.buffers[which].at;
         let pointer = &mut request.overlapped as *mut Overlapped;
         slot.unhandled += 1;
+        if kind == Kind::Write
+            && let Some(Err(e)) = checked.as_ref().map(crate::disks::same_media)
+        {
+            events.push_back((index, kind, Some(e)));
+            return;
+        }
         // SAFETY: the buffer holds `length` bytes and is not touched until this request
         // completes; the OVERLAPPED is boxed, so it does not move meanwhile.
         let ok = unsafe {

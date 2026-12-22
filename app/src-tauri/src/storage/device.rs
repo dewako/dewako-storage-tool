@@ -128,6 +128,7 @@ impl Device for Disk {
         Ok(())
     }
     fn write_at(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        crate::disks::same_media(&self.file)?;
         let mut done = 0;
         while done < buf.len() {
             #[cfg(windows)]

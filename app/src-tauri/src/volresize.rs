@@ -258,6 +258,8 @@ fn open(volume: &str) -> Result<Volume, String> {
 #[cfg(windows)]
 pub fn extend(volume: &str, sectors: u64) -> Result<(), String> {
     let v = open(volume)?;
+    // These write through the volume.
+    crate::disks::authorize_volume(&v.handle)?;
     sys::ioctl(&v.handle, FSCTL_EXTEND_VOLUME, &sectors.to_le_bytes(), 0)
         .map(drop)
         .map_err(|e| format!("NTFS could not grow into the new space: {e}."))
@@ -396,6 +398,8 @@ pub fn shrink(volume: &str, bytes: u64, report: &dyn Fn(String)) -> Result<(), S
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     let v = open(volume)?;
+    // These write through the volume.
+    crate::disks::authorize_volume(&v.handle)?;
     let sectors = bytes / v.sector;
     // The last sector holds the backup boot sector, outside the clusters.
     let boundary = (sectors - 1) * v.sector / v.cluster;
@@ -552,6 +556,7 @@ mod real {
     #[ignore]
     fn real_shrink_volume() {
         let volume = std::env::var("DEWAKO_VOLUME").unwrap();
+        crate::disks::require_disposable_volume(&volume);
         let mb: u64 = std::env::var("DEWAKO_MB").unwrap().parse().unwrap();
         println!("{:?}", super::shrink(&volume, mb << 20, &|s| println!("{s}")));
     }
