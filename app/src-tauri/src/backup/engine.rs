@@ -1115,12 +1115,9 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         if req.verify == "readback" {
             stage("Comparing the archive with the source");
             let idx = a.index()?;
-            read_back(&idx, &pieces, &open, &results.unreadable, total)?;
-            verification["readback"] = json!(if exclusions.is_empty() {
-                "every chunk's content matched the source (read again from the snapshot or locked volume)"
-            } else {
-                "every chunk's content matched the source (read again from the snapshot or locked volume), except the listed exclusions, which are stored as zeros and are not compared"
-            });
+            let coverage = read_back(&idx, &pieces, &open, &results.unreadable, total)?;
+            verification["readback"] = json!(coverage.text());
+            verification["readback_coverage"] = json!(coverage);
         }
     }
     drop(keep); // snapshots deleted, locks released
@@ -1137,12 +1134,111 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     Ok(json!({ "paths": paths, "results": results, "verification": verification, "restore_test": test }))
 }
 
+/// What a read-back actually compared. Every piece is in exactly one of `matched`, `zeroed`,
+/// `unreadable` or `overlap`, so the four add up to `pieces`; a piece that differed anywhere else
+/// is an error and never reaches this count.
+#[derive(Default, Debug, Clone, PartialEq, Serialize)]
+pub struct ReadBack {
+    pub pieces: u64,
+    pub bytes: u64,
+    /// Read again from the source and equal to what the archive recorded.
+    pub matched_pieces: u64,
+    pub matched_bytes: u64,
+    /// Stored as zeros on purpose (see the exclusions): compared with zeros, not with the source.
+    pub zeroed_pieces: u64,
+    pub zeroed_bytes: u64,
+    /// Could not be read again, so not compared at all.
+    pub unreadable_pieces: u64,
+    pub unreadable_bytes: u64,
+    /// Of those, the ones that overlap no range listed as unreadable when backing up: the backup
+    /// could read them and the read-back could not.
+    pub unreadable_unlisted_pieces: u64,
+    pub unreadable_unlisted_bytes: u64,
+    /// Read again and different, but overlapping a range listed as unreadable when backing up:
+    /// not counted as a failure.
+    pub overlap_pieces: u64,
+    pub overlap_bytes: u64,
+}
+
+impl ReadBack {
+    /// Whether every piece was compared (with the source, or with zeros where zeros were meant).
+    pub fn complete(&self) -> bool {
+        self.unreadable_pieces == 0 && self.overlap_pieces == 0
+    }
+
+    /// What the result says about the read-back. It claims that every chunk matched only when
+    /// every chunk was compared.
+    pub fn text(&self) -> String {
+        let zeroed = if self.zeroed_pieces > 0 {
+            format!(
+                "{} chunk(s) ({}) are stored as zeros on purpose (the listed exclusions) and were compared with zeros, not with the source",
+                self.zeroed_pieces,
+                size_text(self.zeroed_bytes)
+            )
+        } else {
+            String::new()
+        };
+        if self.complete() {
+            return if self.zeroed_pieces == 0 {
+                format!(
+                    "every chunk's content matched the source (read again from the snapshot or locked volume): {} chunk(s), {}",
+                    self.matched_pieces,
+                    size_text(self.matched_bytes)
+                )
+            } else {
+                format!(
+                    "every chunk's content matched the source (read again from the snapshot or locked volume), except the listed exclusions: {} chunk(s), {} matched; {zeroed}",
+                    self.matched_pieces,
+                    size_text(self.matched_bytes)
+                )
+            };
+        }
+        let mut t = format!(
+            "NOT every chunk was compared with the source. Of {} chunk(s) ({}), {} ({}) matched the source",
+            self.pieces,
+            size_text(self.bytes),
+            self.matched_pieces,
+            size_text(self.matched_bytes)
+        );
+        if !zeroed.is_empty() {
+            t += &format!("; {zeroed}");
+        }
+        if self.unreadable_pieces > 0 {
+            t += &format!(
+                "; {} chunk(s) ({}) could not be read again and were not compared",
+                self.unreadable_pieces,
+                size_text(self.unreadable_bytes)
+            );
+            if self.unreadable_unlisted_pieces > 0 {
+                t += &format!(
+                    " ({} chunk(s), {}, are not in the list of unreadable ranges: the backup could read them)",
+                    self.unreadable_unlisted_pieces,
+                    size_text(self.unreadable_unlisted_bytes)
+                );
+            } else {
+                t += " (all overlap ranges listed as unreadable when backing up)";
+            }
+        }
+        if self.overlap_pieces > 0 {
+            t += &format!(
+                "; {} chunk(s) ({}) differed from the source but overlap a range listed as unreadable when backing up, so the difference was not counted as a failure",
+                self.overlap_pieces,
+                size_text(self.overlap_bytes)
+            );
+        }
+        t + "."
+    }
+}
+
 /// Reads every piece again from its source and compares it with what the archive recorded for
-/// it. Every byte of every piece is compared; a piece stored as zeros on purpose has the zero
-/// source, so nothing outside the listed exclusions is ever skipped.
-fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unreadable: &[(u64, u64)], total: u64) -> Result<(), String> {
+/// it, and returns what was compared. A piece that differs fails the read-back unless it overlaps
+/// a range listed as unreadable; a piece that cannot be read again is not compared. Neither of
+/// those two is a failure, and neither is hidden: both are counted in the result. A piece stored
+/// as zeros on purpose has the zero source, so it is compared with zeros.
+fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unreadable: &[(u64, u64)], total: u64) -> Result<ReadBack, String> {
     let mut devs: HashMap<usize, Box<dyn Device>> = HashMap::new();
     let mut done = 0u64;
+    let mut seen = ReadBack::default();
     for (p, e) in pieces.iter().zip(idx.iter()) {
         if cancelled() {
             return Err("Cancelled during verification; the archive itself is complete.".into());
@@ -1150,24 +1246,40 @@ fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unre
         if !devs.contains_key(&p.source) {
             devs.insert(p.source, open(p.source)?);
         }
+        seen.pieces += 1;
+        seen.bytes += p.length;
+        let listed = unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l);
         let data = match devs[&p.source].read_vec(p.source_offset, p.length as usize) {
             Ok(d) => d,
             Err(_) => {
-                // Unreadable when backed up too: stored as zeros, listed.
+                // Not compared. Counted, so the result does not say that it was.
+                seen.unreadable_pieces += 1;
+                seen.unreadable_bytes += p.length;
+                if !listed {
+                    seen.unreadable_unlisted_pieces += 1;
+                    seen.unreadable_unlisted_bytes += p.length;
+                }
                 done += p.length;
                 continue;
             }
         };
         if blake3::hash(&data).as_bytes() != &e.prelude.hash {
-            let listed = unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l);
             if !listed {
                 return Err(format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset));
             }
+            seen.overlap_pieces += 1;
+            seen.overlap_bytes += p.length;
+        } else if p.source == capture::ZERO_SOURCE {
+            seen.zeroed_pieces += 1;
+            seen.zeroed_bytes += p.length;
+        } else {
+            seen.matched_pieces += 1;
+            seen.matched_bytes += p.length;
         }
         done += p.length;
         progress(done, total);
     }
-    Ok(())
+    Ok(seen)
 }
 
 #[tauri::command]
@@ -2468,6 +2580,115 @@ mod tests {
             source.data.lock().unwrap()[position] = before;
         }
         read_back(&index, &pieces, &open, &[], total).unwrap();
+    }
+
+    /// Like `readback_opener`, but a read that touches `broken` (offsets of the source) fails.
+    fn readback_opener_failing(source: &Arc<Memory>, broken: (u64, u64)) -> Opener {
+        struct Flaky(Arc<Memory>, (u64, u64));
+        impl Device for Flaky {
+            fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+                if o < self.1 .0 + self.1 .1 && self.1 .0 < o + b.len() as u64 {
+                    return Err(std::io::Error::other("unreadable"));
+                }
+                self.0.read_at(o, b)
+            }
+            fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::Error::other("read only"))
+            }
+            fn flush(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn sector(&self) -> u64 {
+                512
+            }
+        }
+        let source = source.clone();
+        Arc::new(move |i| {
+            if i == capture::ZERO_SOURCE {
+                Ok(Box::new(capture::ZeroDevice { length: u64::MAX, sector: 512 }) as Box<dyn Device>)
+            } else {
+                Ok(Box::new(Flaky(source.clone(), broken)) as Box<dyn Device>)
+            }
+        })
+    }
+
+    /// A read-back that compared everything says so, with what it compared; one that did not
+    /// never says that every chunk matched.
+    #[test]
+    fn a_complete_read_back_claims_every_chunk_matched_and_counts_them() {
+        const P: u64 = 64 * 1024;
+        let (source, pieces, index) = readback_fixture();
+        let open = readback_opener(&source);
+        let total = pieces.iter().map(|p| p.length).sum();
+        // With a stretch stored as zeros: two matched the source, one was compared with zeros.
+        let rb = read_back(&index, &pieces, &open, &[], total).unwrap();
+        assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.overlap_pieces), (3, 2, 1, 0, 0));
+        assert_eq!((rb.bytes, rb.matched_bytes, rb.zeroed_bytes), (3 * P, 2 * P, P));
+        assert!(rb.complete());
+        let t = rb.text();
+        assert!(t.starts_with("every chunk's content matched the source") && t.contains("except the listed exclusions") && t.contains("compared with zeros, not with the source"), "{t}");
+        assert!(!t.contains("NOT every chunk"), "{t}");
+        // Without one: every chunk matched, and nothing is excepted.
+        let (data_pieces, data_index): (Vec<_>, Vec<_>) = pieces.iter().zip(index.iter()).enumerate().filter(|(i, _)| *i != 1).map(|(_, (p, e))| (*p, *e)).unzip();
+        let rb = read_back(&data_index, &data_pieces, &open, &[], 2 * P).unwrap();
+        assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces), (2, 2, 0));
+        let t = rb.text();
+        assert!(t.starts_with("every chunk's content matched the source") && !t.contains("except") && !t.contains("NOT every chunk"), "{t}");
+        // The numbers go to the result as they are.
+        let j = json!(rb);
+        assert_eq!((j["pieces"].as_u64(), j["matched_pieces"].as_u64(), j["unreadable_pieces"].as_u64(), j["overlap_pieces"].as_u64()), (Some(2), Some(2), Some(0), Some(0)));
+    }
+
+    /// A piece that cannot be read again is not compared. That is still not a failure (read-back
+    /// behaves as it always did), but it is counted, split into the pieces that overlap a range
+    /// listed as unreadable when backing up and those that do not, and never called a match.
+    #[test]
+    fn a_chunk_that_cannot_be_read_again_is_counted_and_the_result_does_not_claim_it_matched() {
+        const P: u64 = 64 * 1024;
+        let (source, pieces, index) = readback_fixture();
+        let total = pieces.iter().map(|p| p.length).sum();
+        let open = readback_opener_failing(&source, (2 * P + 10, 20));
+        // Not in the list of unreadable ranges: the backup could read it, the read-back could not.
+        let rb = read_back(&index, &pieces, &open, &[], total).unwrap();
+        assert_eq!((rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (1, 1, 1, 1, 0));
+        assert_eq!((rb.unreadable_bytes, rb.unreadable_unlisted_bytes), (P, P));
+        assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces, rb.pieces);
+        assert!(!rb.complete());
+        let t = rb.text();
+        assert!(t.starts_with("NOT every chunk was compared") && t.contains("1 chunk(s)") && t.contains("could not be read again") && t.contains("not in the list of unreadable ranges"), "{t}");
+        assert!(!t.contains("every chunk's content matched"), "{t}");
+        // Listed as unreadable when backing up: the same count, but not "unlisted".
+        let rb = read_back(&index, &pieces, &open, &[(2 * P + 10, 20)], total).unwrap();
+        assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.unreadable_unlisted_bytes), (1, 0, 0));
+        let t = rb.text();
+        assert!(t.starts_with("NOT every chunk was compared") && t.contains("all overlap ranges listed as unreadable") && !t.contains("not in the list"), "{t}");
+        assert_eq!(json!(rb)["unreadable_pieces"].as_u64(), Some(1));
+    }
+
+    /// A piece that differs but overlaps a range listed as unreadable is not failed, as before; it
+    /// is counted apart from the unreadable ones, and the result does not claim a match. A piece
+    /// that differs anywhere else still fails.
+    #[test]
+    fn a_chunk_that_differs_over_a_listed_unreadable_range_is_counted_and_not_called_a_match() {
+        const P: u64 = 64 * 1024;
+        let (source, pieces, index) = readback_fixture();
+        let open = readback_opener(&source);
+        let total = pieces.iter().map(|p| p.length).sum();
+        source.data.lock().unwrap()[1000] ^= 0x40; // inside piece 0
+        // Unlisted: still an error, as before.
+        assert!(read_back(&index, &pieces, &open, &[], total).unwrap_err().contains("byte 0 "));
+        // Listed (the range lies elsewhere in the same piece): not an error, and counted.
+        let rb = read_back(&index, &pieces, &open, &[(30_000, 100)], total).unwrap();
+        assert_eq!((rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.overlap_pieces, rb.overlap_bytes), (1, 1, 0, 1, P));
+        assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces, rb.pieces);
+        assert!(!rb.complete());
+        let t = rb.text();
+        assert!(t.starts_with("NOT every chunk was compared") && t.contains("differed from the source but overlap a range listed as unreadable"), "{t}");
+        assert!(!t.contains("every chunk's content matched") && !t.contains("could not be read again"), "{t}");
+        assert_eq!(json!(rb)["overlap_pieces"].as_u64(), Some(1));
     }
 
     #[test]
