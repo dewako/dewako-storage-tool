@@ -268,13 +268,12 @@ VSS is refused ([WINPE.md](WINPE.md)).
 
 **Limits of read-back.** It compares each piece by its hash, so it is not a proof that every byte
 was compared in every case: a piece that overlaps a range that could not be read when backing up
-is not failed when it differs, a piece that cannot be read again is counted as verified and not
-listed, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
+is not failed when it differs, a piece that cannot be read again is not compared and does not fail
+the backup, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
 the source, and the second read may come from the system's cache. The result counts each of these
 cases (`verification.readback_coverage`) and says that every chunk matched only when every chunk
-was compared. In a **file** backup the unreadable ranges do not identify their file, so after one
-unreadable sector a difference in another file may also pass; the result counts it and says the
-difference may be real. Details:
+was compared. In a file backup a range that could not be read excuses only the file it is in.
+Details:
 [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".

@@ -161,7 +161,9 @@ any chunk directly.
 ### Results (JSON)
 
 Finished time, bytes read and stored, chunk counts (zero, raw, compressed), unreadable
-ranges (stored as zeros and listed), number of sessions (more than one when the backup
+ranges (stored as zeros and listed; a file archive also has `unreadable_files`, each range with
+its file's number and its place in that file, optional and written only when there are some),
+number of sessions (more than one when the backup
 was continued after an interruption), timings per stage, CPU and peak memory, and the
 consistency of each volume.
 
@@ -192,7 +194,7 @@ consistency of each volume.
 |---|---|---|
 | Structure | header hash, part headers, every record header CRC and payload hash, sequence, records root, trailer | no (MACs checked when unlocked) |
 | Every chunk | structure, plus every chunk opened (authenticated), decompressed, and its BLAKE3 compared with the prelude | yes, if encrypted |
-| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared by hash; not for a piece that overlaps an unreadable range (in a file backup the ranges do not identify the file), a piece that cannot be read again, or a stretch stored as zeros on purpose (see the limits in `BACKUP.md`) | yes |
+| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared by hash; not for a piece that overlaps an unreadable range of its own disk or file, a piece that cannot be read again, or a stretch stored as zeros on purpose (see the limits in `BACKUP.md`) | yes |
 | Restore test | restored into a disposable virtual disk, partition table and file systems validated, then deleted | yes |
 
 No level claims that a restored system will boot.
