@@ -1270,15 +1270,28 @@ pub(crate) fn disposable(model: &str, size: u64, system: bool) -> Result<(), Str
     Ok(())
 }
 
+/// The disk's own model as Windows reported it, from a layout entry. Never the name shown on
+/// screens, which a person may have changed: those are in "model". Empty if the entry has none,
+/// so a decision that depends on it fails closed.
+pub(crate) fn windows_model(disk: &Value) -> &str {
+    disk["windows_model"].as_str().unwrap_or("")
+}
+
 /// Panics, before anything is written, unless disk `number` may be erased by a test.
 #[cfg(all(test, windows))]
 pub(crate) fn require_disposable(number: u64) {
     let layout = layout();
     let disk = layout.as_array().and_then(|a| a.iter().find(|d| d["number"].as_u64() == Some(number)))
         .unwrap_or_else(|| panic!("refusing: there is no disk {number}"));
-    if let Err(why) = disposable(disk["model"].as_str().unwrap_or(""), disk["size"].as_u64().unwrap_or(0), disk["system"].as_bool().unwrap_or(true)) {
+    if let Err(why) = disposable_entry(disk) {
         panic!("refusing to erase disk {number}: {why}");
     }
+}
+
+/// `disposable` for one layout entry: its Windows model, never the name shown on screens.
+#[cfg(test)]
+pub(crate) fn disposable_entry(disk: &Value) -> Result<(), String> {
+    disposable(windows_model(disk), disk["size"].as_u64().unwrap_or(0), disk["system"].as_bool().unwrap_or(true))
 }
 
 /// The disk number in `variable`, checked.
@@ -1403,7 +1416,7 @@ pub fn layout() -> Value {
 
     let list = scan.disks.iter().map(|(number, facts)| {
         let Some(f) = facts else {
-            return json!({"number": number, "id": "", "model": "Not responding", "size": 0, "style": "",
+            return json!({"number": number, "id": "", "model": "Not responding", "windows_model": "", "size": 0, "style": "",
                 "sector": 0, "system": false, "readonly": true, "responding": false,
                 "largest_free": 0, "free": [], "partitions": []});
         };
@@ -1441,6 +1454,10 @@ pub fn layout() -> Value {
             "size": f.size, "style": f.style, "sector": f.sector, "system": system,
             "readonly": shown_readonly(f), "responding": true, "slow": f.slow,
             "unprotected": crate::environment::is_winpe() && unprotected(f),
+            // What the disk calls itself, as Windows read it. "model" is what screens show and may
+            // be a name a person gave the drive; anything that decides what may be written, or
+            // records what a disk was, reads this field and never "model".
+            "windows_model": f.model,
             // What an allowance to write is given to; empty if the device cannot be told.
             "instance": f.identity.clone().unwrap_or_default(),
             "largest_free": free.iter().map(|r| r.1).max().unwrap_or(0),
@@ -1834,13 +1851,51 @@ mod tests {
         }
     }
 
+    /// A name a person gave a drive can say anything, and so can the name a screen shows: the
+    /// rule reads the model Windows reported, and a layout entry without one is refused.
+    #[test]
+    fn the_erase_rule_reads_the_windows_model_never_the_shown_name() {
+        let gb = 1u64 << 30;
+        let entry = |shown: &str, windows: Option<&str>| {
+            let mut d = serde_json::json!({"number": 7, "model": shown, "size": 2 * gb, "system": false});
+            if let Some(w) = windows {
+                d["windows_model"] = serde_json::json!(w);
+            }
+            d
+        };
+        // A physical drive nicknamed like a virtual disk is refused.
+        assert!(super::disposable_entry(&entry("Msft Virtual Disk", Some("Samsung SSD 990 PRO"))).is_err());
+        // A virtual disk nicknamed anything is accepted: only the Windows model counts.
+        assert!(super::disposable_entry(&entry("My backup drive", Some("Msft Virtual Disk"))).is_ok());
+        // No Windows model in the entry: refused, whatever the shown name says.
+        assert!(super::disposable_entry(&entry("Msft Virtual Disk", None)).is_err());
+        assert_eq!(super::windows_model(&entry("Msft Virtual Disk", None)), "");
+        assert_eq!(super::windows_model(&entry("x", Some("Samsung SSD 990 PRO"))), "Samsung SSD 990 PRO");
+    }
+
+    /// Reads only: every disk the layout lists carries the model Windows reported.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn every_listed_disk_carries_its_windows_model() {
+        let layout = super::layout();
+        let disks = layout.as_array().unwrap();
+        assert!(!disks.is_empty());
+        for d in disks {
+            assert!(d["windows_model"].is_string(), "disk {} has no windows_model", d["number"]);
+            if d["responding"] == true {
+                assert!(!super::windows_model(d).trim().is_empty(), "disk {} answers but reports no model", d["number"]);
+            }
+        }
+    }
+
     /// Reads only: says which of the machine's disks a destructive test would accept.
     #[cfg(windows)]
     #[test]
     #[ignore]
     fn print_disposable() {
         for d in super::layout().as_array().unwrap() {
-            let (model, size) = (d["model"].as_str().unwrap_or(""), d["size"].as_u64().unwrap_or(0));
+            let (model, size) = (super::windows_model(d), d["size"].as_u64().unwrap_or(0));
             let verdict = super::disposable(model, size, d["system"].as_bool().unwrap_or(true));
             println!("disk {} {} {} GB: {}", d["number"], model, size >> 30, verdict.map_or_else(|e| format!("refused, {e}"), |_| "ACCEPTED".into()));
         }

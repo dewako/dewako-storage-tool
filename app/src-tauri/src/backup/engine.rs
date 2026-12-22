@@ -450,13 +450,19 @@ pub struct Prepared {
     pub locks: Vec<File>,
 }
 
+/// The model recorded in an archive for its source disk: what Windows reported, never the name
+/// shown on screens (which a person may have changed).
+fn source_model(disk: &Value) -> String {
+    crate::disks::windows_model(disk).to_string()
+}
+
 fn source_disk(n: u32, disk: &Value, dev: &dyn Device, t: &table::Table) -> SourceDisk {
     let list = crate::disks::list();
     let l = list.as_array().into_iter().flatten().find(|x| x["number"].as_u64() == Some(u64::from(n))).cloned().unwrap_or(Value::Null);
     let bus = l["bus"].as_str().unwrap_or("").to_string();
     SourceDisk {
         number: n,
-        model: disk["model"].as_str().unwrap_or("").to_string(),
+        model: source_model(disk),
         vendor: String::new(),
         serial: l["serial"].as_str().unwrap_or("").to_string(),
         size: dev.len(),
@@ -2262,7 +2268,7 @@ fn sample_data(disk: Option<u32>) -> (Vec<u8>, Vec<Bench>, String) {
             let s = t.elapsed().as_secs_f64();
             if got > 0 {
                 buf.truncate(got);
-                let virt = layout_disk(n).map(|d| d["model"].as_str().unwrap_or("").contains("Virtual Disk")).unwrap_or(false);
+                let virt = layout_disk(n).map(|d| crate::disks::windows_model(&d).contains("Virtual Disk")).unwrap_or(false);
                 let mut note = format!("{} MiB from the middle of the first 4 GiB; read only", got >> 20);
                 if virt {
                     note.push_str("; a virtual disk, so reads may come from the host's file cache");
@@ -2437,6 +2443,15 @@ mod tests {
         })
     }
 
+    /// The model an archive records for its source is what Windows reported, not a name shown on screens.
+    #[test]
+    fn an_archive_records_the_windows_model_of_its_source_never_a_nickname() {
+        let disk = json!({"number": 3, "model": "Travel drive", "windows_model": "JMS 578"});
+        assert_eq!(source_model(&disk), "JMS 578");
+        // An entry that does not carry it records nothing rather than the shown name.
+        assert_eq!(source_model(&json!({"number": 3, "model": "Travel drive"})), "");
+    }
+
     #[test]
     fn read_back_passes_when_only_the_zeroed_stretch_differs_and_fails_on_any_other_byte() {
         let (source, pieces, index) = readback_fixture();
@@ -2522,7 +2537,7 @@ mod tests {
     /// Only ever a virtual disk.
     fn virtual_disk(n: u32) -> Value {
         let d = layout_disk(n).unwrap();
-        assert!(d["model"].as_str().unwrap_or("").contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", d["model"]);
+        assert!(crate::disks::windows_model(&d).contains("Virtual Disk"), "refusing to run on {}: only a virtual disk may be used", crate::disks::windows_model(&d));
         d
     }
 
