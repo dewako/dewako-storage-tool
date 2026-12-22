@@ -322,6 +322,27 @@ fn step() {
             disks().iter().for_each(show);
         }
         "list" => disks().iter().for_each(show),
+        // Before real_offline_copy: the copy of a disk must have arrived offline, as a duplicate of its
+        // original. Says so, or fails saying why; then allows writing to the copy only, as the Allow
+        // writing button does (a duplicate stays offline), and records the two numbers for the test.
+        "offline-prep" => {
+            let found: Vec<Value> = all_of_size();
+            found.iter().for_each(show);
+            // Both disks of the pair report each other; the one kept offline is the copy.
+            let copy: Vec<&Value> = found.iter().filter(|d| !d["duplicate_of"].is_null() && d["offline"] == true).collect();
+            assert_eq!(copy.len(), 1, "PRECONDITION NOT MET: expected exactly one offline disk reported as a duplicate of another");
+            let (c, o) = (number(copy[0]), copy[0]["duplicate_of"].as_u64().unwrap() as u32);
+            println!("PRECONDITION copy=disk {c} duplicate_of={o} offline={} readonly={} ; original=disk {o} offline={}", copy[0]["offline"], copy[0]["readonly"],
+                found.iter().find(|d| number(d) == o).map(|d| d["offline"].to_string()).unwrap_or_default());
+            assert_eq!(copy[0]["offline"], true, "PRECONDITION NOT MET: the copy arrived online, so the test cannot start");
+            let result = crate::disks::allow_writing(c, copy[0]["instance"].as_str().unwrap_or(""));
+            println!("allow_writing(copy): {result:?}");
+            std::thread::sleep(Duration::from_secs(3));
+            disks().iter().for_each(show);
+            let after = disks().into_iter().find(|d| number(d) == c).expect("the copy");
+            assert_eq!(after["offline"], true, "allowing writing must leave the duplicate offline");
+            std::fs::write(r"x:\gr\nums.cmd", format!("set P={c}\r\nset T={o}\r\n")).expect("write the numbers");
+        }
         // What Windows answers for every disk, query by query.
         "probe" => crate::disks::probe(),
         "hash" => println!("hash {}", hash(number(&disk()))),
