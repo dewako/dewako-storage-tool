@@ -3,6 +3,7 @@ import PixelBar from "./PixelBar";
 // backup engine's commands, the job panel that shows a running job's real progress,
 // and small formatting helpers.
 import { useEffect, useRef, useState } from "react";
+import { setBusy } from "./busy";
 import { invoke } from "@tauri-apps/api/core";
 
 export type Partition = {
@@ -140,6 +141,11 @@ export function useJob(onEnd?: (j: Job) => void) {
 
 /** A running or finished job: stage, a bar from real byte counts, the log, Cancel. */
 export function JobPanel({ job, kinds }: { job: Job | null; kinds: string[] }) {
+  const mine = !!job && kinds.includes(job.kind) && job.running;
+  useEffect(() => {
+    setBusy(`job:${kinds.join(",")}`, mine);
+    return () => setBusy(`job:${kinds.join(",")}`, false);
+  }, [mine]);
   if (!job || !kinds.includes(job.kind)) return null;
   const pct = job.total > 0 ? Math.min(100, (job.done / job.total) * 100) : null;
   return (

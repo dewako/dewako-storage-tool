@@ -13,7 +13,11 @@ import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { identity, useIdentity } from "./identity";
 import { Alert, findAlerts, Limits, newAlerts } from "./alerts";
-import { historySpacing, inQuietHours, pruneHistory, readSettings, Settings } from "./settings";
+import { currentSettings, exportBundle, historySpacing, importBundle, inQuietHours, keepLog, pruneHistory, readSettings, reminderDue, Settings } from "./settings";
+import { driveKey, DriveOptions, readDriveOptions, withOption } from "./driveOptions";
+import { busyCount, onBusy } from "./busy";
+import { listen } from "@tauri-apps/api/event";
+import { open as openFile } from "@tauri-apps/plugin-dialog";
 import SettingsScreen from "./SettingsScreen";
 import Recovery from "./Recovery";
 import { HexView, SurfaceMap } from "./Imaging";
@@ -107,15 +111,27 @@ async function notify(title: string, body: string) {
 }
 
 /** Records and announces problems that were not active at the last reading. */
-function raiseAlerts(d: Drive, s: Smart, limits: Limits, popups: boolean) {
+function raiseAlerts(d: Drive, s: Smart, settings: Settings, popups: boolean) {
   const key = `alerts:${d.serial || d.name}`;
-  const current = alertsFor(d, s, limits);
+  const current = alertsFor(d, s, settings);
   const fresh = newAlerts(current, stored<string[]>(key, []));
   localStorage.setItem(key, JSON.stringify(current.map((a) => a.key)));
-  if (!fresh.length) return;
-  const entries = fresh.map((a) => ({ ...a, t: Date.now(), drive: d.name }));
-  localStorage.setItem("alertLog", JSON.stringify([...entries, ...stored<LogEntry[]>("alertLog", [])].slice(0, 100)));
-  if (popups) fresh.forEach((a) => notify(d.name, a.text).catch(console.error));
+  // A problem that is still there is announced again after the hours chosen in Settings.
+  const now = Date.now();
+  const noted = stored<Record<string, number>>(`${key}:announced`, {});
+  const due = current.filter((a) => !fresh.includes(a) && reminderDue(noted[a.key], settings.remindHours, now));
+  const announced: Record<string, number> = {};
+  for (const a of current) if (noted[a.key] !== undefined) announced[a.key] = noted[a.key];
+  for (const a of [...fresh, ...due]) announced[a.key] = now;
+  localStorage.setItem(`${key}:announced`, JSON.stringify(announced));
+  if (fresh.length) {
+    const entries = fresh.map((a) => ({ ...a, t: now, drive: d.name }));
+    localStorage.setItem("alertLog", JSON.stringify(keepLog([...entries, ...stored<LogEntry[]>("alertLog", [])], settings.alertLogDays, now)));
+  }
+  if (popups) {
+    fresh.forEach((a) => notify(d.name, a.text).catch(console.error));
+    due.forEach((a) => notify(d.name, `Still active: ${a.text}`).catch(console.error));
+  }
 }
 
 function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Reading; onChange: () => void }) {
@@ -190,8 +206,8 @@ function TestHistory({ reading }: { reading?: Reading }) {
   );
 }
 
-function Alerts({ active }: { active: { drive: string; alert: Alert }[] }) {
-  const log = stored<LogEntry[]>("alertLog", []);
+function Alerts({ active, logDays }: { active: { drive: string; alert: Alert }[]; logDays: number }) {
+  const log = keepLog(stored<LogEntry[]>("alertLog", []), logDays);
   const mark = (a: Alert) => (
     <b style={{ color: a.level === "crit" ? "var(--crit)" : "var(--warn)" }}>
       {a.level === "crit" ? "✕ Critical" : "! Warning"}
@@ -529,7 +545,13 @@ export default function App() {
   const [drives, setDrives] = useState<Drive[]>([]);
   const [readings, setReadings] = useState<Record<number, Reading>>({});
   const [selected, setSelected] = useState(0);
-  const [tab, setTab] = useState(0);
+  const [tab, setTab] = useState(() => {
+    const last = stored<number>("lastTab", 0);
+    return currentSettings().reopenLast && Number.isInteger(last) && last >= 0 && last < TABS.length ? last : 0;
+  });
+  const [driveOpts, setDriveOpts] = useState<DriveOptions>(() => readDriveOptions(stored<unknown>("driveOptions", {})));
+  const driveOptsRef = useRef(driveOpts);
+  driveOptsRef.current = driveOpts;
   const ident = useIdentity();
   const [about, setAbout] = useState(false);
   const [restoreArchive, setRestoreArchive] = useState("");
@@ -611,7 +633,7 @@ export default function App() {
         }
         const c = result.smart?.temperature;
         const own = named(d, result.smart);
-        if (result.smart) {
+        if (result.smart && !driveOptsRef.current[driveKey(own)]?.mute) {
           const s = settingsRef.current;
           raiseAlerts(own, result.smart, s, s.popups && !inQuietHours(s, new Date().getHours()));
         }
@@ -708,10 +730,49 @@ export default function App() {
     document.documentElement.dataset.motion = settings.reduceMotion ? "reduced" : "full";
   }, [settings.reduceMotion]);
 
-  const shown = drives.map((d) => named(d, readings[d.id]?.smart));
+  const everyDrive = drives.map((d) => named(d, readings[d.id]?.smart));
+  // The user's own names and choices to hide a drive or silence its alerts, from Settings.
+  const called = (d: Drive) => driveOpts[driveKey(d)]?.nickname || d.name;
+  const shown = everyDrive.filter((d) => !driveOpts[driveKey(d)]?.hidden).map((d) => ({ ...d, name: called(d) }));
   const drive = shown.find((d) => d.id === selected) ?? shown[0];
-  const active = shown.flatMap((d) =>
-    alertsFor(d, readings[d.id]?.smart, settings).map((alert) => ({ drive: d.name, alert })));
+  const active = everyDrive.filter((d) => !driveOpts[driveKey(d)]?.mute).flatMap((d) =>
+    alertsFor(d, readings[d.id]?.smart, settings).map((alert) => ({ drive: called(d), alert })));
+
+  useEffect(() => {
+    // Every screen then shows the name chosen here, not only the drive strip.
+    everyDrive.forEach((d) => invoke("set_nickname", { id: d.id, name: driveOpts[driveKey(d)]?.nickname ?? "" }).catch(() => {}));
+    window.dispatchEvent(new Event("drives-changed"));
+  }, [driveOpts, everyDrive.map((d) => `${d.id}:${driveKey(d)}`).join("|")]);
+
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !everyDrive.length) return;
+    restored.current = true;
+    const last = everyDrive.find((d) => driveKey(d) === stored<string>("lastDrive", ""));
+    if (settings.reopenLast && last) setSelected(last.id);
+  }, [everyDrive.length]);
+  useEffect(() => { localStorage.setItem("lastTab", JSON.stringify(tab)); }, [tab]);
+  useEffect(() => { if (drive) localStorage.setItem("lastDrive", JSON.stringify(driveKey(drive))); }, [drive?.id]);
+
+  // While a backup, restore or clone runs: Windows stays awake, and closing the window asks first.
+  useEffect(() => {
+    const apply = (n: number) => {
+      invoke("keep_awake", { on: n > 0 && settingsRef.current.keepAwake }).catch(() => {});
+      invoke("hold_close", { on: n > 0 && settingsRef.current.confirmQuit }).catch(() => {});
+    };
+    const off = onBusy(apply);
+    const held = listen("close-held", () => {
+      if (window.confirm("A backup, restore or clone is still running. Closing now stops it and may leave a partly written result.\n\nClose the app anyway?")) {
+        invoke("quit_app").catch(() => {});
+      }
+    });
+    return () => { off(); held.then((f) => f()).catch(() => {}); };
+  }, []);
+  useEffect(() => {
+    const n = busyCount();
+    invoke("keep_awake", { on: n > 0 && settings.keepAwake }).catch(() => {});
+    invoke("hold_close", { on: n > 0 && settings.confirmQuit }).catch(() => {});
+  }, [settings.keepAwake, settings.confirmQuit]);
 
   return (
     <div className={tab >= 9 ? "shell still" : "shell"}>
@@ -820,9 +881,31 @@ export default function App() {
               {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
               {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
               {tab === 3 && <TestHistory reading={readings[drive.id]} />}
-              {tab === 4 && <Alerts active={active} />}
+              {tab === 4 && <Alerts active={active} logDays={settings.alertLogDays} />}
               {tab === 13 && (
                 <SettingsScreen settings={settings} onChange={saveSettings} theme={theme} onTheme={setTheme}
+                  drives={everyDrive.map((d) => ({ id: d.id, name: d.name, serial: d.serial, adapter: (d as Drive & { adapter?: string }).adapter, bus: d.bus }))} options={driveOpts}
+                  onOption={(key, patch) => {
+                    const next = withOption(driveOpts, key, patch);
+                    localStorage.setItem("driveOptions", JSON.stringify(next));
+                    setDriveOpts(next);
+                  }}
+                  onExport={async () => {
+                    const path = await save({ title: "Export settings", defaultPath: "Dewako settings.json", filters: [{ name: "JSON", extensions: ["json"] }] });
+                    if (path) await invoke("save_text_file", { path, text: exportBundle(settings, driveOpts, theme) });
+                    return path ? `Saved to ${path}.` : "";
+                  }}
+                  onImport={async () => {
+                    const path = await openFile({ title: "Import settings", filters: [{ name: "JSON", extensions: ["json"] }] });
+                    if (typeof path !== "string") return "";
+                    const got = importBundle(await invoke<string>("read_text_file", { path }));
+                    if (!got) throw new Error("That file is not a Dewako settings export.");
+                    saveSettings(got.settings);
+                    localStorage.setItem("driveOptions", JSON.stringify(got.drives));
+                    setDriveOpts(got.drives);
+                    setTheme(got.theme);
+                    return "Settings imported.";
+                  }}
                   onTest={() => notify("Dewako Storage Suite", "Test notification")}
                   dataFolder={ident?.data_dir.Ok ?? ""} />
               )}

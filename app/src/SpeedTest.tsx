@@ -1,5 +1,6 @@
 import PixelBar from "./PixelBar";
 import { useEffect, useRef, useState } from "react";
+import { currentSettings } from "./settings";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -140,9 +141,9 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
   const lettered = drive.volumes.filter((v) => v.letter);
   const [target, setTarget] = useState(() => [...lettered].sort((a, b) => b.free - a.free)[0]?.letter ?? RAW);
   const [sizeMb, setSizeMb] = useState(1024);
-  const [seconds, setSeconds] = useState(5);
-  const [writes, setWrites] = useState(true);
-  const [profile, setProfile] = useState(false);
+  const [seconds, setSeconds] = useState(() => currentSettings().speedSeconds);
+  const [writes, setWrites] = useState(() => currentSettings().speedWrites);
+  const [profile, setProfile] = useState(() => currentSettings().speedAcross);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [saved, setSaved] = useState<Saved | null>(() => loadSaved(drive));
   const [pick, setPick] = useState<Result | null>(null);

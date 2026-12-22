@@ -6,6 +6,7 @@ import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
 import { Warning, clock, useElapsed } from "./backupShared";
 import { currentSettings } from "./settings";
+import { setBusy } from "./busy";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
 type Drive = { id: number; name: string; size: number };
@@ -157,6 +158,10 @@ export function CloneDrive({ drive }: { drive: Drive }) {
   const imageSeconds = useElapsed(!!image?.running);
   const [fromText, toText] = (progress?.title ?? "").split(" → ");
   const busy = !!(progress?.running || image?.running);
+  useEffect(() => {
+    setBusy("clone", busy);
+    return () => setBusy("clone", false);
+  }, [busy]);
   const nameOf = (n: number) => disks.find((d) => d.number === n)?.model ?? "";
 
   return (

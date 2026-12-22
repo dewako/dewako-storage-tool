@@ -934,15 +934,36 @@ pub fn set_own_name(number: u32, model: &str) {
 
 /// Disks that are gone take their names with them: the number may be reused by another drive.
 pub fn keep_own_names(present: impl Fn(u32) -> bool) {
-    if let Ok(mut names) = OWN_NAMES.lock() {
-        if let Some(names) = names.as_mut() {
-            names.retain(|n, _| present(*n));
+    for list in [&OWN_NAMES, &NICKNAMES] {
+        if let Ok(mut names) = list.lock() {
+            if let Some(names) = names.as_mut() {
+                names.retain(|n, _| present(*n));
+            }
+        }
+    }
+}
+
+/// Names the user gave drives in Settings. They win over the drive's own name on every screen.
+static NICKNAMES: Mutex<Option<HashMap<u32, String>>> = Mutex::new(None);
+
+/// Sets or, with an empty name, clears the user's name for a disk number.
+pub fn set_nickname(number: u32, name: &str) {
+    if let Ok(mut names) = NICKNAMES.lock() {
+        let names = names.get_or_insert_with(HashMap::new);
+        let name = name.trim();
+        if name.is_empty() {
+            names.remove(&number);
+        } else {
+            names.insert(number, name.chars().take(80).collect());
         }
     }
 }
 
 fn shown_model(number: u32, windows_name: &str) -> String {
-    OWN_NAMES.lock().ok().and_then(|names| names.as_ref()?.get(&number).cloned()).unwrap_or_else(|| windows_name.to_string())
+    let nickname = NICKNAMES.lock().ok().and_then(|names| names.as_ref()?.get(&number).cloned());
+    nickname
+        .or_else(|| OWN_NAMES.lock().ok().and_then(|names| names.as_ref()?.get(&number).cloned()))
+        .unwrap_or_else(|| windows_name.to_string())
 }
 
 /// Lists the disks for the Clone tab.
@@ -1165,6 +1186,11 @@ mod tests {
         assert_eq!(shown_model(31, "JMS 578"), "JMS 578");
         set_own_name(31, " ST2000LM007-1R8174 ");
         assert_eq!(shown_model(31, "JMS 578"), "ST2000LM007-1R8174");
+        set_nickname(31, "Travel drive");
+        assert_eq!(shown_model(31, "JMS 578"), "Travel drive");
+        set_nickname(31, " ");
+        assert_eq!(shown_model(31, "JMS 578"), "ST2000LM007-1R8174");
+        set_nickname(31, "Travel drive");
         keep_own_names(|n| n != 31);
         assert_eq!(shown_model(31, "JMS 578"), "JMS 578");
     }

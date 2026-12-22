@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ALERT_KINDS, DEFAULT_SETTINGS, Settings } from "./settings";
+import { driveKey, DriveOption, DriveOptions } from "./driveOptions";
 
 const POLL: [number, string][] = [[30, "30 seconds"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [0, "Only when I press Refresh"]];
 const SPLITS = [0, 650, 4000, 25000];
@@ -8,8 +9,15 @@ const hours = Array.from({ length: 24 }, (_, h) => h);
 const at = (h: number) => `${String(h).padStart(2, "0")}:00`;
 
 /** Settings that apply while the app is open. They are kept on this computer. */
-export default function SettingsScreen({ settings, onChange, theme, onTheme, onTest, dataFolder }: {
+type Listed = { id: number; name: string; serial: string; adapter?: string; bus: string };
+
+export default function SettingsScreen({ settings, onChange, theme, onTheme, onTest, dataFolder, drives, options, onOption, onExport, onImport }: {
   settings: Settings;
+  drives: Listed[];
+  options: DriveOptions;
+  onOption: (key: string, patch: Partial<DriveOption>) => void;
+  onExport: () => Promise<string>;
+  onImport: () => Promise<string>;
   onChange: (s: Settings) => void;
   theme: string;
   onTheme: (t: string) => void;
@@ -28,7 +36,7 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
         }} />
     </label>
   );
-  const check = (label: string, key: "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
+  const check = (label: string, key: "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "reopenLast" | "confirmQuit" | "keepAwake" | "speedWrites" | "speedAcross" | "backupBackground" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
     <label className="check">
       <input type="checkbox" checked={settings[key]} onChange={(e) => set({ [key]: e.currentTarget.checked })} />
       {label}
@@ -82,6 +90,20 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
           </div>
         )}
         <div className="row">
+          <label>Announce a problem again after
+            <select value={settings.remindHours} onChange={(e) => set({ remindHours: Number(e.currentTarget.value) })}>
+              <option value={0}>Never: once is enough</option>
+              {[1, 6, 12, 24, 72].map((h) => <option key={h} value={h}>{h === 1 ? "1 hour" : `${h} hours`}</option>)}
+            </select>
+          </label>
+          <label>Keep the alert history for
+            <select value={settings.alertLogDays} onChange={(e) => set({ alertLogDays: Number(e.currentTarget.value) })}>
+              <option value={0}>The latest 100 alerts</option>
+              {[7, 30, 90, 365].map((d) => <option key={d} value={d}>{d} days</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="row">
           <button onClick={() => onTest().then(() => setMessage("Sent. If nothing appeared, check Windows notification settings.")).catch((e) => setMessage(String(e)))}>
             Send test notification
           </button>
@@ -112,6 +134,58 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
           Some USB adapters reset the drive when they are sent a command they do not know. With the first option off,
           a USB drive is read only when you press read on the Overview tab. A new reading interval applies at once.
         </small>
+      </div>
+
+      <div className="card">
+        <h2>Drives</h2>
+        {drives.length ? (
+          <table>
+            <thead><tr><th>Drive</th><th>Your name for it</th><th>Hide it</th><th>No alerts</th></tr></thead>
+            <tbody>
+              {drives.map((d) => {
+                const key = driveKey(d);
+                const o = options[key] ?? {};
+                return (
+                  <tr key={d.id}>
+                    <td>{d.adapter ? `${d.name} (${d.bus})` : `${d.name}${d.bus ? ` (${d.bus})` : ""}`}</td>
+                    <td><input type="text" maxLength={80} value={o.nickname ?? ""} placeholder="Its own name"
+                      aria-label={`Name for ${d.name}`} onChange={(e) => onOption(key, { nickname: e.currentTarget.value })} /></td>
+                    <td><input type="checkbox" checked={!!o.hidden} aria-label={`Hide ${d.name}`} onChange={(e) => onOption(key, { hidden: e.currentTarget.checked })} /></td>
+                    <td><input type="checkbox" checked={!!o.mute} aria-label={`Mute alerts for ${d.name}`} onChange={(e) => onOption(key, { mute: e.currentTarget.checked })} /></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : <small>No drives are connected.</small>}
+        <small>
+          Choices are kept by serial number, so they follow the drive. A name chosen here is shown on every screen.
+          A hidden drive is left out of the drive strip, not from the lists of disks on Partitions, Backup, Clone and Restore.
+        </small>
+      </div>
+
+      <div className="card">
+        <h2>Starting and closing</h2>
+        <div className="column">
+          {check("Open on the tab and drive I used last", "reopenLast")}
+          {check("Ask before closing the app while a backup, restore or clone is running", "confirmQuit")}
+          {check("Keep Windows awake while one of them is running", "keepAwake")}
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Speed test defaults</h2>
+        <div className="row">
+          <label>Each test lasts
+            <select value={settings.speedSeconds} onChange={(e) => set({ speedSeconds: Number(e.currentTarget.value) })}>
+              {[2, 5, 10, 20, 30].map((s) => <option key={s} value={s}>{s} seconds</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="column">
+          {check("Include write tests (they use a temporary hidden file)", "speedWrites")}
+          {check("Read across the whole drive", "speedAcross")}
+        </div>
       </div>
 
       <div className="card">
@@ -181,7 +255,16 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
             if (typeof folder === "string") set({ backupFolder: folder });
           }}>Browse…</button>
         </div>
+        <div className="row">
+          <label>Worker threads
+            <select value={settings.backupWorkers} onChange={(e) => set({ backupWorkers: Number(e.currentTarget.value) })}>
+              <option value={0}>Let the app choose</option>
+              {[1, 2, 4, 8, 16].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+        </div>
         <div className="column">
+          {check("Run backups at low priority, so the PC stays usable", "backupBackground")}
           {check("Encrypt new backups", "backupEncrypt")}
           {check("Verify after restoring, ticked at the start", "verifyRestore")}
           {check("Verify after cloning, ticked at the start", "verifyClone")}
@@ -192,6 +275,10 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
       <div className="card">
         <h2>This computer</h2>
         <small>Logs and journals: {dataFolder || "not chosen"}</small>
+        <div className="row">
+          <button type="button" onClick={() => onExport().then((m) => setMessage(m)).catch((e) => setMessage(String(e?.message ?? e)))}>Export settings…</button>
+          <button type="button" onClick={() => onImport().then((m) => m && setMessage(m)).catch((e) => setMessage(String(e?.message ?? e)))}>Import settings…</button>
+        </div>
         <div className="row">
           <button onClick={() => { if (confirm("Put every setting back to its default?")) { onChange({ ...DEFAULT_SETTINGS }); onTheme("system"); } }}>
             Reset all settings

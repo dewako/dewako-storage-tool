@@ -49,7 +49,7 @@ export function defaultName(d: Date): string {
 }
 
 /** What the Settings tab lets a new backup start with. */
-export type BackupPrefs = Partial<Pick<Config, "compression" | "verify" | "splitMb" | "encrypt" | "folder">>;
+export type BackupPrefs = Partial<Pick<Config, "compression" | "verify" | "splitMb" | "encrypt" | "folder" | "perfMode" | "custom">>;
 
 export function defaults(today: Date, prefs: BackupPrefs = {}): Config {
   return {

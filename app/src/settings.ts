@@ -1,5 +1,6 @@
 import { DEFAULT_LIMITS, type Limits } from "./alerts.ts";
-import type { CompressionChoice, VerifyLevel } from "./backupPlan.ts";
+import type { BackupPrefs, CompressionChoice, VerifyLevel } from "./backupPlan.ts";
+import { readDriveOptions, type DriveOptions } from "./driveOptions.ts";
 
 /** Everything the Settings tab changes. It is kept on this computer by the app. */
 export type Settings = Limits & {
@@ -33,6 +34,24 @@ export type Settings = Limits & {
   /** Whether restore and clone start with "verify afterwards" ticked. */
   verifyRestore: boolean;
   verifyClone: boolean;
+  /** Hours before an alert that is still active is announced again; 0 never repeats it. */
+  remindHours: number;
+  /** Days the alert history is kept; 0 keeps the latest 100 whatever their age. */
+  alertLogDays: number;
+  /** Open on the tab and drive that were last used. */
+  reopenLast: boolean;
+  /** Ask before the app is closed while a backup, restore or clone is running. */
+  confirmQuit: boolean;
+  /** Keep Windows from sleeping while such a job runs. */
+  keepAwake: boolean;
+  /** Where the speed test starts. */
+  speedSeconds: number;
+  speedWrites: boolean;
+  speedAcross: boolean;
+  /** Worker threads for a new backup; 0 lets the app choose. */
+  backupWorkers: number;
+  /** Lower the app's CPU and disk priority during a backup. */
+  backupBackground: boolean;
 };
 
 const COMPRESSIONS: CompressionChoice[] = ["none", "lz4", "zstd", "zstd-high"];
@@ -52,6 +71,8 @@ export const DEFAULT_SETTINGS: Settings = {
   lockWindowsDisk: false, typeToConfirm: false, backupReminder: false,
   backupCompression: "zstd", backupVerify: "chunks", backupSplitMb: 0, backupEncrypt: true, backupFolder: "",
   verifyRestore: true, verifyClone: true,
+  remindHours: 0, alertLogDays: 0, reopenLast: false, confirmQuit: true, keepAwake: true,
+  speedSeconds: 5, speedWrites: true, speedAcross: false, backupWorkers: 0, backupBackground: false,
 };
 
 const whole = (v: unknown, lo: number, hi: number, fallback: number) =>
@@ -87,7 +108,43 @@ export function readSettings(raw: unknown): Settings {
     backupFolder: typeof r.backupFolder === "string" ? r.backupFolder.slice(0, 400) : d.backupFolder,
     verifyRestore: flag(r.verifyRestore, d.verifyRestore),
     verifyClone: flag(r.verifyClone, d.verifyClone),
+    remindHours: whole(r.remindHours, 0, 168, d.remindHours),
+    alertLogDays: whole(r.alertLogDays, 0, 365, d.alertLogDays),
+    reopenLast: flag(r.reopenLast, d.reopenLast),
+    confirmQuit: flag(r.confirmQuit, d.confirmQuit),
+    keepAwake: flag(r.keepAwake, d.keepAwake),
+    speedSeconds: whole(r.speedSeconds, 1, 60, d.speedSeconds),
+    speedWrites: flag(r.speedWrites, d.speedWrites),
+    speedAcross: flag(r.speedAcross, d.speedAcross),
+    backupWorkers: whole(r.backupWorkers, 0, 64, d.backupWorkers),
+    backupBackground: flag(r.backupBackground, d.backupBackground),
   };
+}
+
+/** Alert history entries newest first, cut to the days kept (0: only the count limit applies). */
+export function keepLog<T extends { t: number }>(entries: T[], days: number, now = Date.now()): T[] {
+  return entries.filter((e) => !days || e.t >= now - days * 86_400_000).slice(0, 100);
+}
+
+/** Whether an alert that was announced at `last` is due to be announced again. */
+export const reminderDue = (last: number | undefined, hours: number, now = Date.now()) =>
+  hours > 0 && last !== undefined && now - last >= hours * 3_600_000;
+
+/** Everything the Settings tab keeps, as the text of an export file. */
+export function exportBundle(settings: Settings, drives: DriveOptions, theme: string): string {
+  return JSON.stringify({ app: "Dewako Storage Suite", kind: "settings", version: 1, settings, drives, theme }, null, 2);
+}
+
+/** The settings out of an export file, repaired; null when it is not one of ours. */
+export function importBundle(text: string): { settings: Settings; drives: DriveOptions; theme: string } | null {
+  try {
+    const b = JSON.parse(text);
+    if (!b || b.kind !== "settings" || typeof b.settings !== "object") return null;
+    return { settings: readSettings(b.settings), drives: readDriveOptions(b.drives),
+      theme: ["system", "light", "dark"].includes(b.theme) ? b.theme : "system" };
+  } catch {
+    return null;
+  }
 }
 
 /** The settings as they are kept now, for screens that are not passed them. */
@@ -100,8 +157,14 @@ export function currentSettings(): Settings {
 }
 
 /** What a new backup starts with, from the settings. */
-export function backupPrefs(s: Settings = currentSettings()) {
-  return { compression: s.backupCompression, verify: s.backupVerify, splitMb: s.backupSplitMb, encrypt: s.backupEncrypt, folder: s.backupFolder };
+export function backupPrefs(s: Settings = currentSettings()): BackupPrefs {
+  const prefs: BackupPrefs = { compression: s.backupCompression, verify: s.backupVerify, splitMb: s.backupSplitMb, encrypt: s.backupEncrypt, folder: s.backupFolder };
+  if (s.backupWorkers > 0 || s.backupBackground) {
+    // Either choice is made through the custom performance settings.
+    prefs.perfMode = "custom";
+    prefs.custom = { chunkMb: 4, workers: s.backupWorkers || 4, readers: 2, window: 16, background: s.backupBackground };
+  }
+  return prefs;
 }
 
 /** Whether a partition change needs more than a click: the typed number or the backup tick. */

@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_LIMITS, findAlerts } from "../src/alerts.ts";
 import { defaults } from "../src/backupPlan.ts";
-import { DEFAULT_SETTINGS, backupPrefs, historySpacing, needsGate, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
+import { readDriveOptions, withOption } from "../src/driveOptions.ts";
+import { DEFAULT_SETTINGS, backupPrefs, exportBundle, historySpacing, importBundle, keepLog, needsGate, reminderDue, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
 
 test("nothing stored gives the defaults, and bad values are repaired", () => {
   assert.deepEqual(readSettings(undefined), DEFAULT_SETTINGS);
@@ -49,4 +50,30 @@ test("the safety and backup defaults are repaired and reach a new backup", () =>
   const c = defaults(new Date(2026, 11, 1), backupPrefs(s));
   assert.deepEqual([c.compression, c.verify, c.splitMb, c.encrypt, c.folder], ["zstd", "readback", 64, true, "E:\\Backups"]);
   assert.equal(defaults(new Date(2026, 11, 1)).verify, "chunks");
+});
+
+test("drive options keep only known fields and drop empty entries", () => {
+  const o = readDriveOptions({ A: { nickname: "  Travel  ", hidden: true, extra: 1 }, B: { nickname: " " }, C: "x", D: { mute: true } });
+  assert.deepEqual(o, { A: { nickname: "Travel", hidden: true }, D: { mute: true } });
+  assert.deepEqual(withOption(o, "A", { hidden: false, nickname: "" }), { D: { mute: true } });
+  assert.deepEqual(withOption({}, "Z", { mute: true }), { Z: { mute: true } });
+});
+
+test("reminders, alert history and backup performance follow the settings", () => {
+  const h = 3_600_000;
+  assert.ok(reminderDue(0, 2, 2 * h) && !reminderDue(0, 2, h) && !reminderDue(0, 0, 99 * h) && !reminderDue(undefined, 2, 9 * h));
+  const log = [{ t: 100 * 86_400_000 }, { t: 40 * 86_400_000 }, { t: 1 }];
+  assert.equal(keepLog(log, 30, 100 * 86_400_000).length, 1);
+  assert.equal(keepLog(log, 0, 100 * 86_400_000).length, 3);
+  assert.equal(backupPrefs(DEFAULT_SETTINGS).perfMode, undefined);
+  const p = backupPrefs({ ...DEFAULT_SETTINGS, backupWorkers: 8, backupBackground: true });
+  assert.deepEqual([p.perfMode, p.custom?.workers, p.custom?.background], ["custom", 8, true]);
+});
+
+test("settings export and import round-trip, and a stranger's file is refused", () => {
+  const s = { ...DEFAULT_SETTINGS, temperature: 61, typeToConfirm: true };
+  const back = importBundle(exportBundle(s, { A: { nickname: "X" } }, "dark"));
+  assert.deepEqual(back, { settings: s, drives: { A: { nickname: "X" } }, theme: "dark" });
+  assert.equal(importBundle("{\"kind\":\"other\"}"), null);
+  assert.equal(importBundle("not json"), null);
 });

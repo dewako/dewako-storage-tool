@@ -451,6 +451,79 @@ fn run_limited(program: &str, args: &[&str], limit: std::time::Duration) -> Resu
 #[link(name = "kernel32")]
 unsafe extern "system" {
     safe fn GetLogicalDrives() -> u32;
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+/// The user's name for a disk, from Settings; an empty name goes back to the drive's own.
+#[tauri::command]
+fn set_nickname(id: u32, name: String) {
+    disks::set_nickname(id, &name);
+}
+
+/// Stops Windows sleeping while a long job runs. The request belongs to the thread that makes
+/// it, so one thread makes every request and lives for as long as the app.
+#[tauri::command]
+fn keep_awake(on: bool) {
+    #[cfg(windows)]
+    {
+        use std::sync::mpsc::{Sender, channel};
+        static THREAD: std::sync::Mutex<Option<Sender<bool>>> = std::sync::Mutex::new(None);
+        let Ok(mut sender) = THREAD.lock() else { return };
+        let tx = sender.get_or_insert_with(|| {
+            let (tx, rx) = channel::<bool>();
+            std::thread::spawn(move || {
+                for stay in rx {
+                    // ES_CONTINUOUS, with ES_SYSTEM_REQUIRED while a job is running.
+                    unsafe { SetThreadExecutionState(if stay { 0x8000_0001 } else { 0x8000_0000 }) };
+                }
+            });
+            tx
+        });
+        let _ = tx.send(on);
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+/// Whether closing the window is held back while a long job runs. It is only a question to
+/// the user: the window closes at once when it is false, with no help from the page.
+static HOLD_CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn hold_close(on: bool) {
+    HOLD_CLOSE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Closes the app after the user said yes to the question the held-back close raised.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+const SETTINGS_FILE_LIMIT: u64 = 256 * 1024;
+
+fn json_path(path: &str) -> Result<&std::path::Path, String> {
+    let p = std::path::Path::new(path);
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) { Ok(p) } else { Err("Use a .json file.".into()) }
+}
+
+/// Writes the exported settings to the .json file the user picked.
+#[tauri::command]
+fn save_text_file(path: String, text: String) -> Result<(), String> {
+    if text.len() as u64 > SETTINGS_FILE_LIMIT {
+        return Err("That is too large to be settings.".into());
+    }
+    std::fs::write(json_path(&path)?, text).map_err(|e| format!("Could not save the file: {e}"))
+}
+
+/// Reads settings from the .json file the user picked.
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    let p = json_path(&path)?;
+    if std::fs::metadata(p).map_err(|e| format!("Could not open the file: {e}"))?.len() > SETTINGS_FILE_LIMIT {
+        return Err("That is too large to be settings.".into());
+    }
+    std::fs::read_to_string(p).map_err(|e| format!("Could not read the file: {e}"))
 }
 
 /// Which physical disks and drive letters exist right now, one bit each. It is cheap
@@ -732,6 +805,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            use tauri::Emitter;
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if HOLD_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit("close-held", ());
+                }
+            }
+        })
         .setup(|app| {
             fit_to_screen(app);
             environment::log("session-start", serde_json::json!({ "program": "app", "facts": environment::session_facts() }));
@@ -799,6 +881,12 @@ pub fn run() {
             drive_details,
             self_test,
             save_report,
+            set_nickname,
+            keep_awake,
+            hold_close,
+            quit_app,
+            save_text_file,
+            read_text_file,
             recovery::start_recovery,
             recovery::scan_status,
             recovery::stop_scan,
