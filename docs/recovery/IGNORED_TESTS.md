@@ -46,6 +46,23 @@ They were not re-reviewed line by line in this round; they are intended to read 
 
 Through the guard, on new virtual disks: `real_partition_changes`, `real_native_changes`, `real_own_formats`, `real_resize`, `real_plan_engine`, `real_crash_during_move` (in a VM booted from the final ISO, test build, `DEWAKO_WINPE=0`); `real_exfat_resize`, `real_windows_disk_path` and `real_fast_clone` on installed Windows, because they use PowerShell storage commands that the recovery environment does not have (all three failed in the VM for that reason and passed on the host); `gatecheck::step` for every integration step. **Not run:** `real_disk_clone`, `real_partition_clone`, `real_extend_over_recovery`, `real_offline_copy`, `real_refs_extend`, `real_shrink_volume`, `real_backup_and_restore`, `real_benchmark`, `real_4kn_partitions_and_resume`, `real_clone_bench`, `real_exfat_rollback`, `real_move_child` (helper). That is 12 of the 22.
 
+## Round 10: the remaining destructive tests
+
+Each on new virtual disks, one at a time, stopping at the first failure.
+
+| Test | Result |
+|---|---|
+| `real_disk_clone`, `real_partition_clone`, `real_extend_over_recovery` | Pass (installed Windows) |
+| `real_offline_copy` | Failed on installed Windows at its starting check: the copy came up **online** because that host's disk policy is online-all, and the test expects it offline. Not changed. **Passed in the recovery VM** (see below) |
+| `real_refs_extend` | **Blocked, not run:** Windows would not make a small ReFS volume ("The specified file system is not supported"); the test's own note asks for a Dev Drive of 50 GB or more, which is over the 16 GB limit of the guard |
+| `real_shrink_volume` | Pass. The test prints the result instead of asserting it; the printed result was `Ok(())` |
+| `real_backup_and_restore` | **Failed, intermittently:** "Read-back found a difference at byte N of the source" in 4 of 7 runs, including a build from before these fixes (`490fbef`); 3 runs passed. Not understood. Stopped here |
+| `real_benchmark`, `real_4kn_partitions_and_resume`, `real_clone_bench`, `real_exfat_rollback`, `real_move_child` | **Not run**, because the run stopped at the failure above |
+
+`real_offline_copy` in the recovery VM (final ISO, Secure Boot, new virtual disks): before it ran, the state was recorded: disk 1 (the original) online and write-protected, disk 2 (the copy) **offline**, write-protected, reported as a duplicate of disk 1. The app's own "allow writing" call then cleared the copy's write protection and left it offline. The test passed: creating was refused with the same-ID message, "bring online" gave the copy a new disk ID, its partition mounted with its file, and two partitions were created in the free regions. Nothing was forced: the host's disk policy was not changed. A test-only gate step (`offline-prep`) checks the precondition and refuses to start if it is not met.
+
+Two of the host runs of `real_backup_and_restore` also showed that the test must be run from `app/src-tauri` (it reads `src\backup` by a relative path).
+
 ## Not exercised at `15332f7` (older note)
 
 Run on a virtual disk for the head `15332f7` or its fixes: the partition tests, the format and

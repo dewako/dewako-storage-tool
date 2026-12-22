@@ -587,6 +587,8 @@ ISO built from a clean clone of `cea67c3`, SHA-256 `49bf34e5ff5bf9899a8aa57c932c
 * **Unit tests:** 276 passed serially.
 * **Not verified:** real card readers, USB sticks, physical PCs, an independent review, CI for the commits after `2b82050`.
 
+Round 10 (destructive tests, one at a time, new virtual disks): `real_disk_clone`, `real_partition_clone`, `real_extend_over_recovery`, `real_shrink_volume` passed; `real_offline_copy` passed in the recovery VM after its offline precondition was recorded (it fails on a host whose disk policy brings new disks online); `real_refs_extend` is blocked; `real_backup_and_restore` failed intermittently (4 of 7 runs, also on `490fbef`) and the run stopped, leaving 5 tests unrun. Details: `IGNORED_TESTS.md`.
+
 Criteria and status: `PHASE_1_ACCEPTANCE.md`. Phase 1 is **not complete**.
 
 ## Decision for the owner

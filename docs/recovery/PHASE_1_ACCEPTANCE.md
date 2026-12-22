@@ -18,7 +18,7 @@ final commit), **Owner** (needs the owner's hardware or decision).
 | A3 | A medium changed in the same reader stops writes | Simulated only. **Owner** (real reader) |
 | A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner** |
 | B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met** (screens saved for `15332f7`; recovery in all 6 runs for `cea67c3`) |
-| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested, read-only probe refused every physical disk. **Partly**: 10 of the 22 destructive tests ran through it (see `IGNORED_TESTS.md`); the others were not run |
+| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested, read-only probe refused every physical disk. **Partly**: of the 22 destructive tests, 15 passed through it, 1 failed intermittently (`real_backup_and_restore`), 1 is blocked (`real_refs_extend`) and 5 were not run (`IGNORED_TESTS.md`, round 10) |
 | D1 | All unit tests pass, CI passes, the integration scenarios pass | Unit tests: 276 passed serially for the fixes. CI passed at `2b82050`; **Pending** for the commits that are not pushed. Scenarios Met (above) |
 | E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `cea67c3`**: clean clone, `npm ci`, `cargo --locked`, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. The commits after it change only test code (`gatecheck.rs`) and documents |
 | F1 | A USB stick and a memory card in a real reader, disposable media only, boot and survive unchanged (`PHYSICAL_VALIDATION.md`) | **Owner** |
@@ -26,7 +26,7 @@ final commit), **Owner** (needs the owner's hardware or decision).
 | H1 | The documents and the pull request description match what was run | Documents updated in this round; the pull request description is updated after the commits are pushed |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the 12 destructive tests that were not run; D1 needs CI on the unpushed commits; H1 needs the final description.
+**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the failed, blocked and unrun destructive tests (`real_backup_and_restore` fails intermittently, also before these fixes); D1 needs CI on the unpushed commits; H1 needs the final description.
 
 ## Final ISO validation plan (disposable virtual disks only)
 
