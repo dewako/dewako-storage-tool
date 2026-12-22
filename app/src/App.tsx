@@ -12,7 +12,9 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { identity, useIdentity } from "./identity";
-import { Alert, DEFAULT_LIMITS, findAlerts, Limits, newAlerts } from "./alerts";
+import { Alert, findAlerts, Limits, newAlerts } from "./alerts";
+import { historySpacing, inQuietHours, pruneHistory, readSettings, Settings } from "./settings";
+import SettingsScreen from "./SettingsScreen";
 import Recovery from "./Recovery";
 import { HexView, SurfaceMap } from "./Imaging";
 import { CloneDrive } from "./Clone";
@@ -188,27 +190,12 @@ function TestHistory({ reading }: { reading?: Reading }) {
   );
 }
 
-type Settings = Limits & { popups: boolean };
-
-function Alerts({ active, settings, onChange }: {
-  active: { drive: string; alert: Alert }[]; settings: Settings; onChange: (s: Settings) => void;
-}) {
-  const [message, setMessage] = useState("");
+function Alerts({ active }: { active: { drive: string; alert: Alert }[] }) {
   const log = stored<LogEntry[]>("alertLog", []);
   const mark = (a: Alert) => (
     <b style={{ color: a.level === "crit" ? "var(--crit)" : "var(--warn)" }}>
       {a.level === "crit" ? "✕ Critical" : "! Warning"}
     </b>
-  );
-  const field = (label: string, key: keyof Limits) => (
-    <label>
-      {label}
-      <input type="number" min="1" max="100" value={settings[key]}
-        onChange={(e) => {
-          const n = e.currentTarget.valueAsNumber;
-          if (n >= 1 && n <= 100) onChange({ ...settings, [key]: n });
-        }} />
-    </label>
   );
 
   return (
@@ -222,24 +209,6 @@ function Alerts({ active, settings, onChange }: {
             ))}
           </tbody></table>
         ) : <small>No active alerts.</small>}
-      </div>
-      <div className="card">
-        <h2>Settings</h2>
-        <div className="row">
-          {field("Temperature at or above (°C)", "temperature")}
-          {field("Health below (%)", "health")}
-          {field("Volume full at or above (%)", "space")}
-          <label>
-            Windows notifications
-            <input type="checkbox" checked={settings.popups}
-              onChange={(e) => onChange({ ...settings, popups: e.currentTarget.checked })} />
-          </label>
-          <button onClick={() => notify("Dewako Storage Suite", "Test notification")
-            .then(() => setMessage("Sent. If nothing appeared, check Windows notification settings."))
-            .catch((e) => setMessage(String(e)))}>Send test notification</button>
-        </div>
-        {message && <small>{message}</small>}
-        <small>Alerts are checked only while this app is open.</small>
       </div>
       <div className="card">
         <h2>Alert history</h2>
@@ -523,10 +492,10 @@ function Information({ drive, reading }: { drive: Drive; reading?: Reading }) {
   );
 }
 
-const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions", "Backup", "Archives", "Restore"];
-const ICONS: IconName[] = ["overview", "table", "info", "test", "alert", "recover", "clone", "hex", "map", "parts", "backup", "archive", "restore"];
+const TABS = ["Overview", "S.M.A.R.T.", "Information", "Self-test", "Alerts", "Recovery", "Clone", "Hex view", "Surface map", "Partitions", "Backup", "Archives", "Restore", "Settings"];
+const ICONS: IconName[] = ["overview", "table", "info", "test", "alert", "recover", "clone", "hex", "map", "parts", "backup", "archive", "restore", "settings"];
 /** The sidebar: which tabs, by number, sit under which heading. */
-const GROUPS: [string, number[]][] = [["Drive", [0, 2, 3, 8, 7]], ["Protect", [10, 11, 12, 6]], ["Manage", [9, 5, 4]]];
+const GROUPS: [string, number[]][] = [["Drive", [0, 2, 3, 8, 7]], ["Protect", [10, 11, 12, 6]], ["Manage", [9, 5, 4, 13]]];
 /** Tabs that work on the chosen drive, so they show the drive strip. The others list disks themselves. */
 const PER_DRIVE = [0, 2, 3, 5, 6, 7, 8];
 
@@ -566,8 +535,7 @@ export default function App() {
   const [restoreArchive, setRestoreArchive] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
-  const [settings, setSettings] = useState<Settings>(() =>
-    ({ ...DEFAULT_LIMITS, popups: true, ...stored<Partial<Settings>>("settings", {}) }));
+  const [settings, setSettings] = useState<Settings>(() => readSettings(stored<unknown>("settings", {})));
   const settingsRef = useRef(settings);
   const reading = useRef(false);
   settingsRef.current = settings;
@@ -580,12 +548,13 @@ export default function App() {
 
   /** A change made with the switch pours the new colours out from it, unless motion is turned down. */
   function pourTo(next: string, x: number, y: number) {
+    const still = settingsRef.current.reduceMotion;
     const apply = () => {
       flushSync(() => setTheme(next));
       // Set here as well, so the new picture is already in the new colours when it is taken.
       document.documentElement.dataset.theme = next;
     };
-    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    if (still || !document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
     document.startViewTransition(apply).ready.then(() => {
       document.documentElement.animate({ clipPath: waterFrames(x, y, innerWidth, innerHeight) },
         { duration: 1400, fill: "both", pseudoElement: "::view-transition-new(root)" });
@@ -616,13 +585,18 @@ export default function App() {
         if (usb) {
           if (asked.current.has(d.id)) return;
           asked.current.add(d.id);
+          // Left alone until the user asks, when the setting says so.
+          if (!settingsRef.current.usbAuto) {
+            setReadings((all) => ({ ...all, [d.id]: { skipped: true } }));
+            return;
+          }
         }
         let result: Reading;
         try {
           result = { smart: await invoke<Smart>("read_smart", { id: d.id, quiet: usb }) };
         } catch (e) {
           result = { error: String(e) };
-          if (usb) {
+          if (usb && settingsRef.current.usbWide) {
             // The standard query and the chip's own got no answer: the wider search is made once
             // as well, so that no USB drive is left without its health. It is cut short if the
             // adapter stops answering. Failing that, the button asks again.
@@ -631,16 +605,20 @@ export default function App() {
             } catch {
               result = { skipped: true };
             }
+          } else if (usb) {
+            result = { skipped: true };
           }
         }
         const c = result.smart?.temperature;
         const own = named(d, result.smart);
         if (result.smart) {
-          raiseAlerts(own, result.smart, settingsRef.current, settingsRef.current.popups);
+          const s = settingsRef.current;
+          raiseAlerts(own, result.smart, s, s.popups && !inQuietHours(s, new Date().getHours()));
         }
         // Self-test polling is faster; still keep one temperature point per minute.
-        if (c != null && Date.now() - (history(own).slice(-1)[0]?.t ?? 0) > 55_000) {
-          localStorage.setItem(historyKey(own), JSON.stringify([...history(own), { t: Date.now(), c }].slice(-500)));
+        const days = settingsRef.current.historyDays;
+        if (c != null && Date.now() - (history(own).slice(-1)[0]?.t ?? 0) > historySpacing(days)) {
+          localStorage.setItem(historyKey(own), JSON.stringify(pruneHistory([...history(own), { t: Date.now(), c }], days)));
         }
         setReadings((all) => ({ ...all, [d.id]: result }));
         // Lists made while the drive was being read know only its adapter's name.
@@ -718,11 +696,17 @@ export default function App() {
 
   const testing = Object.values(readings).some((r) => r.smart?.self_test.running);
 
+  const every = testing ? 10_000 : settings.pollSeconds * 1000;
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, testing ? 10_000 : 60_000);
+    if (!every) return;
+    const timer = setInterval(refresh, every);
     return () => clearInterval(timer);
-  }, [refresh, testing]);
+  }, [refresh, every]);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = settings.reduceMotion ? "reduced" : "full";
+  }, [settings.reduceMotion]);
 
   const shown = drives.map((d) => named(d, readings[d.id]?.smart));
   const drive = shown.find((d) => d.id === selected) ?? shown[0];
@@ -836,7 +820,12 @@ export default function App() {
               {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
               {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
               {tab === 3 && <TestHistory reading={readings[drive.id]} />}
-              {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
+              {tab === 4 && <Alerts active={active} />}
+              {tab === 13 && (
+                <SettingsScreen settings={settings} onChange={saveSettings} theme={theme} onTheme={setTheme}
+                  onTest={() => notify("Dewako Storage Suite", "Test notification")}
+                  dataFolder={ident?.data_dir.Ok ?? ""} />
+              )}
               {tab === 5 && <Recovery key={drive.id} drive={drive} />}
               {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}
               {tab === 7 && <HexView key={drive.id} drive={drive} />}

@@ -13,7 +13,7 @@ window.addEventListener("contextmenu", (e) => {
 const METERS = ".card, .parts button";
 
 function replay(box: Element) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.motion === "reduced") return;
   // The Partitions tab stays still: no refilling bars or counting numbers there.
   if (box.closest(".shell.still")) return;
   const bars = box.querySelectorAll(".pixbar:not(.task)");

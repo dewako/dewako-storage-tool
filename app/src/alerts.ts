@@ -1,4 +1,5 @@
-export type Limits = { temperature: number; health: number; space: number };
+/** `mute` lists kinds of alert that are never raised: the part of an alert's key before a colon. */
+export type Limits = { temperature: number; health: number; space: number; mute?: string[] };
 export const DEFAULT_LIMITS: Limits = { temperature: 55, health: 90, space: 90 };
 
 export type DriveState = {
@@ -31,7 +32,7 @@ export function findAlerts(d: DriveState, limits: Limits): Alert[] {
     const used = v.size ? Math.round(((v.size - v.free) / v.size) * 100) : 0;
     if (used >= limits.space) add(`space:${v.letter}`, "warn", `Volume ${v.letter} is ${used}% full.`);
   }
-  return alerts;
+  return alerts.filter((a) => !limits.mute?.includes(a.key.split(":")[0]));
 }
 
 /** Alerts that were not already active, so each problem notifies only once. */

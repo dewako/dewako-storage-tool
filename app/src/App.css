@@ -115,6 +115,8 @@ label{display:flex;flex-direction:column;gap:4px;color:var(--muted)}
 input[type=number]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:110px}
 input[type=checkbox]{width:20px;height:20px}
 input[type=checkbox],input[type=radio],input[type=range]{accent-color:var(--lime)}
+.column{display:flex;flex-direction:column}
+[data-motion=reduced] *,[data-motion=reduced] *::before,[data-motion=reduced] *::after{animation:none!important;transition:none!important}
 label.check{flex-direction:row;align-items:center;gap:6px;color:var(--ink)}label.group{min-width:140px}label.grow{flex:1;min-width:260px}
 label.check input{width:16px;height:16px}
 input[type=text],input[type=password]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px}

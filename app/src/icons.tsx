@@ -2,6 +2,7 @@
 const PATHS = {
   overview: "M3 12h4l2-6 4 12 2-6h6",
   table: "M3 5h18v14H3zM3 10h18M9 10v9",
+  settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6",
   info: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 11v5M12 8h.01",
   test: "M5 19a9 9 0 1 1 14 0M12 14l4-4",
   map: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",

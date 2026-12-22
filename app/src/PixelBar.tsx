@@ -44,7 +44,7 @@ export default function PixelBar({ value, live = false, task = false, color, lab
       const target = Math.min(100, Math.max(0, value ?? 0));
       const dt = last ? Math.min(0.1, (now - last) / 1000) : 0.016;
       last = now;
-      shown = still.matches ? target : shown + (target - shown) * (1 - Math.exp(-dt * 5));
+      shown = still.matches || document.documentElement.dataset.motion === "reduced" ? target : shown + (target - shown) * (1 - Math.exp(-dt * 5));
       if (Math.abs(target - shown) < 0.15) shown = target;
       const complete = task && target >= 100;
       if (!complete) finishedAt = null;
