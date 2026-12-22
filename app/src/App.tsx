@@ -16,6 +16,7 @@ import { Alert, findAlerts, Limits, newAlerts } from "./alerts";
 import { currentSettings, exportBundle, historySpacing, importBundle, inQuietHours, keepLog, pruneHistory, readSettings, reminderDue, Settings } from "./settings";
 import { driveKey, DriveOptions, readDriveOptions, withOption } from "./driveOptions";
 import { busyCount, onBusy } from "./busy";
+import { dateTime, degrees, setUnits, sized, temp, unitLabel } from "./units";
 import { listen } from "@tauri-apps/api/event";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import SettingsScreen from "./SettingsScreen";
@@ -56,7 +57,7 @@ type LogEntry = Alert & { t: number; drive: string };
 type Reading = { smart?: Smart; error?: string; skipped?: boolean; reading?: boolean };
 type Point = { t: number; c: number };
 
-const size = (b: number) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`);
+const size = (b: number) => sized(b, () => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : `${Math.round(b / 1e9)} GB`), 0);
 const grade = (p: number) =>
   p >= 95 ? { color: "var(--good)", fill: "var(--lime)", label: "Excellent" }
     : p >= 80 ? { color: "var(--good)", fill: "var(--lime)", label: "Good" }
@@ -231,7 +232,7 @@ function Alerts({ active, logDays }: { active: { drive: string; alert: Alert }[]
         {log.length ? (
           <table><tbody>
             {log.map((e, i) => (
-              <tr key={i}><td>{new Date(e.t).toLocaleString()}</td><td>{mark(e)}</td><td>{e.drive}</td><td>{e.text}</td></tr>
+              <tr key={i}><td>{dateTime(e.t)}</td><td>{mark(e)}</td><td>{e.drive}</td><td>{e.text}</td></tr>
             ))}
           </tbody></table>
         ) : <small>Nothing recorded yet.</small>}
@@ -255,20 +256,20 @@ function TempChart({ points }: { points: Point[] }) {
   const W = 800, H = 180, lo = 20, hi = Math.max(70, ...points.map((p) => p.c));
   const x = (i: number) => 34 + (i * (W - 44)) / (points.length - 1);
   const y = (c: number) => 10 + ((hi - c) * (H - 34)) / (hi - lo);
-  const when = (p: Point) => new Date(p.t).toLocaleString();
+  const when = (p: Point) => dateTime(p.t);
   return (
     <svg viewBox={`0 0 ${W} ${H}`}>
       {[lo, (lo + hi) / 2, hi].map((g) => (
         <g key={g}>
           <line x1="34" x2={W - 10} y1={y(g)} y2={y(g)} stroke="var(--line)" />
-          <text x="0" y={y(g) + 4}>{Math.round(g)}</text>
+          <text x="0" y={y(g) + 4}>{degrees(g)}</text>
         </g>
       ))}
       <polyline fill="none" stroke="var(--accent)" strokeWidth="1.5"
         points={points.map((p, i) => `${x(i)},${y(p.c)}`).join(" ")} />
       {points.map((p, i) => (
         <circle key={p.t} cx={x(i)} cy={y(p.c)} r="6" fill="transparent">
-          <title>{`${when(p)}: ${p.c} °C`}</title>
+          <title>{`${when(p)}: ${temp(p.c)}`}</title>
         </circle>
       ))}
       <text x="34" y={H - 4}>{when(points[0])}</text>
@@ -301,7 +302,7 @@ function reportSections(drive: Drive, reading?: Reading): Section[] {
     ["Health (this app's own score)", `${s.health.percent}%`],
     ["Reasons", s.health.reasons.join("; ") || "No warning signs found"],
     ["Drive's own verdict", s.passed ? "Passed" : "Failing"],
-    ["Temperature", s.temperature != null ? `${s.temperature} °C` : "—"],
+    ["Temperature", s.temperature != null ? temp(s.temperature) : "—"],
     ["Power-on hours", s.power_on_hours ?? "—"],
     ["Total written", s.bytes_written != null ? size(s.bytes_written) : "—"],
   ] });
@@ -326,7 +327,7 @@ function reportSummary(drive: Drive, reading?: Reading): Summary {
       : `Not available: ${reading?.error ?? "not read yet"}`,
     tiles: [
       ["Capacity", size(drive.size)],
-      ["Temperature", s?.temperature != null ? `${s.temperature} °C` : "—"],
+      ["Temperature", s?.temperature != null ? temp(s.temperature) : "—"],
       ["Power-on time", s?.power_on_hours != null ? `${Math.floor(s.power_on_hours / 24)} days` : "—"],
       ["Total written", s?.bytes_written != null ? size(s.bytes_written) : "—"],
     ],
@@ -349,8 +350,9 @@ function SaveReport({ drive, reading }: { drive: Drive; reading?: Reading }) {
         filters: [{ name: "Web page", extensions: ["html"] }],
       });
       if (!path) return;
-      const html = reportHtml(`Drive report: ${drive.name}`, new Date().toLocaleString(), reportSections(drive, reading),
-        reportSummary(drive, reading));
+      const html = reportHtml(`Drive report: ${drive.name}`, dateTime(Date.now()), reportSections(drive, reading),
+        reportSummary(drive, reading),
+        { company: currentSettings().reportCompany, footer: currentSettings().reportFooter, logo: currentSettings().reportLogo });
       await invoke("save_report", { path, html });
       setMessage(`Saved to ${path}`);
     } catch (e) {
@@ -404,7 +406,7 @@ function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading;
         </div>
       </div>
       <div className="stats">
-        <Tile label="Temperature" value={s?.temperature != null ? `${s.temperature} °C` : "—"} />
+        <Tile label="Temperature" value={s?.temperature != null ? temp(s.temperature) : "—"} />
         <Tile label="Power-on time"
           value={s?.power_on_hours != null ? `${Math.floor(s.power_on_hours / 24)} days` : "—"} />
         <Tile label="Total written" value={s?.bytes_written != null ? size(s.bytes_written) : "—"} />
@@ -412,7 +414,7 @@ function Overview({ drive, reading, onRead }: { drive: Drive; reading?: Reading;
       </div>
       <div className="two">
         <div className="card">
-          <h2>Temperature history, °C</h2>
+          <h2>Temperature history, {unitLabel()}</h2>
           <TempChart points={history(drive)} />
         </div>
         <div className="card">
@@ -727,9 +729,17 @@ export default function App() {
   }, [refresh, every]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    root.style.zoom = String(settings.textSize / 100);
+    root.style.setProperty("--zoom", String(settings.textSize / 100));
+    root.dataset.density = settings.compact ? "compact" : "roomy";
+  }, [settings.textSize, settings.compact]);
+
+  useEffect(() => {
     document.documentElement.dataset.motion = settings.reduceMotion ? "reduced" : "full";
   }, [settings.reduceMotion]);
 
+  setUnits({ fahrenheit: settings.fahrenheit, sizes: settings.sizeUnits, isoDates: settings.isoDates });
   const everyDrive = drives.map((d) => named(d, readings[d.id]?.smart));
   // The user's own names and choices to hide a drive or silence its alerts, from Settings.
   const called = (d: Drive) => driveOpts[driveKey(d)]?.nickname || d.name;
@@ -788,7 +798,7 @@ export default function App() {
           {ident.winpe && !ident.data_dir.Ok && <b className="sev-error"> · no log folder chosen</b>}
         </small>}
         <nav>
-          {GROUPS.map(([group, tabs]) => (
+          {GROUPS.map(([group, tabs]) => [group, tabs.filter((i) => !settings.hiddenTabs.includes(i))] as [string, number[]]).filter(([, tabs]) => tabs.length).map(([group, tabs]) => (
             <div key={group}>
               <h3>{group}</h3>
               {tabs.map((i) => (
@@ -845,7 +855,7 @@ export default function App() {
                     <small>Temp</small>
                     <PixelBar value={t != null ? (t / 70) * 100 : 0} label={`Temperature of ${d.name}`}
                       color={t != null && t >= 45 ? (t < 55 ? "--gold" : "--crit") : undefined} />
-                    <small>{t != null ? `${t} °C` : "—"}</small>
+                    <small>{t != null ? temp(t) : "—"}</small>
                   </span>
                   {!s && (
                     <small>
@@ -883,7 +893,7 @@ export default function App() {
               {tab === 3 && <TestHistory reading={readings[drive.id]} />}
               {tab === 4 && <Alerts active={active} logDays={settings.alertLogDays} />}
               {tab === 13 && (
-                <SettingsScreen settings={settings} onChange={saveSettings} theme={theme} onTheme={setTheme}
+                <SettingsScreen settings={settings} tabs={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].filter((n) => n !== 1).map((n) => [n, TABS[n]])} onChange={saveSettings} theme={theme} onTheme={setTheme}
                   drives={everyDrive.map((d) => ({ id: d.id, name: d.name, serial: d.serial, adapter: (d as Drive & { adapter?: string }).adapter, bus: d.bus }))} options={driveOpts}
                   onOption={(key, patch) => {
                     const next = withOption(driveOpts, key, patch);

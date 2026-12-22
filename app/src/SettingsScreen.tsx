@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ALERT_KINDS, DEFAULT_SETTINGS, Settings } from "./settings";
+import { useIdentity } from "./identity";
+import { ALERT_KINDS, DEFAULT_SETTINGS, MAX_LOGO, Settings, TEXT_SIZES } from "./settings";
 import { driveKey, DriveOption, DriveOptions } from "./driveOptions";
 
 const POLL: [number, string][] = [[30, "30 seconds"], [60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [0, "Only when I press Refresh"]];
@@ -11,8 +13,10 @@ const at = (h: number) => `${String(h).padStart(2, "0")}:00`;
 /** Settings that apply while the app is open. They are kept on this computer. */
 type Listed = { id: number; name: string; serial: string; adapter?: string; bus: string };
 
-export default function SettingsScreen({ settings, onChange, theme, onTheme, onTest, dataFolder, drives, options, onOption, onExport, onImport }: {
+export default function SettingsScreen({ settings, onChange, theme, onTheme, onTest, dataFolder, drives, options, onOption, onExport, onImport, tabs }: {
   settings: Settings;
+  /** The sidebar tabs that can be left out, by number. */
+  tabs: [number, string][];
   drives: Listed[];
   options: DriveOptions;
   onOption: (key: string, patch: Partial<DriveOption>) => void;
@@ -25,6 +29,9 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
   dataFolder: string;
 }) {
   const [message, setMessage] = useState("");
+  const [tools, setTools] = useState<{ installed: boolean; version: string } | null>(null);
+  const ident = useIdentity();
+  useEffect(() => { invoke<{ installed: boolean; version: string }>("tools_status").then(setTools).catch(() => setTools(null)); }, []);
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const number = (label: string, key: "temperature" | "health" | "space", unit: string) => (
     <label>
@@ -36,7 +43,7 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
         }} />
     </label>
   );
-  const check = (label: string, key: "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "reopenLast" | "confirmQuit" | "keepAwake" | "speedWrites" | "speedAcross" | "backupBackground" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
+  const check = (label: string, key: "fahrenheit" | "isoDates" | "compact" | "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "reopenLast" | "confirmQuit" | "keepAwake" | "speedWrites" | "speedAcross" | "backupBackground" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
     <label className="check">
       <input type="checkbox" checked={settings[key]} onChange={(e) => set({ [key]: e.currentTarget.checked })} />
       {label}
@@ -199,7 +206,37 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
             </select>
           </label>
         </div>
-        <div className="column">{check("Reduce motion (no pouring, filling or counting effects)", "reduceMotion")}</div>
+        <div className="row">
+          <label>Text size
+            <select value={settings.textSize} onChange={(e) => set({ textSize: Number(e.currentTarget.value) })}>
+              {TEXT_SIZES.map((p) => <option key={p} value={p}>{p}%</option>)}
+            </select>
+          </label>
+          <label>Sizes are counted
+            <select value={settings.sizeUnits} onChange={(e) => set({ sizeUnits: e.currentTarget.value as Settings["sizeUnits"] })}>
+              <option value="mixed">As each screen does now</option>
+              <option value="decimal">GB, 1000-based (as drive makers count)</option>
+              <option value="binary">GiB, 1024-based (as Windows counts)</option>
+            </select>
+          </label>
+        </div>
+        <div className="column">
+          {check("Show temperatures in Fahrenheit", "fahrenheit")}
+          {check("Write dates as 2026-12-31 23:59", "isoDates")}
+          {check("Tighter spacing", "compact")}
+          {check("Reduce motion (no pouring, filling or counting effects)", "reduceMotion")}
+        </div>
+        <h3>Sidebar tabs to show</h3>
+        <div className="row">
+          {tabs.map(([n, text]) => (
+            <label className="check" key={n}>
+              <input type="checkbox" checked={!settings.hiddenTabs.includes(n)}
+                onChange={(e) => set({ hiddenTabs: e.currentTarget.checked ? settings.hiddenTabs.filter((t) => t !== n) : [...settings.hiddenTabs, n] })} />
+              {text}
+            </label>
+          ))}
+        </div>
+        <small>Settings is always shown. Alert limits are always in °C; alerts keep working for a hidden Alerts tab. Sizes and units change at once.</small>
       </div>
 
       <div className="card">
@@ -270,6 +307,58 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
           {check("Verify after cloning, ticked at the start", "verifyClone")}
         </div>
         <small>These are only where a new backup, restore or clone starts. Each can still be changed on its own screen.</small>
+      </div>
+
+      <div className="card">
+        <h2>Drive reports</h2>
+        <div className="row">
+          <label className="grow">Company name
+            <input type="text" maxLength={80} value={settings.reportCompany} placeholder="Not printed"
+              onChange={(e) => set({ reportCompany: e.currentTarget.value })} />
+          </label>
+        </div>
+        <div className="row">
+          <label className="grow">Line at the foot of the page
+            <input type="text" maxLength={200} value={settings.reportFooter} placeholder="Not printed"
+              onChange={(e) => set({ reportFooter: e.currentTarget.value })} />
+          </label>
+        </div>
+        <div className="row">
+          {settings.reportLogo && <img src={settings.reportLogo} alt="Logo" style={{ maxHeight: 40, maxWidth: 140 }} />}
+          <button type="button" onClick={async () => {
+            const path = await open({ title: "Logo for reports", filters: [{ name: "Picture", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg"] }] }).catch(() => null);
+            if (typeof path !== "string") return;
+            invoke<string>("read_logo", { path }).then((logo) => set({ reportLogo: logo })).catch((e) => setMessage(String(e)));
+          }}>{settings.reportLogo ? "Change logo…" : "Choose a logo…"}</button>
+          {settings.reportLogo && <button type="button" onClick={() => set({ reportLogo: "" })}>Remove logo</button>}
+        </div>
+        <small>Printed at the top and foot of each saved drive report. A logo can be up to {Math.round(MAX_LOGO / 1000)} KB.</small>
+      </div>
+
+      <div className="card">
+        <h2>Tools</h2>
+        <small>
+          S.M.A.R.T. health comes from smartmontools: {tools === null ? "checking…" : tools.installed ? tools.version : "not found. Drives cannot report their health until it is installed in its standard folder."}
+        </small>
+        <div className="row">
+          <button type="button" onClick={async () => {
+            const lines = [
+              `${ident?.product ?? "Dewako Storage Suite"} ${ident?.version ?? ""} · ${ident?.winpe ? "WinPE recovery environment" : "Windows"}`,
+              `smartmontools: ${tools?.installed ? tools.version : "not found"}`,
+              `Logs and journals: ${dataFolder || "not chosen"}`,
+              "", "Drives (serial numbers left out):",
+              ...drives.map((d) => `  disk ${d.id}: ${d.name}${d.adapter ? ` (adapter ${d.adapter})` : ""} · ${d.bus}`),
+              "", "Settings:", JSON.stringify({ ...settings, reportLogo: settings.reportLogo ? "(picture)" : "", backupFolder: settings.backupFolder ? "(set)" : "" }),
+            ];
+            try {
+              await navigator.clipboard.writeText(lines.join("\n"));
+              setMessage("Copied. Paste it where you ask for help.");
+            } catch (e) {
+              setMessage(String(e));
+            }
+          }}>Copy diagnostics</button>
+        </div>
+        <small>The copy holds versions, drive names and settings, no serial numbers, and is not sent anywhere.</small>
       </div>
 
       <div className="card">

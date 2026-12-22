@@ -1,4 +1,6 @@
 /** `mute` lists kinds of alert that are never raised: the part of an alert's key before a colon. */
+import { temp } from "./units.ts";
+
 export type Limits = { temperature: number; health: number; space: number; mute?: string[] };
 export const DEFAULT_LIMITS: Limits = { temperature: 55, health: 90, space: 90 };
 
@@ -26,7 +28,7 @@ export function findAlerts(d: DriveState, limits: Limits): Alert[] {
     add("health", d.health < 60 ? "crit" : "warn", `Health is ${d.health}%.`);
   }
   if (d.temperature != null && d.temperature >= limits.temperature) {
-    add("temperature", "warn", `Temperature is ${d.temperature} °C (limit ${limits.temperature} °C).`);
+    add("temperature", "warn", `Temperature is ${temp(d.temperature)} (limit ${temp(limits.temperature)}).`);
   }
   for (const v of d.volumes) {
     const used = v.size ? Math.round(((v.size - v.free) / v.size) * 100) : 0;

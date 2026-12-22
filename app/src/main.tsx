@@ -30,7 +30,7 @@ function countUp(box: Element, duration: number) {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
     const real = text.data;
-    if (counting.has(text) || !/\d(%| °C)/.test(real)) continue;
+    if (counting.has(text) || !/\d(%| °[CF])/.test(real)) continue;
     const state = { real, shown: real };
     counting.set(text, state);
     const start = performance.now();
@@ -39,7 +39,7 @@ function countUp(box: Element, duration: number) {
       if (text.data !== state.shown) return void counting.delete(text);
       const done = Math.min(1, Math.max(0, (now - start) / duration));
       const eased = 1 - (1 - done) ** 3;
-      state.shown = done === 1 ? state.real : state.real.replace(/\d+(\.\d+)?(?=%| °C)/g,
+      state.shown = done === 1 ? state.real : state.real.replace(/\d+(\.\d+)?(?=%| °[CF])/g,
         (n) => (Number(n) * eased).toFixed(n.split(".")[1]?.length ?? 0));
       text.data = state.shown;
       if (done < 1) requestAnimationFrame(frame);

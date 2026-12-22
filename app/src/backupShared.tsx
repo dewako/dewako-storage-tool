@@ -4,6 +4,7 @@ import PixelBar from "./PixelBar";
 // and small formatting helpers.
 import { useEffect, useRef, useState } from "react";
 import { setBusy } from "./busy";
+import { dateTime, sized } from "./units";
 import { invoke } from "@tauri-apps/api/core";
 
 export type Partition = {
@@ -55,7 +56,7 @@ export type ArchiveInfo = {
 };
 export type Bench = { name: string; mb_s: number; ratio: number | null; note: string };
 
-export const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`);
+export const mb = (b: number) => sized(b, () => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(b >= 1e7 ? 0 : 1)} MB`), 2);
 export const rate = (bps: number) => `${(bps / 1e6).toFixed(bps >= 1e8 ? 0 : 1)} MB/s`;
 export const secs = (ms: number) => (ms >= 60000 ? `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s` : `${(ms / 1000).toFixed(1)} s`);
 /** Seconds since `active` turned true (0 while it is false); ticks twice a second. */
@@ -77,7 +78,7 @@ export const clock = (seconds: number) => {
   return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
     : s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
 };
-export const when = (unix: number) => (unix ? new Date(unix * 1000).toLocaleString() : "unknown");
+export const when = (unix: number) => (unix ? dateTime(unix * 1000) : "unknown");
 export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
 
 export function diskName(d: Pick<Disk, "number" | "model" | "size">) {

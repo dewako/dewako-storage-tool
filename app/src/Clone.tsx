@@ -6,6 +6,7 @@ import { FolderField } from "./Recovery";
 import { CloneFlow } from "./CloneFlow";
 import { Warning, clock, useElapsed } from "./backupShared";
 import { currentSettings } from "./settings";
+import { sized } from "./units";
 import { setBusy } from "./busy";
 import { partitionUnsuitable, unsuitable, type Disk, type Part } from "./cloneTarget";
 
@@ -33,7 +34,7 @@ type ImageProgress = {
 };
 type Mode = "disk" | "partition" | "image";
 
-const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
+const gb = (b: number) => sized(b, () => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`));
 const letters = (d: Disk) => (d.partitions ?? []).filter((p) => p.letter).map((p) => `${p.letter}:`).join(" ");
 const diskName = (d: Disk) =>
   `Disk ${d.number}: ${d.model} (${gb(d.size)}, ${d.sector}-byte sectors)${letters(d) ? ` ${letters(d)}` : ""}${d.slow ? " — slow" : ""}`;

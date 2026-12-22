@@ -4,6 +4,7 @@ import { clock } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { resizeRange } from "./resize";
 import { currentSettings } from "./settings";
+import { sized } from "./units";
 import { useSafetyGate } from "./SafetyGate";
 import Planner, { CapabilityTable, ExfatRollback, OperationsRecovery, type Incoming } from "./Planner";
 
@@ -35,7 +36,7 @@ type Disk = {
   managed?: string;
 };
 
-const gb = (b: number) => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
+const gb = (b: number) => sized(b, () => (b >= 1e9 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`));
 const name = (p: Part) => `${p.letter ? `${p.letter}: ` : ""}${p.label || p.type}`;
 const NAMES: Record<string, string> = {
   format: "Format (erases the partition)", delete: "Delete (erases the partition)", resize: "Resize",

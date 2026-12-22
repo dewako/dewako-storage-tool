@@ -1,6 +1,7 @@
 import PixelBar from "./PixelBar";
 import { useEffect, useRef, useState } from "react";
 import { currentSettings } from "./settings";
+import { dateTime } from "./units";
 import { clock, useElapsed } from "./backupShared";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -124,7 +125,7 @@ function loadSaved(d: Drive): Saved | null {
 }
 
 function asText(s: Saved, drive: Drive): string {
-  const lines = [`Speed test: ${drive.name} (${s.target}), ${new Date(s.when).toLocaleString()}`, ""];
+  const lines = [`Speed test: ${drive.name} (${s.target}), ${dateTime(s.when)}`, ""];
   for (const r of s.results) {
     lines.push(`${r.name}: ${speed(r.mb_s)} MB/s, ${iops(r.iops)} IOPS, latency mean ${latency(r.mean_us)}, ` +
       `p50 ${latency(r.p50_us)}, p99 ${latency(r.p99_us)}, p99.9 ${latency(r.p999_us)}, max ${latency(r.max_us)}, CPU ${r.cpu.toFixed(1)}%` +
@@ -237,7 +238,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
         report: {
           drive: `${drive.name} (disk ${drive.id})`,
           details: [
-            ["Tested", when.toLocaleString()], ["Target", saved.target],
+            ["Tested", dateTime(when.getTime())], ["Target", saved.target],
             ["Drive", `${drive.media} · ${drive.bus} · ${size}`], ["Serial", drive.serial || "—"],
             ["Each test", `${saved.seconds} seconds`], ["Firmware", drive.firmware || "—"],
           ],
@@ -359,7 +360,7 @@ export default function SpeedTest({ drive }: { drive: Drive }) {
             ) : saved ? (
               <>
                 <b>{progress && !progress.running && progress.drive === drive.id && progress.message !== "Finished." ? progress.message : "Last test"}</b>
-                <small>{new Date(saved.when).toLocaleString()} · {saved.target} · {saved.seconds} s per test</small>
+                <small>{dateTime(saved.when)} · {saved.target} · {saved.seconds} s per test</small>
               </>
             ) : (
               <>

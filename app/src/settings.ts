@@ -52,7 +52,23 @@ export type Settings = Limits & {
   backupWorkers: number;
   /** Lower the app's CPU and disk priority during a backup. */
   backupBackground: boolean;
+  /** Units: Fahrenheit, how sizes are counted, and how dates are written. */
+  fahrenheit: boolean;
+  sizeUnits: "mixed" | "decimal" | "binary";
+  isoDates: boolean;
+  /** Text size in percent, and tighter spacing. */
+  textSize: number;
+  compact: boolean;
+  /** Sidebar tabs left out of the menu (never Settings). */
+  hiddenTabs: number[];
+  /** Printed on the drive reports. The logo is a small picture kept as a data address. */
+  reportCompany: string;
+  reportFooter: string;
+  reportLogo: string;
 };
+
+export const TEXT_SIZES = [90, 100, 110, 125];
+export const MAX_LOGO = 150_000;
 
 const COMPRESSIONS: CompressionChoice[] = ["none", "lz4", "zstd", "zstd-high"];
 const VERIFIES: VerifyLevel[] = ["none", "structure", "chunks", "readback"];
@@ -73,6 +89,8 @@ export const DEFAULT_SETTINGS: Settings = {
   verifyRestore: true, verifyClone: true,
   remindHours: 0, alertLogDays: 0, reopenLast: false, confirmQuit: true, keepAwake: true,
   speedSeconds: 5, speedWrites: true, speedAcross: false, backupWorkers: 0, backupBackground: false,
+  fahrenheit: false, sizeUnits: "mixed", isoDates: false, textSize: 100, compact: false, hiddenTabs: [],
+  reportCompany: "", reportFooter: "", reportLogo: "",
 };
 
 const whole = (v: unknown, lo: number, hi: number, fallback: number) =>
@@ -118,6 +136,15 @@ export function readSettings(raw: unknown): Settings {
     speedAcross: flag(r.speedAcross, d.speedAcross),
     backupWorkers: whole(r.backupWorkers, 0, 64, d.backupWorkers),
     backupBackground: flag(r.backupBackground, d.backupBackground),
+    fahrenheit: flag(r.fahrenheit, d.fahrenheit),
+    sizeUnits: r.sizeUnits === "decimal" || r.sizeUnits === "binary" ? r.sizeUnits : "mixed",
+    isoDates: flag(r.isoDates, d.isoDates),
+    textSize: TEXT_SIZES.includes(r.textSize as number) ? (r.textSize as number) : 100,
+    compact: flag(r.compact, d.compact),
+    hiddenTabs: Array.isArray(r.hiddenTabs) ? [...new Set(r.hiddenTabs.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 12))] : [],
+    reportCompany: typeof r.reportCompany === "string" ? r.reportCompany.slice(0, 80) : "",
+    reportFooter: typeof r.reportFooter === "string" ? r.reportFooter.slice(0, 200) : "",
+    reportLogo: typeof r.reportLogo === "string" && /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(r.reportLogo) && r.reportLogo.length <= MAX_LOGO * 1.4 ? r.reportLogo : "",
   };
 }
 

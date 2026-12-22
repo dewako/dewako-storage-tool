@@ -36,7 +36,14 @@ function overview(m: Summary): string {
 <div class="tiles">${tiles}</div>${volumes ? `<section><h2>Space used</h2>${volumes}</section>` : ""}`;
 }
 
-export function reportHtml(title: string, made: string, sections: Section[], summary?: Summary): string {
+/** The logo as an image tag, only when it really is a small picture's data address. */
+const safeLogo = (logo?: string) =>
+  logo && /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(logo) ? `<img src="${logo}" alt="">` : "";
+
+/** Printed on a report: a company name and logo in the header, and a line at the foot. */
+export type Brand = { company?: string; footer?: string; logo?: string };
+
+export function reportHtml(title: string, made: string, sections: Section[], summary?: Summary, brand: Brand = {}): string {
   const body = sections.map((s) =>
     `<section><h2>${escape(s.title)}</h2><table>${s.head ? cells("th", s.head) : ""}${
       s.rows.map((r) => cells("td", r)).join("")}</table></section>`).join("");
@@ -56,7 +63,9 @@ section{padding:18px 20px;margin-bottom:16px}h2{margin:0 0 10px;font-size:16px;c
 .track i{display:block;height:100%;background:linear-gradient(90deg,#1f4fd1,#7a3fd0)}
 table{width:100%;border-collapse:collapse}th,td{padding:7px 10px;text-align:left;border-bottom:1px solid #e6e9f2}
 th{background:#eef0fb}tr:nth-child(even) td{background:#fafbfe}
-</style></head><body><header><div class="app">Dewako Storage Suite</div>
+header .brand{display:flex;align-items:center;gap:14px;margin-bottom:10px}header .brand img{max-height:48px;max-width:160px;background:#fff;border-radius:8px;padding:4px}
+header .brand b{font-size:18px}footer{max-width:900px;margin:0 auto;padding:0 24px 24px;color:#666f8f;font-size:12px}
+</style></head><body><header>${brand.company || brand.logo ? `<div class="brand">${safeLogo(brand.logo)}${brand.company ? `<b>${escape(brand.company)}</b>` : ""}</div>` : ""}<div class="app">Dewako Storage Suite</div>
 <p>${escape(title)} · ${escape(made)}</p></header>
-<main>${summary ? overview(summary) : ""}${body}</main></body></html>`;
+<main>${summary ? overview(summary) : ""}${body}</main>${brand.footer ? `<footer>${escape(brand.footer)}</footer>` : ""}</body></html>`;
 }

@@ -1,3 +1,5 @@
+import { sized } from "./units.ts";
+
 /** Layout arithmetic for the operation planner. Sizes are bytes. */
 export const MIB = 1048576;
 
@@ -30,7 +32,7 @@ export function mb(text: string): number | null {
   return Number.isFinite(n) && n > 0 && Number.isInteger(n) ? n * MIB : null;
 }
 
-export const size = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / MIB)} MB`);
+export const size = (b: number) => sized(b, () => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / MIB)} MB`));
 
 /** Percent of `total` as a CSS width. */
 export const share = (n: number, total: number) => `${Math.max(0, (n / total) * 100).toFixed(3)}%`;

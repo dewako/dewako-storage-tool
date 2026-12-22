@@ -485,6 +485,51 @@ fn keep_awake(on: bool) {
     let _ = on;
 }
 
+const LOGO_LIMIT: u64 = 150_000;
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { SET[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// A small picture chosen for the drive reports, as a data address the report can hold.
+#[tauri::command]
+fn read_logo(path: String) -> Result<String, String> {
+    let p = std::path::Path::new(&path);
+    let kind = match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => "png",
+        Some("jpg" | "jpeg") => "jpeg",
+        Some("gif") => "gif",
+        Some("webp") => "webp",
+        Some("svg") => "svg+xml",
+        _ => return Err("Choose a PNG, JPEG, GIF, WebP or SVG picture.".into()),
+    };
+    if std::fs::metadata(p).map_err(|e| format!("Could not open the picture: {e}"))?.len() > LOGO_LIMIT {
+        return Err("That picture is larger than 150 KB. Choose a smaller one.".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("Could not read the picture: {e}"))?;
+    Ok(format!("data:image/{kind};base64,{}", base64(&bytes)))
+}
+
+/// Whether smartmontools is installed, and which version, for the Settings tab.
+#[tauri::command(async)]
+fn tools_status() -> Value {
+    match smartctl(&["-V"]) {
+        Ok(out) => {
+            let first = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
+            serde_json::json!({ "installed": true, "version": first })
+        }
+        Err(e) => serde_json::json!({ "installed": false, "version": e }),
+    }
+}
+
 /// Whether closing the window is held back while a long job runs. It is only a question to
 /// the user: the window closes at once when it is false, with no help from the page.
 static HOLD_CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -884,6 +929,8 @@ pub fn run() {
             set_nickname,
             keep_awake,
             hold_close,
+            read_logo,
+            tools_status,
             quit_app,
             save_text_file,
             read_text_file,
@@ -957,6 +1004,15 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pictures_are_encoded_for_reports() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Many hands"), "TWFueSBoYW5kcw==");
+    }
 
     #[test]
     fn a_listed_enclosure_is_asked_the_standard_way_then_its_own() {

@@ -13,7 +13,8 @@
   --bar-lit:#b6ff00;--bar-off:#1a2110;--bar-slot:#10130b;--bar-edge:#26301a;--bar-hot:#f4ffd0;--bar-sparks:#ffd24a #fff3b0 #ffffff #ff9a1f;--top-light:oklch(100% 0 0/.05);color-scheme:dark}
 *{box-sizing:border-box;margin:0}
 body{font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-.shell{display:flex;height:100vh;height:100dvh}
+.shell{display:flex;height:100vh;height:calc(100dvh / var(--zoom,1))}
+:root[data-density=compact] .card{padding:10px 14px}:root[data-density=compact] aside nav button{height:26px}:root[data-density=compact] main{gap:8px}
 
 /* Sidebar: the tools, grouped. */
 aside{width:232px;flex:none;overflow:auto;background:var(--side);border-right:1px solid var(--line);padding:16px 12px 12px;display:flex;flex-direction:column}
