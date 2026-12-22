@@ -192,7 +192,7 @@ consistency of each volume.
 |---|---|---|
 | Structure | header hash, part headers, every record header CRC and payload hash, sequence, records root, trailer | no (MACs checked when unlocked) |
 | Every chunk | structure, plus every chunk opened (authenticated), decompressed, and its BLAKE3 compared with the prelude | yes, if encrypted |
-| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared by hash; not for a piece that overlaps an unreadable range, a piece that cannot be read again, or a stretch stored as zeros on purpose (see the limits in `BACKUP.md`) | yes |
+| Read-back (backup only) | every chunk, plus the source read again (while still snapshotted or locked) and compared by hash; not for a piece that overlaps an unreadable range (in a file backup the ranges do not identify the file), a piece that cannot be read again, or a stretch stored as zeros on purpose (see the limits in `BACKUP.md`) | yes |
 | Restore test | restored into a disposable virtual disk, partition table and file systems validated, then deleted | yes |
 
 No level claims that a restored system will boot.

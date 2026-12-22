@@ -127,9 +127,22 @@ limits.
 longer hides it. `verification.readback_coverage` holds the counts, in chunks and bytes: matched
 the source; stored as zeros on purpose (compared with zeros); could not be read again, and of those
 how many overlap no range listed as unreadable (the backup could read them, the read-back could
-not); and differed over a listed unreadable range. Those four add up to the chunks read. The text
-in `verification.readback` says "every chunk's content matched the source" only when none of the
-last two is above zero; otherwise it starts "NOT every chunk was compared" and gives the numbers.
+not); differed over a listed unreadable range; and, in file backups only, differed with no range
+that can be named (below). Those five add up to the chunks read. The text in
+`verification.readback` says "every chunk's content matched the source" only when none of the last
+three is above zero; otherwise it starts "NOT every chunk was compared" and gives the numbers.
+`verification.level` is the level reached, not the one asked for (`verification.requested`): a
+read-back that did not compare every chunk reads "chunks (read-back incomplete)".
+
+**File backups: a known defect in what read-back tolerates.** A chunk of a disk is recorded by its
+place on the disk, and so are unreadable ranges. A chunk of a file is recorded by the file's
+*number*, so the range of one bad sector (file number plus place in the chunk) also matches chunks
+of other files. Such a chunk that differs is not failed, although its file may have had no read
+error: **a real difference in a healthy file can pass read-back.** It needs a file backup, the
+"skip" choice for read errors, and at least one unreadable sector. The result no longer blames an
+unreadable range for it: the chunk is counted as differing with no range that can be named, the
+text says the difference may be real, and the level is incomplete. The tolerance itself is older
+than this document and is **not changed** here; changing it changes what passes and fails.
 
 ## Remaining validation gaps
 

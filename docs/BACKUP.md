@@ -272,7 +272,9 @@ is not failed when it differs, a piece that cannot be read again is counted as v
 listed, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
 the source, and the second read may come from the system's cache. The result counts each of these
 cases (`verification.readback_coverage`) and says that every chunk matched only when every chunk
-was compared. Details:
+was compared. In a **file** backup the unreadable ranges do not identify their file, so after one
+unreadable sector a difference in another file may also pass; the result counts it and says the
+difference may be real. Details:
 [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".
