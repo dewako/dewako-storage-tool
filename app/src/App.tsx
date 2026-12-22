@@ -3,7 +3,7 @@ import { waterFrames } from "./waterWipe";
 import PixelBar from "./PixelBar";
 import DriveStrip from "./DriveStrip";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clock, useElapsed } from "./backupShared";
+import { clock, Popup, useElapsed } from "./backupShared";
 import logoDark from "./assets/dewako-on-dark.svg";
 import logoLight from "./assets/dewako-on-light.svg";
 import Icon, { IconName } from "./icons";
@@ -165,18 +165,26 @@ function SelfTest({ drive, reading, onChange }: { drive: Drive; reading?: Readin
         {t.running && <PixelBar task live value={t.remaining != null ? 100 - t.remaining : null} label="Self-test" />}
         {message && <small>{message}</small>}
       </div>
-      <div className="card">
-        <h2>Test history</h2>
-        {t.log.length ? (
-          <table>
-            <thead><tr><th>Type</th><th>Result</th><th>At power-on hour</th></tr></thead>
-            <tbody>
-              {t.log.map((e, i) => <tr key={i}><td>{e.kind}</td><td>{e.result}</td><td>{e.hours ?? "—"}</td></tr>)}
-            </tbody>
-          </table>
-        ) : <small>The drive has no recorded tests.</small>}
-      </div>
     </>
+  );
+}
+
+/** The tests the drive has run, shown below the speed test. */
+function TestHistory({ reading }: { reading?: Reading }) {
+  const t = reading?.smart?.self_test;
+  if (!t) return null;
+  return (
+    <div className="card">
+      <h2>Test history</h2>
+      {t.log.length ? (
+        <table>
+          <thead><tr><th>Type</th><th>Result</th><th>At power-on hour</th></tr></thead>
+          <tbody>
+            {t.log.map((e, i) => <tr key={i}><td>{e.kind}</td><td>{e.result}</td><td>{e.hours ?? "—"}</td></tr>)}
+          </tbody>
+        </table>
+      ) : <small>The drive has no recorded tests.</small>}
+    </div>
   );
 }
 
@@ -554,6 +562,7 @@ export default function App() {
   const [selected, setSelected] = useState(0);
   const [tab, setTab] = useState(0);
   const ident = useIdentity();
+  const [about, setAbout] = useState(false);
   const [restoreArchive, setRestoreArchive] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
@@ -746,8 +755,28 @@ export default function App() {
           ))}
         </nav>
         <div className="foot">
+          <button type="button" className="about" onClick={() => setAbout(true)}><Icon name="info" />About</button>
           <ThemeSwitch theme={theme} onChange={pourTo} />
         </div>
+        {about && (
+          <Popup onClose={() => setAbout(false)}>
+            <h2 className="about-title">
+              <img className="on-dark" src={logoDark} alt="Dewako" />
+              <img className="on-light" src={logoLight} alt="Dewako" />
+              <span>Storage Suite</span>
+            </h2>
+            {ident ? (
+              <table className="facts">
+                <tbody>
+                  <tr><th>Product</th><td>{ident.product}</td></tr>
+                  <tr><th>Version</th><td>{ident.version}</td></tr>
+                  <tr><th>Edition</th><td>{ident.winpe ? "Recovery Environment (WinPE)" : "Windows"}</td></tr>
+                  <tr><th>Logs and journals</th><td>{ident.data_dir.Ok ?? ident.data_dir.Err}</td></tr>
+                </tbody>
+              </table>
+            ) : <small>Reading…</small>}
+          </Popup>
+        )}
       </aside>
       <div className="page">
         {PER_DRIVE.includes(tab) && drives.length > 0 && (
@@ -806,6 +835,7 @@ export default function App() {
               {tab === 2 && <Information key={drive.id} drive={drive} reading={readings[drive.id]} />}
               {tab === 3 && <SelfTest key={drive.id} drive={drive} reading={readings[drive.id]} onChange={refresh} />}
               {tab === 3 && <SpeedTest key={`speed${drive.id}`} drive={drive} />}
+              {tab === 3 && <TestHistory reading={readings[drive.id]} />}
               {tab === 4 && <Alerts active={active} settings={settings} onChange={saveSettings} />}
               {tab === 5 && <Recovery key={drive.id} drive={drive} />}
               {tab === 6 && <CloneDrive key={drive.id} drive={drive} />}

@@ -54,7 +54,8 @@ const offlineWhy = (disk: Disk) =>
  * A block's share of the disk row, at least 8%. Scaled by 100 because flex-grow
  * values that add up to less than 1 would leave part of the row empty.
  */
-const share100 = (size: number, of: number) => 100 * Math.max(size / of, 0.08);
+/** Width in proportion to the disk, so what is drawn is the space it takes. */
+const share100 = (size: number, of: number) => (100 * size) / of;
 
 type Menu = {
   x: number; y: number; disk: Disk; part?: Part; region?: Region;
@@ -154,18 +155,20 @@ function Edge({ disk, part, value, onStart, onChange }: {
   const { min, current, max } = resizeRange(part, disk.partitions, disk.size);
   const now = value ? Number(value) : current;
   const set = (mb: number) => onChange(String(Math.min(max, Math.max(min, Math.round(mb)))));
-  const from = useRef<{ x: number; mb: number } | null>(null);
+  const from = useRef<{ x: number; mb: number; perPx: number } | null>(null);
   return (
     <div className="edge" role="separator" tabIndex={0} aria-orientation="vertical" aria-label="Resize partition"
       aria-valuemin={min} aria-valuemax={max} aria-valuenow={now}
       title="Drag left to shrink, right to grow. Arrow keys work too."
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
-        from.current = { x: e.clientX, mb: now };
+        // The bar's whole width stands for the whole disk, so the edge stays under the mouse.
+        const bar = e.currentTarget.closest(".parts")?.clientWidth || 800;
+        from.current = { x: e.clientX, mb: now, perPx: disk.size / 1048576 / bar };
         onStart();
       }}
       onPointerMove={(e) => {
-        if (from.current) set(from.current.mb + ((e.clientX - from.current.x) * (max - min)) / 300);
+        if (from.current) set(from.current.mb + (e.clientX - from.current.x) * from.current.perPx);
       }}
       onPointerUp={() => { from.current = null; }}
       onPointerCancel={() => { from.current = null; }}
@@ -454,6 +457,20 @@ export default function Partitions() {
   const part = picked?.region ? undefined : disk?.partitions.find((p) => p.offset === picked?.offset);
   const region = picked?.region ? disk?.free?.find((r) => r.offset === picked.offset) : undefined;
 
+  /** The size the selected partition is being given in the size box, or null when it is not being changed. */
+  const previewMb = (d: Disk, p: Part): number | null => {
+    const mine = picked?.disk === d.number && picked.offset === p.offset && !picked.region;
+    if (!mine || !size || !canResize(d, p) || blocked(d, p)) return null;
+    const total = Math.floor(p.size / 1048576);
+    return start.action === "split" ? total - Number(size) : Number(size);
+  };
+  /** Bytes of this unallocated region a growing partition before it is about to take. */
+  const takenBefore = (d: Disk, r: Region) => d.partitions.reduce((sum, p) => {
+    const mb = previewMb(d, p);
+    const touches = Math.abs(p.offset + p.size - r.offset) < 2 * 1048576;
+    return mb != null && touches && mb * 1048576 > p.size ? sum + mb * 1048576 - p.size : sum;
+  }, 0);
+
   return (
     <>
       <div className="row">
@@ -504,35 +521,35 @@ export default function Partitions() {
             ].sort((a, b) => a.at - b.at).map(({ p, r }) => {
               if (r) {
                 const on = picked?.disk === d.number && picked.offset === r.offset && !!picked.region;
+                const left = Math.max(r.size - takenBefore(d, r), 0);
+                if (left < 1048576 && left < r.size) return null;
                 return (
                   <button key={`free-${r.offset}`} className={on ? "on free" : "free"}
-                    style={{ flexGrow: share100(r.size, d.size) }}
+                    style={{ flexGrow: share100(left, d.size) }}
                     title="Unallocated: click to create a partition here"
                     onClick={() => select(d.number, r.offset, true)}
                     onContextMenu={(e) => openMenu(e, d, undefined, r)}>
                     <b>Unallocated</b>
-                    <small>{gb(r.size)}</small>
-                    <small>{((r.size / d.size) * 100).toFixed(1)}% of disk</small>
+                    <small>{gb(left)}</small>
+                    <small>{((left / d.size) * 100).toFixed(1)}% of disk</small>
                   </button>
                 );
               }
               if (!p) return null;
               const selected = picked?.disk === d.number && picked.offset === p.offset;
               const resizable = selected && canResize(d, p) && !blocked(d, p);
-              const range = resizeRange(p, d.partitions, d.size);
               // The size box is this partition's new size, except for Split, where it is the new
               // partition's size: this one keeps the rest.
               const totalMb = Math.floor(p.size / 1048576);
-              const newMb = !resizable || !size ? null : start.action === "split" ? totalMb - Number(size) : Number(size);
+              const newMb = previewMb(d, p);
               const bytes = newMb != null ? newMb * 1048576 : p.size;
-              // The edge follows the mouse: 300 px stands for the whole allowed range.
-              const shift = newMb != null && range.max > range.min
-                ? ((newMb - range.current) * 300) / (range.max - range.min) : 0;
+              // What a shrink gives up is drawn as free space, in proportion like the rest.
+              const gives = Math.max(p.size - bytes, 0);
               const used = p.fs && p.free != null && p.size > 0 ? p.size - p.free : null;
               const share = (n: number, of: number) => `${((n / of) * 100).toFixed(1)}%`;
               return (
                 <Fragment key={p.offset}>
-                  <button style={{ flexGrow: share100(p.size, d.size), flexBasis: Math.max(0, shift) }}
+                  <button style={{ flexGrow: share100(bytes, d.size) }}
                     className={selected ? "on" : ""}
                     onClick={() => select(d.number, p.offset)}
                     onContextMenu={(e) => openMenu(e, d, p)}>
@@ -553,12 +570,12 @@ export default function Partitions() {
                         setStart((s) => (s.action === "resize" ? s : { action: "resize", n: s.n + 1 }));
                       }} />
                   )}
-                  {shift < 0 && (
-                    <button type="button" className="freed" style={{ width: -shift }}
+                  {gives >= 1048576 && (
+                    <button type="button" className="freed" style={{ flexGrow: share100(gives, d.size) }}
                       title="Click or right-click: create a partition in this space, or only shrink"
                       onClick={(e) => { e.stopPropagation(); openMenu(e, d, p, undefined, totalMb - (newMb ?? totalMb)); }}
                       onContextMenu={(e) => openMenu(e, d, p, undefined, totalMb - (newMb ?? totalMb))}>
-                      <small>Free<br />{gb(p.size - bytes)}<br />{share(p.size - bytes, d.size)}</small>
+                      <small>Free<br />{gb(gives)}<br />{share(gives, d.size)}</small>
                     </button>
                   )}
                 </Fragment>

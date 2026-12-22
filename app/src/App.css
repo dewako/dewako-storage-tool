@@ -21,10 +21,10 @@ aside{width:232px;flex:none;overflow:auto;background:var(--side);border-right:1p
 /* The wordmark's own padding (40 of 605 units) is trimmed so it lines up with the text. */
 .brand img{display:block;width:128px;margin:-8px 0 -6px -9px}
 .brand span{font-size:18px;font-weight:500;line-height:24px}
-.brand .on-dark{display:none}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .brand .on-dark{display:block}:root:not([data-theme=light]) .brand .on-light{display:none}}
-:root[data-theme=dark] .brand .on-dark{display:block}
-:root[data-theme=dark] .brand .on-light{display:none}
+:is(.brand,.about-title) .on-dark{display:none}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) :is(.brand,.about-title) .on-dark{display:block}:root:not([data-theme=light]) :is(.brand,.about-title) .on-light{display:none}}
+:root[data-theme=dark] :is(.brand,.about-title) .on-dark{display:block}
+:root[data-theme=dark] :is(.brand,.about-title) .on-light{display:none}
 aside small.edition{padding:4px 8px 0;font-size:12px}
 aside h3{font-size:12px;font-weight:400;color:var(--muted);padding:16px 8px 4px}
 aside nav button{display:flex;align-items:center;gap:10px;width:100%;height:32px;padding:0 8px;border:0;color:var(--ink2);background:none}
@@ -34,8 +34,9 @@ aside nav button.on .icon{color:var(--good)}
 aside nav em{margin-left:auto;font-style:normal;font-size:12px;color:var(--warn)}
 .foot{margin-top:auto;padding:16px 8px 0;display:flex;flex-direction:column;gap:8px}
 /* The light and dark switch. The sun and moon trade places through a blur. */
-.foot .mode{display:flex;align-items:center;gap:10px;height:32px;padding:0 0;border:0;background:none;color:var(--ink2)}
-.foot .mode:hover:enabled{background:none;color:var(--ink)}
+.foot :is(.mode,.about){display:flex;align-items:center;gap:10px;height:32px;padding:0 0;border:0;background:none;color:var(--ink2)}
+.foot :is(.mode,.about):hover:enabled{background:none;color:var(--ink)}
+.about-title{display:flex;align-items:center;gap:10px;margin:0 0 12px}.about-title img{height:30px}.about-title span{font-size:18px}
 .swap{display:grid;width:16px;height:16px}
 .swap .icon{grid-area:1/1;transition:opacity .2s,filter .2s,transform .2s}
 .swap .icon:nth-child(1){opacity:1}
@@ -53,8 +54,8 @@ aside nav em{margin-left:auto;font-style:normal;font-size:12px;color:var(--warn)
 .strip{position:relative;flex:none;border-bottom:1px solid var(--line)}
 .drives{display:flex;gap:4px;padding:8px 24px;overflow-x:auto;scrollbar-width:none}
 .drives::-webkit-scrollbar{display:none}
-.strip .arrow{position:absolute;z-index:2;top:50%;margin-top:-16px;width:32px;height:32px;border-radius:16px;padding:0;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 16px oklch(0% 0 0/.4)}
-.strip .arrow.left{left:6px}.strip .arrow.right{right:6px}
+.strip .arrow{position:absolute;z-index:2;top:50%;margin-top:-30px;width:60px;height:60px;border-radius:30px;padding:0;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 16px oklch(0% 0 0/.4)}
+.strip .arrow .icon{width:34px;height:34px;stroke-width:2.6}.strip .arrow.left{left:6px}.strip .arrow.right{right:6px}
 .drives .meter{display:grid;grid-template-columns:44px 1fr 40px;align-items:center;gap:6px}
 .drives .meter small{padding:0}
 .drives .meter small:last-child{text-align:right}
@@ -120,9 +121,9 @@ input[type=text],input[type=password]{font:inherit;color:var(--ink);background:v
 pre{font:13px/1.5 "Cascadia Mono",Consolas,monospace;overflow-x:auto;margin:8px 0}
 .map{display:grid;grid-template-columns:repeat(50,1fr);gap:2px;margin:10px 0}.map i{aspect-ratio:1;border-radius:2px}
 .key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
-.parts{display:flex;gap:4px;overflow-x:auto}.parts button{flex-basis:0;min-width:110px}
+.parts{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}.parts::-webkit-scrollbar{display:none}.parts button{flex-basis:0;min-width:110px}
 /* The space a pending shrink frees: as wide as the drag, and clickable. */
-.parts button.freed{flex:none;min-width:0;padding:0;cursor:pointer}
+.parts button.freed{flex-basis:0;min-width:72px;padding:0;cursor:pointer}
 /* Unallocated space: hatched, so it does not read as a partition. */
 .parts button.free{background:repeating-linear-gradient(135deg,transparent 0 6px,color-mix(in srgb,currentColor 10%,transparent) 6px 12px);border-style:dashed}
 select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
