@@ -1,4 +1,4 @@
-# The 39 ignored tests and the timing-test failure
+# The ignored tests (39, then 41) and the timing-test failure
 
 Counted with `--list --ignored` at the head that carries this file. An ignored test does not
 run in CI or in a plain `cargo test`; it needs `--ignored`, usually elevated, and many need a
@@ -90,3 +90,14 @@ once in a serial run (274 passed).
   unlikely to be related to the fixes.
 * **Proposed follow-up:** run it in a serial group or give the simulation a wider margin.
   Not done in this round.
+
+## Added for the live-backup exclusion (41 ignored tests now)
+
+Both need `DEWAKO_BACKUP_DISK`, a new virtual disk with an NTFS, an exFAT and a FAT32 volume, and to be run from `app/src-tauri`; both take the disk through `disks::require_disposable`.
+
+| Test | What it shows |
+|---|---|
+| `backup::real_vss_exclusion_covers_everything_that_changes` | Every captured cluster that changed while a snapshot existed lies inside the exclusions; no captured extent touches them |
+| `backup::real_vss_backup_restore_validation` | A live backup lists its exclusions and labels the image; the restored volumes mount, their files match, `chkdsk` is clean, and two snapshot cycles on the restored NTFS volume leave it clean |
+
+See `VSS_SNAPSHOT_STORAGE.md` for the results.

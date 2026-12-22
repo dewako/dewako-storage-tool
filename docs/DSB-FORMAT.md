@@ -146,7 +146,8 @@ the index is lost.
 Kind (`disk`, `partitions`, `files`), description, tags, the source disk (model,
 serial, size, logical and physical sector, GPT/MBR, table id, bus), every partition
 entry (offset, length, type, GUIDs, name, attributes, letter, label, file system, its
-support status, capture method, bytes captured, consistency, notes), the disk ranges
+support status, capture method, bytes captured, consistency, notes, and an optional
+`exclusions` list of ranges stored as zeros on purpose), the disk ranges
 captured outside partitions, compression and encryption settings, chunk size, live
 mode, the file list for file archives, limitations, and the plan hash (BLAKE3 of the
 list of extents to capture; a resumed backup must match it).

@@ -208,6 +208,11 @@ The app shows the same table with a reason in every cell (`capability.rs`).
   `Win32_ShadowCopy`, context ClientAccessible). No VSS writers are involved, so open
   databases are as after a power cut. Application-consistent snapshots would need the
   VSS requester COM interface, which is not implemented.
+- The snapshot's own storage files (`System Volume Information\{id}{3808876b-…}`) are not stable
+  while the snapshot exists, so a live backup stores their clusters as zeros, found exactly from
+  the snapshot's file table (an error if that cannot be proved), lists them in the manifest and the
+  result, and labels the image "not a sector-for-sector image". Details and limits:
+  [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 - Other mounted volumes are locked for the whole capture ("consistent: nothing could
   write to it"); a BitLocker system volume cannot be captured live.
 - The Windows boot partition (the EFI system partition, FAT32) can be neither
