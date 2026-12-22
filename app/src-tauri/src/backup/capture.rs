@@ -15,7 +15,7 @@ use super::archive::{Checkpoint, Writer};
 use super::codec::{self, Compression};
 use super::crypto::{self, Keys};
 use super::format::{Kind, PRELUDE, Prelude, aad};
-use super::manifest::{Method, PartEntry};
+use super::manifest::{FileRange, Method, PartEntry};
 use crate::storage::device::Device;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -192,6 +192,21 @@ pub struct Stats {
     pub raw: AtomicU64,
     pub packed: AtomicU64,
     pub unreadable: Mutex<Vec<(u64, u64)>>,
+    /// Those of them that are in files of a file backup, each with its file.
+    pub unreadable_files: Mutex<Vec<FileRange>>,
+}
+
+/// Lists what of one piece could not be read. `bad` places each range at the piece's `offset`
+/// plus its place in the piece. For a piece of a file that `offset` is the file's number, not a
+/// place, so the file and the place in it are listed as well.
+fn record_unreadable(stats: &Stats, piece: &Extent, bad: Vec<(u64, u64)>) {
+    if bad.is_empty() {
+        return;
+    }
+    if piece.part == super::files::FILE_PART {
+        stats.unreadable_files.lock().unwrap().extend(bad.iter().map(|&(at, length)| FileRange { file: piece.offset, offset: piece.source_offset + (at - piece.offset), length }));
+    }
+    stats.unreadable.lock().unwrap().extend(bad);
 }
 
 /// Reads `buf.len()` bytes; on an error, reads in halves down to one sector and stores
@@ -367,11 +382,13 @@ pub fn run(w: &mut Writer, r: Run, checkpoint: &mut dyn FnMut(Checkpoint, usize)
                     };
                     let mut buf = vec![0u8; piece.length as usize];
                     let t = Instant::now();
-                    if let Err(e) = read_robust(dev.as_ref(), piece.source_offset, &mut buf, piece.offset, p.on_error == "stop", &stats.unreadable) {
+                    let bad = Mutex::new(Vec::new());
+                    if let Err(e) = read_robust(dev.as_ref(), piece.source_offset, &mut buf, piece.offset, p.on_error == "stop", &bad) {
                         *failed.lock().unwrap() = Some(e);
                         stop.store(true, Relaxed);
                         return;
                     }
+                    record_unreadable(&stats, &piece, bad.into_inner().unwrap_or_else(|e| e.into_inner()));
                     stats.read_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
                     stats.read.fetch_add(piece.length, Relaxed);
                     if work_tx.send((i, buf)).is_err() {

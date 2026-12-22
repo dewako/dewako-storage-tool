@@ -740,91 +740,168 @@ impl Device for BadSpot {
     }
 }
 
-/// In a file backup a piece's `offset` is the file's number, so the range recorded for one bad
-/// sector of one file also matches pieces of other files. Read-back still passes and fails as it
-/// did, but the result must not give that range as the reason for another file's difference, and
-/// must not say the read-back level was reached. Run through the real backup, so the ranges are
-/// the ones it records.
-#[test]
-fn a_file_backups_read_back_never_blames_one_files_bad_sector_for_another_files_difference() {
-    const P: u64 = 64 * 1024;
-    let files: Vec<Arc<Memory>> = (0..3u8)
-        .map(|n| {
-            let m = Arc::new(Memory::new(2 * P, 512));
-            m.data.lock().unwrap().fill(n + 1);
-            m
-        })
-        .collect();
-    // File 0 has one bad sector; files 1 and 2 are healthy. Source n + 1 is file n.
-    let open_with = |files: Vec<Arc<Memory>>, bad: [Option<(u64, u64)>; 3]| -> Opener { Arc::new(move |i| Ok(Box::new(BadSpot(files[i - 1].clone(), bad[i - 1])) as Box<dyn Device>)) };
-    let open = open_with(files.clone(), [Some((100, 100)), None, None]);
-    let extents: Vec<capture::Extent> = (0..3)
-        .map(|n| capture::Extent { offset: n, length: 2 * P, part: super::files::FILE_PART, source: n as usize + 1, source_offset: 0 })
-        .collect();
-    let pieces = capture::pieces(&extents, P);
-    let m = Manifest {
-        format: "DSB 1.0".into(),
-        tool: TOOL.into(),
-        created: 0,
-        kind: "files".into(),
-        description: "test".into(),
-        tags: vec![],
-        source: SourceDisk::default(),
-        partitions: vec![],
-        disk_ranges: vec![],
-        method: "files".into(),
-        compression: Compression::RECOMMENDED,
-        encryption: "none".into(),
-        chunk_size: P as u32,
-        mode: "test".into(),
-        files: vec![],
-        file_roots: vec![],
-        limitations: vec![],
-        plan_hash: capture::plan_hash(&pieces),
-    };
-    let dir = tmpdir("files-readback");
-    let path = dir.join("F.dsb");
-    let made = Made { path: path.clone(), dir };
-    let job = Job {
-        path: &path,
-        split: 0,
-        secrets: None,
-        manifest: m,
-        pieces: pieces.clone(),
-        perf: Performance { chunk_size: P as u32, workers: 2, readers: 1, window: 4, background: false, on_error: "skip".into() },
-        open: open.clone(),
-        stats: Arc::new(Stats::default()),
-        cancel: &AtomicBool::new(false),
-    };
-    let (_, results) = backup(job, &mut |_, _, _| {}).unwrap();
-    // The recorded range is "file number + place in the piece": it lies on every file's first numbers.
-    assert_eq!(results.unreadable, vec![(0, 512)]);
-    let (_, _, idx) = load(&made.path, None);
-    let total: u64 = pieces.iter().map(|p| p.length).sum();
+const FILE_PIECE: u64 = 64 * 1024;
 
-    // A healthy file changes after it was backed up. Not a failure, as before (the tolerance is
-    // unchanged), but no unreadable range is given as its reason.
-    files[2].data.lock().unwrap()[1000] ^= 0x40;
-    let rb = super::engine::read_back(&idx, &pieces, &open, &results.unreadable, total).unwrap();
-    assert_eq!((rb.overlap_pieces, rb.unattributed_pieces, rb.unattributed_bytes), (0, 1, P), "{rb:?}");
-    // File 0's bad chunk cannot be read again; whether that was its own range cannot be told.
-    assert_eq!((rb.unreadable_pieces, rb.unreadable_unattributed_pieces, rb.unreadable_unlisted_pieces), (1, 1, 0), "{rb:?}");
-    assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces + rb.unattributed_pieces, rb.pieces);
-    assert!(!rb.complete());
+/// Source `n + 1` is file `n`; `bad[n]` is a stretch of it that cannot be read.
+fn open_files(files: &[Arc<Memory>], bad: [Option<(u64, u64)>; 3]) -> Opener {
+    let files = files.to_vec();
+    Arc::new(move |i| Ok(Box::new(BadSpot(files[i - 1].clone(), bad[i - 1])) as Box<dyn Device>))
+}
+
+/// A real file backup of three files of two pieces each, with the given bad stretches.
+struct FileBackup {
+    made: Made,
+    files: Vec<Arc<Memory>>,
+    pieces: Vec<capture::Extent>,
+    idx: Vec<format::IndexEntry>,
+    results: super::manifest::Results,
+}
+
+impl FileBackup {
+    fn with(bad: [Option<(u64, u64)>; 3]) -> FileBackup {
+        let files: Vec<Arc<Memory>> = (0..3u8)
+            .map(|n| {
+                let m = Arc::new(Memory::new(2 * FILE_PIECE, 512));
+                m.data.lock().unwrap().fill(n + 1);
+                m
+            })
+            .collect();
+        let extents: Vec<capture::Extent> = (0..3)
+            .map(|n| capture::Extent { offset: n, length: 2 * FILE_PIECE, part: super::files::FILE_PART, source: n as usize + 1, source_offset: 0 })
+            .collect();
+        let pieces = capture::pieces(&extents, FILE_PIECE);
+        let m = Manifest {
+            format: "DSB 1.0".into(),
+            tool: TOOL.into(),
+            created: 0,
+            kind: "files".into(),
+            description: "test".into(),
+            tags: vec![],
+            source: SourceDisk::default(),
+            partitions: vec![],
+            disk_ranges: vec![],
+            method: "files".into(),
+            compression: Compression::RECOMMENDED,
+            encryption: "none".into(),
+            chunk_size: FILE_PIECE as u32,
+            mode: "test".into(),
+            files: vec![],
+            file_roots: vec![],
+            limitations: vec![],
+            plan_hash: capture::plan_hash(&pieces),
+        };
+        let dir = tmpdir("files-readback");
+        let path = dir.join("F.dsb");
+        let made = Made { path: path.clone(), dir };
+        let job = Job {
+            path: &path,
+            split: 0,
+            secrets: None,
+            manifest: m,
+            pieces: pieces.clone(),
+            perf: Performance { chunk_size: FILE_PIECE as u32, workers: 2, readers: 2, window: 4, background: false, on_error: "skip".into() },
+            open: open_files(&files, bad),
+            stats: Arc::new(Stats::default()),
+            cancel: &AtomicBool::new(false),
+        };
+        let (_, results) = backup(job, &mut |_, _, _| {}).unwrap();
+        let (_, _, idx) = load(&made.path, None);
+        FileBackup { made, files, pieces, idx, results }
+    }
+
+    /// Read-back with one byte of one file changed for its duration.
+    fn read_back_with_change(&self, bad_now: [Option<(u64, u64)>; 3], change: Option<(usize, u64)>) -> Result<super::engine::ReadBack, String> {
+        let flip = || {
+            if let Some((file, at)) = change {
+                self.files[file].data.lock().unwrap()[at as usize] ^= 0x40;
+            }
+        };
+        flip();
+        let total = self.pieces.iter().map(|p| p.length).sum();
+        let r = super::engine::read_back(&self.idx, &self.pieces, &open_files(&self.files, bad_now), &self.results.unreadable, &self.results.unreadable_files, total);
+        flip();
+        r
+    }
+}
+
+const NONE_BAD: [Option<(u64, u64)>; 3] = [None, None, None];
+
+/// Only file `file` has a bad stretch.
+fn one_bad(file: usize, from: u64, len: u64) -> [Option<(u64, u64)>; 3] {
+    let mut bad = NONE_BAD;
+    bad[file] = Some((from, len));
+    bad
+}
+
+/// An unreadable sector excuses nothing in any other file. Every pair of files is tried, with the
+/// bad sector and the change in either order, at the start of the file (where the old matching by
+/// file number reached furthest) and in either piece of the changed file.
+#[test]
+fn a_bad_sector_in_one_file_never_excuses_a_difference_in_another() {
+    for bad in 0..3 {
+        let b = FileBackup::with(one_bad(bad, 100, 100));
+        assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: bad as u64, offset: 0, length: 512 }]);
+        for changed in (0..3).filter(|c| *c != bad) {
+            for at in [1000, FILE_PIECE + 1000] {
+                let e = b.read_back_with_change(NONE_BAD, Some((changed, at))).unwrap_err();
+                assert!(e.contains(&format!("file number {changed} ")) && e.contains(&format!("at byte {} of that file", at / FILE_PIECE * FILE_PIECE)), "bad {bad}, changed {changed} at {at}: {e}");
+            }
+        }
+        assert!(b.made.path.exists());
+    }
+}
+
+/// The bad sector's own file is still treated as a disk is: the piece that holds the sector is
+/// not failed when it differs or cannot be read, and is counted; every other piece of that file
+/// is compared and fails.
+#[test]
+fn a_bad_sector_excuses_only_the_piece_of_its_own_file_that_holds_it() {
+    // In the second piece of file 1.
+    let b = FileBackup::with(one_bad(1, FILE_PIECE + 100, 100));
+    assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: 1, offset: FILE_PIECE, length: 512 }]);
+    // The list by number alone does not say where: it is kept only for its count.
+    assert_eq!(b.results.unreadable.len(), 1);
+
+    // The sector reads at read-back, so the piece differs from the zeros that were stored.
+    let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.overlap_pieces, rb.overlap_bytes, rb.unreadable_pieces), (6, 5, 1, FILE_PIECE, 0), "{rb:?}");
     let t = rb.text();
-    assert!(t.starts_with("NOT every chunk was compared") && t.contains("the difference may be real") && t.contains("do not identify the file"), "{t}");
-    assert!(!t.contains("overlap a range listed") && !t.contains("all overlap ranges listed") && !t.contains("every chunk's content matched"), "{t}");
+    assert!(t.starts_with("NOT every chunk was compared") && t.contains("overlap a range listed as unreadable"), "{t}");
+    assert!(!t.contains("every chunk's content matched"), "{t}");
     assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "chunks (read-back incomplete)");
 
-    // With nothing recorded as unreadable the same difference fails, and names the file and the
-    // place in it rather than a place "on the source".
-    let healthy = open_with(files.clone(), [None, None, None]);
-    let e = super::engine::read_back(&idx[2..], &pieces[2..], &healthy, &[], total).unwrap_err();
-    assert!(e.contains("file number 2 ") && e.contains("at byte 0 of that file"), "{e}");
-    // A file chunk that can no longer be read, with nothing recorded: the backup did read it.
-    files[2].data.lock().unwrap()[1000] ^= 0x40;
-    let now_bad = open_with(files.clone(), [None, Some((0, 512)), None]);
-    let rb = super::engine::read_back(&idx[2..], &pieces[2..], &now_bad, &[], total).unwrap();
-    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.unreadable_unattributed_pieces), (1, 1, 0), "{rb:?}");
+    // The sector still fails: not compared, and known to be listed.
+    let rb = b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap();
+    assert_eq!((rb.matched_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (5, 1, 0, 0), "{rb:?}");
+    assert!(rb.text().contains("all overlap ranges listed as unreadable"), "{}", rb.text());
+
+    // The other piece of the same file has no bad sector: a difference there fails.
+    let e = b.read_back_with_change(NONE_BAD, Some((1, 1000))).unwrap_err();
+    assert!(e.contains("file number 1 ") && e.contains("at byte 0 of that file"), "{e}");
+
+    // A piece of another file that becomes unreadable is not excused as listed.
+    let rb = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap();
+    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces), (1, 1), "{rb:?}");
     assert!(rb.text().contains("the backup could read them"), "{}", rb.text());
+}
+
+/// Healthy files: nothing is listed, the read-back is complete and says so, and a difference fails.
+#[test]
+fn healthy_files_read_back_completely_and_any_difference_fails() {
+    let b = FileBackup::with(NONE_BAD);
+    assert!(b.results.unreadable.is_empty() && b.results.unreadable_files.is_empty());
+    let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.matched_bytes), (6, 6, 6 * FILE_PIECE));
+    assert!(rb.complete());
+    assert!(rb.text().starts_with("every chunk's content matched the source"), "{}", rb.text());
+    assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "readback");
+    for file in 0..3 {
+        let e = b.read_back_with_change(NONE_BAD, Some((file, 2 * FILE_PIECE - 1))).unwrap_err();
+        assert!(e.contains(&format!("file number {file} ")), "{e}");
+    }
+    // A record without the list, as every archive made before it is, still reads; an empty list
+    // is not written.
+    let json = serde_json::to_value(&b.results).unwrap();
+    assert!(json.get("unreadable_files").is_none(), "{json}");
+    assert!(serde_json::from_value::<super::manifest::Results>(json).unwrap().unreadable_files.is_empty());
 }

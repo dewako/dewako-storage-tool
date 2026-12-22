@@ -126,6 +126,16 @@ pub struct Manifest {
     pub plan_hash: String,
 }
 
+/// A stretch of one file of a file archive.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRange {
+    /// The file's number in the manifest's list.
+    pub file: u64,
+    /// Where it starts, in bytes from the start of the file.
+    pub offset: u64,
+    pub length: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Results {
     pub finished: u64,
@@ -137,6 +147,11 @@ pub struct Results {
     pub compressed_chunks: u64,
     /// Ranges that could not be read: stored as zeros and listed here.
     pub unreadable: Vec<(u64, u64)>,
+    /// The same ranges for a file archive, each with the file it is in. `unreadable` places a
+    /// file's range by the file's number, so there only the number of entries means anything;
+    /// which file a range belongs to is told here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_files: Vec<FileRange>,
     pub sessions: u32,
     pub elapsed_ms: u64,
     pub read_ms: u64,
