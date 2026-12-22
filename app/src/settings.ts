@@ -65,6 +65,11 @@ export type Settings = Limits & {
   reportCompany: string;
   reportFooter: string;
   reportLogo: string;
+  /** Keep running in the notification area when the window is closed. */
+  trayMode: boolean;
+  /** Short self-tests of every drive on a schedule, while the app is running. */
+  scheduleChecks: "off" | "daily" | "weekly";
+  scheduleHour: number;
 };
 
 export const TEXT_SIZES = [90, 100, 110, 125];
@@ -79,6 +84,7 @@ export const ALERT_KINDS: [string, string][] = [
   ["health", "Health below the limit"],
   ["temperature", "Temperature at or above the limit"],
   ["space", "A volume is nearly full"],
+  ["selftest", "A drive's last self-test failed"],
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -90,7 +96,7 @@ export const DEFAULT_SETTINGS: Settings = {
   remindHours: 0, alertLogDays: 0, reopenLast: false, confirmQuit: true, keepAwake: true,
   speedSeconds: 5, speedWrites: true, speedAcross: false, backupWorkers: 0, backupBackground: false,
   fahrenheit: false, sizeUnits: "mixed", isoDates: false, textSize: 100, compact: false, hiddenTabs: [],
-  reportCompany: "", reportFooter: "", reportLogo: "",
+  reportCompany: "", reportFooter: "", reportLogo: "", trayMode: false, scheduleChecks: "off", scheduleHour: 3,
 };
 
 const whole = (v: unknown, lo: number, hi: number, fallback: number) =>
@@ -144,8 +150,19 @@ export function readSettings(raw: unknown): Settings {
     hiddenTabs: Array.isArray(r.hiddenTabs) ? [...new Set(r.hiddenTabs.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 12))] : [],
     reportCompany: typeof r.reportCompany === "string" ? r.reportCompany.slice(0, 80) : "",
     reportFooter: typeof r.reportFooter === "string" ? r.reportFooter.slice(0, 200) : "",
+    trayMode: flag(r.trayMode, d.trayMode),
+    scheduleChecks: r.scheduleChecks === "daily" || r.scheduleChecks === "weekly" ? r.scheduleChecks : "off",
+    scheduleHour: whole(r.scheduleHour, 0, 23, d.scheduleHour),
     reportLogo: typeof r.reportLogo === "string" && /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(r.reportLogo) && r.reportLogo.length <= MAX_LOGO * 1.4 ? r.reportLogo : "",
   };
+}
+
+/** The most recent moment a scheduled check was due: this hour today (or the last Sunday) at the hour chosen. */
+export function latestSlot(now: Date, mode: "daily" | "weekly", hour: number): number {
+  const slot = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 0, 0, 0);
+  if (mode === "weekly") slot.setDate(slot.getDate() - slot.getDay());
+  while (slot.getTime() > now.getTime()) slot.setDate(slot.getDate() - (mode === "weekly" ? 7 : 1));
+  return slot.getTime();
 }
 
 /** Alert history entries newest first, cut to the days kept (0: only the count limit applies). */

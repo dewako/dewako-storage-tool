@@ -9,10 +9,16 @@ export type DriveState = {
   temperature?: number | null;
   passed?: boolean;
   badSectors?: number;
+  /** The newest self-test's result as the drive words it, when the drive keeps a log. */
+  lastTest?: { result: string; hours: number | null };
   volumes: { letter: string; size: number; free: number }[];
 };
 
 export type Alert = { key: string; level: "warn" | "crit"; text: string };
+
+/** Whether a self-test result, as smartctl words it, is a failure ("Completed without error" is not). */
+export const failedTest = (result: string) =>
+  !/without error|in progress|never|aborted|interrupted/i.test(result) && /fail|error|fatal|unknown|electrical|servo|read/i.test(result);
 
 /** What is wrong with a drive right now. Keys stay stable while the problem lasts. */
 export function findAlerts(d: DriveState, limits: Limits): Alert[] {
@@ -20,6 +26,10 @@ export function findAlerts(d: DriveState, limits: Limits): Alert[] {
   const add = (key: string, level: Alert["level"], text: string) => alerts.push({ key, level, text });
 
   if (d.passed === false) add("failing", "crit", "The drive reports that it is failing. Back up now.");
+  if (d.lastTest && failedTest(d.lastTest.result)) {
+    // The power-on hour is part of the key, so a later failed test raises a fresh alert.
+    add(`selftest:${d.lastTest.hours ?? ""}`, "crit", `The drive's last self-test failed: ${d.lastTest.result}.`);
+  }
   if (d.badSectors) {
     // The count is part of the key, so growth raises a fresh alert.
     add(`sectors:${d.badSectors}`, "crit", `${d.badSectors} reallocated, pending or uncorrectable sectors.`);

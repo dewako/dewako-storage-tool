@@ -539,6 +539,108 @@ fn hold_close(on: bool) {
     HOLD_CLOSE.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Whether closing the window only hides it, leaving the app in the notification area.
+static TRAY_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn show_main(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Puts the app's icon in the notification area, or takes it away. While it is there, closing
+/// the window hides it and the app goes on watching the drives.
+#[tauri::command]
+fn set_tray(app: tauri::AppHandle, on: bool) -> Result<(), String> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    if !on {
+        TRAY_MODE.store(false, std::sync::atomic::Ordering::SeqCst);
+        let _ = app.remove_tray_by_id("main");
+        return Ok(());
+    }
+    if app.tray_by_id("main").is_none() {
+        let open = MenuItem::with_id(&app, "open", "Open Dewako Storage Suite", true, None::<&str>).map_err(|e| e.to_string())?;
+        let quit = MenuItem::with_id(&app, "quit", "Quit", true, None::<&str>).map_err(|e| e.to_string())?;
+        let menu = Menu::with_items(&app, &[&open, &quit]).map_err(|e| e.to_string())?;
+        let mut tray = TrayIconBuilder::with_id("main")
+            .tooltip("Dewako Storage Suite")
+            .menu(&menu)
+            .show_menu_on_left_click(false)
+            .on_menu_event(|app, event| match event.id.as_ref() {
+                "open" => show_main(app),
+                "quit" => {
+                    if HOLD_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
+                        // A job is running: the window asks before anything is stopped.
+                        use tauri::Emitter;
+                        show_main(app);
+                        let _ = app.emit("close-held", ());
+                    } else {
+                        app.exit(0);
+                    }
+                }
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    show_main(tray.app_handle());
+                }
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(&app).map_err(|e| e.to_string())?;
+    }
+    TRAY_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Whether the program was started with `--tray`, which keeps its window hidden at first.
+#[tauri::command]
+fn launched_hidden() -> bool {
+    std::env::args().any(|a| a == "--tray")
+}
+
+#[tauri::command]
+fn show_window(app: tauri::AppHandle) {
+    show_main(&app);
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Dewako Storage Suite";
+
+fn reg(args: &[&str]) -> Result<std::process::Output, String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    run_hidden(&format!(r"{root}\System32\reg.exe"), args)
+}
+
+/// Whether Windows starts the app when the user signs in.
+#[tauri::command]
+fn autostart_get() -> bool {
+    reg(&["query", RUN_KEY, "/v", RUN_VALUE]).is_ok_and(|out| out.status.success())
+}
+
+/// Starts the app, with its window hidden, when this user signs in; or stops doing so. Only this
+/// user's own list is changed.
+#[tauri::command]
+fn autostart_set(on: bool) -> Result<(), String> {
+    let out = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let command = format!("\"{}\" --tray", exe.display());
+        reg(&["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &command, "/f"])?
+    } else {
+        // Already absent is the same as done.
+        if !autostart_get() {
+            return Ok(());
+        }
+        reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?
+    };
+    out.status.success().then_some(()).ok_or_else(|| "Windows did not change the startup list.".to_string())
+}
+
 /// Closes the app after the user said yes to the question the held-back close raised.
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
@@ -853,7 +955,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             use tauri::Emitter;
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if HOLD_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
+                if TRAY_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if HOLD_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = window.emit("close-held", ());
                 }
@@ -861,6 +966,12 @@ pub fn run() {
         })
         .setup(|app| {
             fit_to_screen(app);
+            if launched_hidden() {
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             environment::log("session-start", serde_json::json!({ "program": "app", "facts": environment::session_facts() }));
             Ok(())
         })
@@ -929,6 +1040,11 @@ pub fn run() {
             set_nickname,
             keep_awake,
             hold_close,
+            set_tray,
+            launched_hidden,
+            show_window,
+            autostart_get,
+            autostart_set,
             read_logo,
             tools_status,
             quit_app,

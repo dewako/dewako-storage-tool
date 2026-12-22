@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_LIMITS, findAlerts } from "../src/alerts.ts";
+import { DEFAULT_LIMITS, failedTest, findAlerts } from "../src/alerts.ts";
 import { defaults } from "../src/backupPlan.ts";
 import { readDriveOptions, withOption } from "../src/driveOptions.ts";
-import { DEFAULT_SETTINGS, backupPrefs, exportBundle, historySpacing, importBundle, keepLog, needsGate, reminderDue, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
+import { DEFAULT_SETTINGS, latestSlot, backupPrefs, exportBundle, historySpacing, importBundle, keepLog, needsGate, reminderDue, inQuietHours, pruneHistory, readSettings } from "../src/settings.ts";
 
 test("nothing stored gives the defaults, and bad values are repaired", () => {
   assert.deepEqual(readSettings(undefined), DEFAULT_SETTINGS);
@@ -76,4 +76,24 @@ test("settings export and import round-trip, and a stranger's file is refused", 
   assert.deepEqual(back, { settings: s, drives: { A: { nickname: "X" } }, theme: "dark" });
   assert.equal(importBundle("{\"kind\":\"other\"}"), null);
   assert.equal(importBundle("not json"), null);
+});
+
+test("scheduled checks are due at the most recent slot", () => {
+  const at = (d: number, h: number) => new Date(2026, 11, d, h, 30).getTime();
+  const slot = (d: number, h: number) => new Date(2026, 11, d, h, 0).getTime();
+  assert.equal(latestSlot(new Date(at(16, 5)), "daily", 3), slot(16, 3));
+  assert.equal(latestSlot(new Date(at(16, 2)), "daily", 3), slot(15, 3));
+  // 2026-12-20 is a Sunday.
+  assert.equal(latestSlot(new Date(at(23, 12)), "weekly", 3), slot(20, 3));
+  assert.equal(latestSlot(new Date(at(20, 2)), "weekly", 3), slot(13, 3));
+});
+
+test("a failed self-test is an alert; a good or stopped one is not", () => {
+  assert.ok(failedTest("Completed: read failure") && failedTest("Completed: electrical failure"));
+  assert.ok(!failedTest("Completed without error") && !failedTest("Aborted by host") && !failedTest("Self-test routine in progress"));
+  const drive = { health: 100, temperature: 30, passed: true, badSectors: 0, volumes: [] };
+  const keys = (result: string) => findAlerts({ ...drive, lastTest: { result, hours: 7611 } }, DEFAULT_LIMITS).map((a) => a.key);
+  assert.deepEqual(keys("Completed: read failure"), ["selftest:7611"]);
+  assert.deepEqual(keys("Completed without error"), []);
+  assert.deepEqual(findAlerts({ ...drive, lastTest: { result: "Completed: read failure", hours: 1 } }, { ...DEFAULT_LIMITS, mute: ["selftest"] }), []);
 });

@@ -13,7 +13,7 @@ import { reportHtml, Section, Summary } from "./report";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { identity, useIdentity } from "./identity";
 import { Alert, findAlerts, Limits, newAlerts } from "./alerts";
-import { currentSettings, exportBundle, historySpacing, importBundle, inQuietHours, keepLog, pruneHistory, readSettings, reminderDue, Settings } from "./settings";
+import { currentSettings, exportBundle, historySpacing, importBundle, inQuietHours, keepLog, latestSlot, pruneHistory, readSettings, reminderDue, Settings } from "./settings";
 import { driveKey, DriveOptions, readDriveOptions, withOption } from "./driveOptions";
 import { busyCount, onBusy } from "./busy";
 import { dateTime, degrees, setUnits, sized, temp, unitLabel } from "./units";
@@ -101,6 +101,7 @@ function alertsFor(d: Drive, s: Smart | undefined, limits: Limits): Alert[] {
       .filter((a) => [5, 197, 198].includes(a.id))
       .reduce((n, a) => n + a.raw.value, 0),
     volumes: d.volumes,
+    lastTest: s?.self_test.log[0] && { result: s.self_test.log[0].result, hours: s.self_test.log[0].hours },
   }, limits);
 }
 
@@ -763,6 +764,42 @@ export default function App() {
   }, [everyDrive.length]);
   useEffect(() => { localStorage.setItem("lastTab", JSON.stringify(tab)); }, [tab]);
   useEffect(() => { if (drive) localStorage.setItem("lastDrive", JSON.stringify(driveKey(drive))); }, [drive?.id]);
+
+  // The notification-area icon, and a window left hidden when Windows started the app.
+  useEffect(() => {
+    invoke("set_tray", { on: settings.trayMode }).catch(() => {});
+  }, [settings.trayMode]);
+  useEffect(() => {
+    invoke<boolean>("launched_hidden").then((hidden) => {
+      // Started hidden for the notification area, which is off now: show the window.
+      if (hidden && !settingsRef.current.trayMode) invoke("show_window").catch(() => {});
+    }).catch(() => {});
+  }, []);
+
+  // Short self-tests of every drive on the schedule chosen in Settings, while the app is running.
+  const everyDriveRef = useRef(everyDrive);
+  everyDriveRef.current = everyDrive;
+  const readingsRef = useRef(readings);
+  readingsRef.current = readings;
+  useEffect(() => {
+    const check = () => {
+      const s = settingsRef.current;
+      if (s.scheduleChecks === "off") return;
+      const slot = latestSlot(new Date(), s.scheduleChecks, s.scheduleHour);
+      const last = stored<number>("scheduledAt", 0);
+      if (last >= slot) return;
+      // Not started yet: the drives must have been read, so that there is something to test.
+      if (!everyDriveRef.current.length || Object.keys(readingsRef.current).length === 0) return;
+      localStorage.setItem("scheduledAt", JSON.stringify(Date.now()));
+      everyDriveRef.current.forEach((d) => {
+        const t = readingsRef.current[d.id]?.smart?.self_test;
+        if (t && !t.running) invoke("self_test", { id: d.id, action: "short" }).catch(() => {});
+      });
+    };
+    check();
+    const timer = setInterval(check, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // While a backup, restore or clone runs: Windows stays awake, and closing the window asks first.
   useEffect(() => {

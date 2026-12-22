@@ -31,6 +31,8 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
   const [message, setMessage] = useState("");
   const [tools, setTools] = useState<{ installed: boolean; version: string } | null>(null);
   const ident = useIdentity();
+  const [startup, setStartup] = useState<boolean | null>(null);
+  useEffect(() => { invoke<boolean>("autostart_get").then(setStartup).catch(() => setStartup(null)); }, []);
   useEffect(() => { invoke<{ installed: boolean; version: string }>("tools_status").then(setTools).catch(() => setTools(null)); }, []);
   const set = (patch: Partial<Settings>) => onChange({ ...settings, ...patch });
   const number = (label: string, key: "temperature" | "health" | "space", unit: string) => (
@@ -43,7 +45,7 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
         }} />
     </label>
   );
-  const check = (label: string, key: "fahrenheit" | "isoDates" | "compact" | "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "reopenLast" | "confirmQuit" | "keepAwake" | "speedWrites" | "speedAcross" | "backupBackground" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
+  const check = (label: string, key: "trayMode" | "fahrenheit" | "isoDates" | "compact" | "popups" | "quietOn" | "usbAuto" | "usbWide" | "reduceMotion" | "reopenLast" | "confirmQuit" | "keepAwake" | "speedWrites" | "speedAcross" | "backupBackground" | "lockWindowsDisk" | "typeToConfirm" | "backupReminder" | "backupEncrypt" | "verifyRestore" | "verifyClone") => (
     <label className="check">
       <input type="checkbox" checked={settings[key]} onChange={(e) => set({ [key]: e.currentTarget.checked })} />
       {label}
@@ -174,10 +176,45 @@ export default function SettingsScreen({ settings, onChange, theme, onTheme, onT
       <div className="card">
         <h2>Starting and closing</h2>
         <div className="column">
+          {check("Keep running in the notification area when the window is closed", "trayMode")}
+          <label className="check">
+            <input type="checkbox" checked={!!startup} disabled={startup === null}
+              onChange={(e) => {
+                const on = e.currentTarget.checked;
+                invoke("autostart_set", { on }).then(() => setStartup(on)).catch((err) => setMessage(String(err)));
+              }} />
+            Start with Windows (hidden in the notification area when that is on)
+          </label>
           {check("Open on the tab and drive I used last", "reopenLast")}
           {check("Ask before closing the app while a backup, restore or clone is running", "confirmQuit")}
           {check("Keep Windows awake while one of them is running", "keepAwake")}
         </div>
+      </div>
+
+      <div className="card">
+        <h2>Scheduled health checks</h2>
+        <div className="row">
+          <label>Run a short self-test of every drive
+            <select value={settings.scheduleChecks} onChange={(e) => set({ scheduleChecks: e.currentTarget.value as Settings["scheduleChecks"] })}>
+              <option value="off">Never</option>
+              <option value="daily">Every day</option>
+              <option value="weekly">Every Sunday</option>
+            </select>
+          </label>
+          {settings.scheduleChecks !== "off" && (
+            <label>At
+              <select value={settings.scheduleHour} onChange={(e) => set({ scheduleHour: Number(e.currentTarget.value) })}>
+                {hours.map((h) => <option key={h} value={h}>{at(h)}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        <small>
+          A short test does not erase or change files. It runs only while this app is running (with the notification-area
+          option on, that is whenever you are signed in), and a missed time runs when the app next starts. A failed test raises an
+          alert. Drives that do not offer self-tests are skipped. Scheduled backups are not offered: an encrypted backup would need
+          its password stored, which this app never does.
+        </small>
       </div>
 
       <div className="card">
