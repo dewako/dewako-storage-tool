@@ -270,7 +270,9 @@ VSS is refused ([WINPE.md](WINPE.md)).
 was compared in every case: a piece that overlaps a range that could not be read when backing up
 is not failed when it differs, a piece that cannot be read again is counted as verified and not
 listed, a stretch stored as zeros on purpose (see Consistency) is compared with zeros and not with
-the source, and the second read may come from the system's cache. Details:
+the source, and the second read may come from the system's cache. The result counts each of these
+cases (`verification.readback_coverage`) and says that every chunk matched only when every chunk
+was compared. Details:
 [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".

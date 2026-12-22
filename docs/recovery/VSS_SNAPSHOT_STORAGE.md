@@ -123,6 +123,14 @@ So "strict byte-for-byte outside the excluded ranges" holds for pieces that were
 times and do not overlap an unreadable range. `BACKUP.md` and `DSB-FORMAT.md` describe the same
 limits.
 
+**The result reports what was compared.** The behaviour above is unchanged, but the result no
+longer hides it. `verification.readback_coverage` holds the counts, in chunks and bytes: matched
+the source; stored as zeros on purpose (compared with zeros); could not be read again, and of those
+how many overlap no range listed as unreadable (the backup could read them, the read-back could
+not); and differed over a listed unreadable range. Those four add up to the chunks read. The text
+in `verification.readback` says "every chunk's content matched the source" only when none of the
+last two is above zero; otherwise it starts "NOT every chunk was compared" and gives the numbers.
+
 ## Remaining validation gaps
 
 Physical drives, card readers and PCs (all runs were on virtual disks on one Windows 11 Pro
