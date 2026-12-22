@@ -716,3 +716,115 @@ fn every_restore_plan_names_the_partitions_that_hold_zeroed_ranges() {
     assert_eq!(m.partitions[0].exclusion_lines().len(), 1);
     assert!(m.partitions[2].exclusion_lines().is_empty());
 }
+
+/// A source "file" in memory, of which one stretch cannot be read.
+struct BadSpot(Arc<Memory>, Option<(u64, u64)>);
+impl Device for BadSpot {
+    fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+        if self.1.is_some_and(|(from, len)| o < from + len && from < o + b.len() as u64) {
+            return Err(std::io::Error::other("unreadable"));
+        }
+        self.0.read_at(o, b)
+    }
+    fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::other("read only"))
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn sector(&self) -> u64 {
+        512
+    }
+}
+
+/// In a file backup a piece's `offset` is the file's number, so the range recorded for one bad
+/// sector of one file also matches pieces of other files. Read-back still passes and fails as it
+/// did, but the result must not give that range as the reason for another file's difference, and
+/// must not say the read-back level was reached. Run through the real backup, so the ranges are
+/// the ones it records.
+#[test]
+fn a_file_backups_read_back_never_blames_one_files_bad_sector_for_another_files_difference() {
+    const P: u64 = 64 * 1024;
+    let files: Vec<Arc<Memory>> = (0..3u8)
+        .map(|n| {
+            let m = Arc::new(Memory::new(2 * P, 512));
+            m.data.lock().unwrap().fill(n + 1);
+            m
+        })
+        .collect();
+    // File 0 has one bad sector; files 1 and 2 are healthy. Source n + 1 is file n.
+    let open_with = |files: Vec<Arc<Memory>>, bad: [Option<(u64, u64)>; 3]| -> Opener { Arc::new(move |i| Ok(Box::new(BadSpot(files[i - 1].clone(), bad[i - 1])) as Box<dyn Device>)) };
+    let open = open_with(files.clone(), [Some((100, 100)), None, None]);
+    let extents: Vec<capture::Extent> = (0..3)
+        .map(|n| capture::Extent { offset: n, length: 2 * P, part: super::files::FILE_PART, source: n as usize + 1, source_offset: 0 })
+        .collect();
+    let pieces = capture::pieces(&extents, P);
+    let m = Manifest {
+        format: "DSB 1.0".into(),
+        tool: TOOL.into(),
+        created: 0,
+        kind: "files".into(),
+        description: "test".into(),
+        tags: vec![],
+        source: SourceDisk::default(),
+        partitions: vec![],
+        disk_ranges: vec![],
+        method: "files".into(),
+        compression: Compression::RECOMMENDED,
+        encryption: "none".into(),
+        chunk_size: P as u32,
+        mode: "test".into(),
+        files: vec![],
+        file_roots: vec![],
+        limitations: vec![],
+        plan_hash: capture::plan_hash(&pieces),
+    };
+    let dir = tmpdir("files-readback");
+    let path = dir.join("F.dsb");
+    let made = Made { path: path.clone(), dir };
+    let job = Job {
+        path: &path,
+        split: 0,
+        secrets: None,
+        manifest: m,
+        pieces: pieces.clone(),
+        perf: Performance { chunk_size: P as u32, workers: 2, readers: 1, window: 4, background: false, on_error: "skip".into() },
+        open: open.clone(),
+        stats: Arc::new(Stats::default()),
+        cancel: &AtomicBool::new(false),
+    };
+    let (_, results) = backup(job, &mut |_, _, _| {}).unwrap();
+    // The recorded range is "file number + place in the piece": it lies on every file's first numbers.
+    assert_eq!(results.unreadable, vec![(0, 512)]);
+    let (_, _, idx) = load(&made.path, None);
+    let total: u64 = pieces.iter().map(|p| p.length).sum();
+
+    // A healthy file changes after it was backed up. Not a failure, as before (the tolerance is
+    // unchanged), but no unreadable range is given as its reason.
+    files[2].data.lock().unwrap()[1000] ^= 0x40;
+    let rb = super::engine::read_back(&idx, &pieces, &open, &results.unreadable, total).unwrap();
+    assert_eq!((rb.overlap_pieces, rb.unattributed_pieces, rb.unattributed_bytes), (0, 1, P), "{rb:?}");
+    // File 0's bad chunk cannot be read again; whether that was its own range cannot be told.
+    assert_eq!((rb.unreadable_pieces, rb.unreadable_unattributed_pieces, rb.unreadable_unlisted_pieces), (1, 1, 0), "{rb:?}");
+    assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces + rb.unattributed_pieces, rb.pieces);
+    assert!(!rb.complete());
+    let t = rb.text();
+    assert!(t.starts_with("NOT every chunk was compared") && t.contains("the difference may be real") && t.contains("do not identify the file"), "{t}");
+    assert!(!t.contains("overlap a range listed") && !t.contains("all overlap ranges listed") && !t.contains("every chunk's content matched"), "{t}");
+    assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "chunks (read-back incomplete)");
+
+    // With nothing recorded as unreadable the same difference fails, and names the file and the
+    // place in it rather than a place "on the source".
+    let healthy = open_with(files.clone(), [None, None, None]);
+    let e = super::engine::read_back(&idx[2..], &pieces[2..], &healthy, &[], total).unwrap_err();
+    assert!(e.contains("file number 2 ") && e.contains("at byte 0 of that file"), "{e}");
+    // A file chunk that can no longer be read, with nothing recorded: the backup did read it.
+    files[2].data.lock().unwrap()[1000] ^= 0x40;
+    let now_bad = open_with(files.clone(), [None, Some((0, 512)), None]);
+    let rb = super::engine::read_back(&idx[2..], &pieces[2..], &now_bad, &[], total).unwrap();
+    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.unreadable_unattributed_pieces), (1, 1, 0), "{rb:?}");
+    assert!(rb.text().contains("the backup could read them"), "{}", rb.text());
+}

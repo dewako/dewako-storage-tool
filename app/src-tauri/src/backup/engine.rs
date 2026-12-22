@@ -1095,6 +1095,8 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         verification["exclusions"] = json!(exclusions);
         verification["image"] = json!("live snapshot: not a sector-for-sector image; the snapshot's own storage is stored as zeros and listed under exclusions");
     }
+    verification["requested"] = json!(req.verify);
+    let mut compared: Option<ReadBack> = None;
     if req.verify != "none" {
         let mut a = Archive::open(&paths[0])?;
         if a.header.encrypted() {
@@ -1118,7 +1120,9 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
             let coverage = read_back(&idx, &pieces, &open, &results.unreadable, total)?;
             verification["readback"] = json!(coverage.text());
             verification["readback_coverage"] = json!(coverage);
+            compared = Some(coverage);
         }
+        verification["level"] = json!(achieved_level(&req.verify, chunks, compared.as_ref()));
     }
     drop(keep); // snapshots deleted, locks released
     let mut test = Value::Null;
@@ -1134,9 +1138,24 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     Ok(json!({ "paths": paths, "results": results, "verification": verification, "restore_test": test }))
 }
 
+/// The verification level a backup actually reached, which may be less than the one asked for:
+/// chunks are not checked without the archive's key, and a read-back that did not compare every
+/// chunk has not reached "readback".
+pub(super) fn achieved_level(requested: &str, chunks_checked: bool, readback: Option<&ReadBack>) -> String {
+    if requested == "none" || requested == "structure" {
+        return requested.to_string();
+    }
+    let below = if chunks_checked { "chunks" } else { "structure" };
+    match readback {
+        Some(r) if r.complete() && chunks_checked => "readback".to_string(),
+        Some(r) if !r.complete() => format!("{below} (read-back incomplete)"),
+        _ => below.to_string(),
+    }
+}
+
 /// What a read-back actually compared. Every piece is in exactly one of `matched`, `zeroed`,
-/// `unreadable` or `overlap`, so the four add up to `pieces`; a piece that differed anywhere else
-/// is an error and never reaches this count.
+/// `unreadable`, `overlap` or `unattributed`, so the five add up to `pieces`; a piece that
+/// differed anywhere else is an error and never reaches this count.
 #[derive(Default, Debug, Clone, PartialEq, Serialize)]
 pub struct ReadBack {
     pub pieces: u64,
@@ -1154,16 +1173,24 @@ pub struct ReadBack {
     /// could read them and the read-back could not.
     pub unreadable_unlisted_pieces: u64,
     pub unreadable_unlisted_bytes: u64,
+    /// Also of those: pieces of files for which it cannot be told whether the backup could read
+    /// them, because a file backup's unreadable ranges do not identify the file.
+    pub unreadable_unattributed_pieces: u64,
+    pub unreadable_unattributed_bytes: u64,
     /// Read again and different, but overlapping a range listed as unreadable when backing up:
     /// not counted as a failure.
     pub overlap_pieces: u64,
     pub overlap_bytes: u64,
+    /// Pieces of files that were different and not counted as a failure, for which no unreadable
+    /// range can be named: in a file backup the ranges do not identify the file.
+    pub unattributed_pieces: u64,
+    pub unattributed_bytes: u64,
 }
 
 impl ReadBack {
     /// Whether every piece was compared (with the source, or with zeros where zeros were meant).
     pub fn complete(&self) -> bool {
-        self.unreadable_pieces == 0 && self.overlap_pieces == 0
+        self.unreadable_pieces == 0 && self.overlap_pieces == 0 && self.unattributed_pieces == 0
     }
 
     /// What the result says about the read-back. It claims that every chunk matched only when
@@ -1215,7 +1242,15 @@ impl ReadBack {
                     self.unreadable_unlisted_pieces,
                     size_text(self.unreadable_unlisted_bytes)
                 );
-            } else {
+            }
+            if self.unreadable_unattributed_pieces > 0 {
+                t += &format!(
+                    " (for {} chunk(s), {}, it cannot be told whether the backup could read them: a file backup's unreadable ranges do not identify the file)",
+                    self.unreadable_unattributed_pieces,
+                    size_text(self.unreadable_unattributed_bytes)
+                );
+            }
+            if self.unreadable_unlisted_pieces == 0 && self.unreadable_unattributed_pieces == 0 {
                 t += " (all overlap ranges listed as unreadable when backing up)";
             }
         }
@@ -1224,6 +1259,13 @@ impl ReadBack {
                 "; {} chunk(s) ({}) differed from the source but overlap a range listed as unreadable when backing up, so the difference was not counted as a failure",
                 self.overlap_pieces,
                 size_text(self.overlap_bytes)
+            );
+        }
+        if self.unattributed_pieces > 0 {
+            t += &format!(
+                "; {} chunk(s) ({}) differed from the source and were not counted as a failure. Unreadable ranges were recorded in this file backup, but they do not identify the file, so it cannot be told whether these chunks had a read error: the difference may be real",
+                self.unattributed_pieces,
+                size_text(self.unattributed_bytes)
             );
         }
         t + "."
@@ -1235,7 +1277,12 @@ impl ReadBack {
 /// a range listed as unreadable; a piece that cannot be read again is not compared. Neither of
 /// those two is a failure, and neither is hidden: both are counted in the result. A piece stored
 /// as zeros on purpose has the zero source, so it is compared with zeros.
-fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unreadable: &[(u64, u64)], total: u64) -> Result<ReadBack, String> {
+///
+/// A piece of a disk has its place on the disk as `offset`, and so do the unreadable ranges. A
+/// piece of a file has the file's number there, so the same test matches ranges of other files.
+/// It decides pass or fail as before, but for a file's piece the result names no range as the
+/// reason.
+pub(super) fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unreadable: &[(u64, u64)], total: u64) -> Result<ReadBack, String> {
     let mut devs: HashMap<usize, Box<dyn Device>> = HashMap::new();
     let mut done = 0u64;
     let mut seen = ReadBack::default();
@@ -1249,6 +1296,7 @@ fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unre
         seen.pieces += 1;
         seen.bytes += p.length;
         let listed = unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l);
+        let of_a_file = p.part == super::files::FILE_PART;
         let data = match devs[&p.source].read_vec(p.source_offset, p.length as usize) {
             Ok(d) => d,
             Err(_) => {
@@ -1256,8 +1304,12 @@ fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unre
                 seen.unreadable_pieces += 1;
                 seen.unreadable_bytes += p.length;
                 if !listed {
+                    // Its own ranges would have matched, so the backup did read it.
                     seen.unreadable_unlisted_pieces += 1;
                     seen.unreadable_unlisted_bytes += p.length;
+                } else if of_a_file {
+                    seen.unreadable_unattributed_pieces += 1;
+                    seen.unreadable_unattributed_bytes += p.length;
                 }
                 done += p.length;
                 continue;
@@ -1265,10 +1317,22 @@ fn read_back(idx: &[IndexEntry], pieces: &[capture::Extent], open: &Opener, unre
         };
         if blake3::hash(&data).as_bytes() != &e.prelude.hash {
             if !listed {
-                return Err(format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset));
+                return Err(if of_a_file {
+                    format!(
+                        "Read-back found a difference in file number {} of the selection, at byte {} of that file: the archive does not match the file there.",
+                        p.offset, p.source_offset
+                    )
+                } else {
+                    format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset)
+                });
             }
-            seen.overlap_pieces += 1;
-            seen.overlap_bytes += p.length;
+            if of_a_file {
+                seen.unattributed_pieces += 1;
+                seen.unattributed_bytes += p.length;
+            } else {
+                seen.overlap_pieces += 1;
+                seen.overlap_bytes += p.length;
+            }
         } else if p.source == capture::ZERO_SOURCE {
             seen.zeroed_pieces += 1;
             seen.zeroed_bytes += p.length;
@@ -2689,6 +2753,23 @@ mod tests {
         assert!(t.starts_with("NOT every chunk was compared") && t.contains("differed from the source but overlap a range listed as unreadable"), "{t}");
         assert!(!t.contains("every chunk's content matched") && !t.contains("could not be read again"), "{t}");
         assert_eq!(json!(rb)["overlap_pieces"].as_u64(), Some(1));
+    }
+
+    /// The level in the result is the one reached, not the one asked for.
+    #[test]
+    fn the_verification_level_is_the_one_reached() {
+        let full = ReadBack { pieces: 1, matched_pieces: 1, ..Default::default() };
+        let partial = ReadBack { pieces: 1, unreadable_pieces: 1, ..Default::default() };
+        let unattributed = ReadBack { pieces: 1, unattributed_pieces: 1, ..Default::default() };
+        let overlap = ReadBack { pieces: 1, overlap_pieces: 1, ..Default::default() };
+        assert_eq!(achieved_level("none", false, None), "none");
+        assert_eq!(achieved_level("structure", false, None), "structure");
+        assert_eq!(achieved_level("chunks", true, None), "chunks");
+        assert_eq!(achieved_level("chunks", false, None), "structure");
+        assert_eq!(achieved_level("readback", true, Some(&full)), "readback");
+        for r in [partial, unattributed, overlap] {
+            assert_eq!(achieved_level("readback", true, Some(&r)), "chunks (read-back incomplete)", "{r:?}");
+        }
     }
 
     #[test]
