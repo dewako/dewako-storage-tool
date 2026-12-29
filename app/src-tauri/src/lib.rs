@@ -87,7 +87,8 @@ pub mod ops {
         serde_json::to_value(crate::native::exfat_pending()).unwrap_or(Value::Null)
     }
 
-    /// chkdsk on a drive letter: read-only, or repairing. Blocks until done.
+    /// chkdsk on a drive letter: read-only, or repairing (refused in the recovery
+    /// environment). Blocks until done.
     pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
         crate::partition::check_volume(letter, repair)
     }

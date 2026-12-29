@@ -294,7 +294,8 @@ fn replacement_step() {
     match expect.as_str() {
         "refused" => {
             let why = result.expect_err("must be refused");
-            assert!(["write-protected", "read-only", "removed or replaced", "medium in the drive changed"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
+            // "repair" is refused outright in the recovery environment, allowed or not.
+            assert!(["write-protected", "read-only", "removed or replaced", "medium in the drive changed", "not done in the recovery environment"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
             assert_eq!(before, after, "a refused operation changed the disk");
         }
         "run" => {

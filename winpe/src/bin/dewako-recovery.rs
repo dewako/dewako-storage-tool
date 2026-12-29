@@ -199,7 +199,7 @@ mod ui {
     const ID_J_TEXT: i32 = 604;
     const ID_J_CLOSE: i32 = 605;
 
-    const ACTIONS: [(&str, &str); 12] = [
+    const ACTIONS: [(&str, &str); 11] = [
         ("initialize", "Initialize a blank disk (GPT or MBR)"),
         ("create", "Create a partition in the selected unallocated space"),
         ("format", "Format the selected partition"),
@@ -210,8 +210,8 @@ mod ui {
         ("resize", "Resize the selected partition (NTFS, exFAT)"),
         ("split", "Split a new partition off the selected one (NTFS, exFAT)"),
         ("online", "Bring the disk online (an offline copy gets a disk ID of its own)"),
+        // No repair: chkdsk writes by drive letter, which cannot be tied to the allowed disk.
         ("check", "Check the file system (read-only)"),
-        ("repair", "Check the file system and repair it"),
     ];
 
     #[derive(Clone, Copy, PartialEq)]
@@ -1184,8 +1184,8 @@ mod ui {
                 None => return error("Select a partition in the list first."),
             }
         };
-        if matches!(action, "check" | "repair") {
-            return check_start(part.as_ref(), action == "repair");
+        if action == "check" {
+            return check_start(part.as_ref());
         }
         let Ok(size_mb) = megabytes(ID_P_SIZE) else { return };
         let fs = ["NTFS", "exFAT", "FAT32"][combo_sel(ID_P_FS).unwrap_or(0).min(2)];
@@ -1238,22 +1238,14 @@ mod ui {
         });
     }
 
-    fn check_start(part: Option<&Value>, repair: bool) {
+    fn check_start(part: Option<&Value>) {
         let Some(letter) = part.and_then(|p| p["letter"].as_str()).filter(|l| !l.is_empty()).map(String::from) else {
             return error("This partition has no drive letter. Assign one first, then check it.");
         };
-        if repair {
-            if letter.chars().next().and_then(disk_of_letter).is_some_and(|d| is_protected(&d)) {
-                return;
-            }
-            if !ask(&format!("Check {letter}: and repair what is wrong?\n\nIf the drive itself is failing, back it up or clone it first: a repair writes to it, and files damaged beyond repair can be lost.")) {
-                return;
-            }
-        }
-        begin(Active::Partition, &format!("{} {letter}: with chkdsk", if repair { "Repairing" } else { "Checking" }));
+        begin(Active::Partition, &format!("Checking {letter}: with chkdsk"));
         *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
         std::thread::spawn(move || {
-            let r = ops::check_volume(&letter, repair);
+            let r = ops::check_volume(&letter, false);
             *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
         });
     }

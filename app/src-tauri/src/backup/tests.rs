@@ -851,38 +851,38 @@ fn a_bad_sector_in_one_file_never_excuses_a_difference_in_another() {
     }
 }
 
-/// The bad sector's own file is still treated as a disk is: the piece that holds the sector is
-/// not failed when it differs or cannot be read, and is counted; every other piece of that file
-/// is compared and fails.
+/// The bad sector's own file is treated as a disk is: the listed sector alone is not compared,
+/// and the piece that holds it is counted; every other byte, of that piece too, is compared.
 #[test]
-fn a_bad_sector_excuses_only_the_piece_of_its_own_file_that_holds_it() {
+fn a_bad_sector_excuses_only_itself_in_its_own_file() {
     // In the second piece of file 1.
     let b = FileBackup::with(one_bad(1, FILE_PIECE + 100, 100));
     assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: 1, offset: FILE_PIECE, length: 512 }]);
     // The list by number alone does not say where: it is kept only for its count.
     assert_eq!(b.results.unreadable.len(), 1);
 
-    // The sector reads at read-back, so the piece differs from the zeros that were stored.
+    // The sector reads at read-back: it is not looked at, and the rest of its piece matches.
     let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
-    assert_eq!((rb.pieces, rb.matched_pieces, rb.overlap_pieces, rb.overlap_bytes, rb.unreadable_pieces), (6, 5, 1, FILE_PIECE, 0), "{rb:?}");
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.partial_pieces, rb.partial_bytes, rb.listed_bytes), (6, 5, 1, FILE_PIECE, 512), "{rb:?}");
     let t = rb.text();
-    assert!(t.starts_with("NOT every chunk was compared") && t.contains("overlap a range listed as unreadable"), "{t}");
+    assert!(t.starts_with("NOT every byte was compared") && t.contains("512 byte(s)"), "{t}");
     assert!(!t.contains("every chunk's content matched"), "{t}");
     assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "chunks (read-back incomplete)");
 
-    // The sector still fails: not compared, and known to be listed.
-    let rb = b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap();
-    assert_eq!((rb.matched_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (5, 1, 0, 0), "{rb:?}");
-    assert!(rb.text().contains("all overlap ranges listed as unreadable"), "{}", rb.text());
+    // The sector still fails: the same result.
+    assert_eq!(b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap(), rb);
+    // A change inside the listed sector is not seen; one outside it, in the same piece, fails.
+    assert_eq!(b.read_back_with_change(NONE_BAD, Some((1, FILE_PIECE + 100))).unwrap(), rb);
+    let e = b.read_back_with_change(NONE_BAD, Some((1, FILE_PIECE + 1000))).unwrap_err();
+    assert!(e.contains("file number 1 ") && e.contains(&format!("at byte {FILE_PIECE} of that file")), "{e}");
 
     // The other piece of the same file has no bad sector: a difference there fails.
     let e = b.read_back_with_change(NONE_BAD, Some((1, 1000))).unwrap_err();
     assert!(e.contains("file number 1 ") && e.contains("at byte 0 of that file"), "{e}");
 
-    // A piece of another file that becomes unreadable is not excused as listed.
-    let rb = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap();
-    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces), (1, 1), "{rb:?}");
-    assert!(rb.text().contains("the backup could read them"), "{}", rb.text());
+    // A piece of another file that becomes unreadable fails: the backup could read it.
+    let e = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap_err();
+    assert!(e.contains("could not read file number 2 ") && e.contains(&format!("at byte {FILE_PIECE} of that file")), "{e}");
 }
 
 /// Healthy files: nothing is listed, the read-back is complete and says so, and a difference fails.

@@ -410,7 +410,7 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
                 issue!("encrypted", "Encrypted volumes are protected.".into());
             }
             if !p.fs_ok {
-                issue!("fs-errors", "The file system has errors. Check and repair it first.".into());
+                issue!("fs-errors", "The file system has errors. Repair it first with chkdsk /f in an installed Windows.".into());
             }
             if p.logical {
                 issue!("logical", "Logical partitions inside an extended partition cannot be resized here.".into());
@@ -479,7 +479,7 @@ fn apply(disk: &mut VDisk, op: &Op, deleted: &mut Vec<String>) -> Step {
                 issue!("encrypted", "Encrypted volumes are protected.".into());
             }
             if !p.fs_ok {
-                issue!("fs-errors", "The file system has errors. Check and repair it first.".into());
+                issue!("fs-errors", "The file system has errors. Repair it first with chkdsk /f in an installed Windows.".into());
             }
             if p.logical {
                 issue!("logical", "Logical partitions inside an extended partition cannot be moved here.".into());

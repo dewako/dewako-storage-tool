@@ -571,7 +571,7 @@ fn chkdsk_summary(letter: &str, code: Option<i32>, output: &str) -> String {
     let verdict = match code {
         Some(0) => "No problems were found.".to_string(),
         Some(c) => format!(
-            "chkdsk found problems (exit code {c}). Nothing was changed. To repair them, close every file on {letter}: and run \"chkdsk {letter}: /f\" as administrator; back up anything important first."
+            "chkdsk found problems (exit code {c}). Nothing was changed. Back up anything important first. To repair them, run \"chkdsk {letter}: /f\" as administrator in an installed Windows, with every file on the drive closed. The recovery environment does not repair, and may show the drive under another letter."
         ),
         None => "chkdsk stopped without a result.".to_string(),
     };
@@ -580,8 +580,17 @@ fn chkdsk_summary(letter: &str, code: Option<i32>, output: &str) -> String {
 
 /// Runs chkdsk on a lettered volume: read-only, or with `repair` to fix what it finds.
 /// For the recovery environment, where Windows' storage cmdlets are not needed for it.
+/// A repair is refused in the recovery environment, before anything is looked at.
 /// A volume on the recovery media, or with a hibernated Windows on it, is not repaired.
 pub fn check_volume(letter: &str, repair: bool) -> Result<String, String> {
+    if repair {
+        crate::protect::repair_offered(crate::environment::is_winpe())?;
+    }
+    // Tests only: stops here, so the refusal test cannot reach a disk or chkdsk.
+    #[cfg(test)]
+    if std::env::var_os("DEWAKO_TEST_STOP_BEFORE_DISKS").is_some() {
+        return Err("Stopped before the disk layout.".into());
+    }
     let layout = disk_layout()?;
     let (disk, part) = layout
         .as_array()
@@ -1031,6 +1040,28 @@ mod tests {
         assert!(clean.contains("found no problems") && !clean.contains("percent"));
         let bad = chkdsk_summary("D", Some(3), out);
         assert!(bad.contains("chkdsk D: /f") && bad.contains("Nothing was changed"));
+    }
+
+    #[test]
+    fn a_repair_is_refused_in_winpe_before_any_disk_is_looked_at() {
+        const NAME: &str = "partition::tests::a_repair_is_refused_in_winpe_before_any_disk_is_looked_at";
+        if std::env::var_os("DEWAKO_TEST_STOP_BEFORE_DISKS").is_some() {
+            // The child. No letter matches no partition, so chkdsk is not started either way.
+            assert_eq!(
+                check_volume("", true).unwrap_err(),
+                "Repairing a file system with chkdsk is not done in the recovery environment: it cannot be tied to the disk you allowed. Copy off anything important first, then repair the volume in an installed Windows."
+            );
+            return;
+        }
+        // A process of its own: the other tests share this one and are not in WinPE.
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env("DEWAKO_WINPE", "1")
+            .env("DEWAKO_TEST_STOP_BEFORE_DISKS", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("test result: ok. 1 passed;"), "{said}");
     }
 
     #[test]

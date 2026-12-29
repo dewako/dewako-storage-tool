@@ -26,7 +26,45 @@ final commit), **Owner** (needs the owner's hardware or decision).
 | H1 | The documents and the pull request description match what was run | Documents corrected after the acceptance review of `6c11ab9` (read-back limits, plan hash, test counts, E1); the pull request description is updated after the commits are pushed |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs CI on the commits after `6c11ab9`; E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description.
+**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs CI on the commits after `6c11ab9`; E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blocker B-1 below is unresolved.
+
+## Blockers
+
+Phase 1 is not complete while a blocker here is open, whatever the table above says. These labels
+are separate from the criterion numbers: B-1 is not criterion B1.
+
+### B-1: an archive that fails verification stays restorable (**Unresolved**)
+
+The archive is written under its final name, with a normal trailer, before it is verified. When
+verification then fails or does not finish, nothing in the archive records it: it opens as complete
+and restore does not refuse it. Reached by:
+
+* a structure or chunk check that fails;
+* a read-back that finds a difference, or cannot read data again (the second is new with the
+  stricter read-back; before it the job succeeded and reported that not everything was compared);
+* a failed restore test;
+* a cancel or crash during any of these.
+
+The `chkdsk` restriction and the stricter read-back do not resolve this. It was present at
+`e431838`. Found by reading the code; not reproduced.
+
+**Closed only when**, with regression tests:
+
+* a failed or unfinished verification is recorded persistently, and such an archive is never shown
+  as verified;
+* it is not restored to a disk by default, and the file name is not the only safeguard;
+* its data stays reachable without being treated as verified.
+
+No design is approved. Until then, do not treat an archive as good because it opens as complete.
+
+## Suspected defect (unconfirmed)
+
+Not a criterion, and not a blocker unless the owner says so.
+
+**U-1: a backup interrupted after its index was written may not be resumable.** From reading
+`backup/mod.rs` and `backup/archive.rs`: resume keeps every record it can read, including the index
+and results records, then writes new ones whose sequence numbers would repeat, so the final check
+would reject the archive. Not reproduced or tested. No fix is approved.
 
 ## Final ISO validation plan (disposable virtual disks only)
 
