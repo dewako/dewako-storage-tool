@@ -19,14 +19,14 @@ final commit), **Owner** (needs the owner's hardware or decision).
 | A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner** |
 | B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met** (screens saved for `15332f7`; recovery in all 6 runs for `cea67c3`) |
 | C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested (it reads the model Windows reported, never the name a screen shows; a unit test covers a nickname), read-only probe refused every physical disk. **Partly**: of the 22 destructive tests, 16 passed through it (`real_backup_and_restore` passed 30 of 30 consecutive runs after the live-backup exclusion), 1 is blocked (`real_refs_extend`) and 5 were not run (`IGNORED_TESTS.md`, rounds 10 and 11) |
-| D1 | All unit tests pass, CI passes, the integration scenarios pass | Unit tests: 299 passed serially at this head (42 ignored). CI passed at `565e2ff`; for any later commit read the result from the pull request: **Pending** until then. Scenarios Met (above) for `cea67c3`; not repeated since |
+| D1 | All unit tests pass, CI passes, the integration scenarios pass | Unit tests: 299 passed serially at this head (42 ignored). CI passed at `565e2ff`, and every step passed at `8205daf` (pull request #4); for any later commit read the result from the pull request: **Pending** until then. Scenarios Met (above) for `cea67c3`; not repeated since |
 | E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `cea67c3`**: clean clone, `npm ci`, `cargo --locked`, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. **Pending for the head:** the commits after it also change the backup code (the live-backup exclusion, the restore plan's warning, `dsb info`, the disk-model rule). The recovery environment shares the restore plan, `dsb info` and the manifest with the app and does not run the snapshot code (it backs up offline), but the ISO has not been rebuilt, so A1, A2 and E1 must be repeated for the final commit |
 | F1 | A USB stick and a memory card in a real reader, disposable media only, boot and survive unchanged (`PHYSICAL_VALIDATION.md`) | **Owner** |
 | G1 | Someone other than the author reviews the final code | **Owner** |
-| H1 | The documents and the pull request description match what was run | Documents corrected after the acceptance review of `6c11ab9` (read-back limits, plan hash, test counts, E1); the pull request description is updated after the commits are pushed |
+| H1 | The documents and the pull request description match what was run | Documents corrected after the acceptance review of `6c11ab9` (read-back limits, plan hash, test counts, E1); the pull request description is updated after the commits are pushed. Pull request #4 describes what was run for `8205daf` |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs CI on the commits after `6c11ab9`; E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blocker B-1 below has a fix that is not committed or accepted.
+**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs the integration scenarios repeated (CI passed at `8205daf`); E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blockers B-1 and U-1 below have a fix in pull request #4 that is not reviewed or accepted.
 
 ## Blockers
 
@@ -39,7 +39,7 @@ As found at `e431838` (now confirmed by tests): the archive was written under it
 normal trailer, before it was verified, so a failed, cancelled or crashed verification left an
 archive that opened as complete and was restored.
 
-The fix is in the working copy, **not committed, not reviewed by anyone else**. The three
+The fix is commit `8205daf` in pull request #4, **not merged and not reviewed by anyone else**. The three
 conditions this document set, and what meets them (`backup/safety_tests.rs`):
 
 | Condition | How |
@@ -58,17 +58,16 @@ index and results records, so the sequence numbers repeated; the final check fai
 trailer that restore accepted. Continuing now cuts back to the last chunk and writes them again.
 An archive whose data is all written is renamed `.unverified`, which earlier versions cannot
 continue. Covered for every stop point, plain, encrypted and split, including repeated failed and
-cancelled continuations. In the working copy, not committed.
+cancelled continuations. Fixed in `8205daf`.
 
-### The working copy with these fixes (2026-12-29)
+### Tests of these fixes at `8205daf` (2026-12-29)
 
-Run locally on the development PC, without any physical disk and without the ignored tests:
+CI (`Tests`, pull request #4) passed every step. Also run locally on the development PC, without any physical disk and without the ignored tests:
 front-end build passed; Node tests 50 passed; `app` 339 passed, 43 ignored, 1 filtered out (the
 timing test, run alone: 1 passed); `winpe` 9 passed (1 ignored) and 16 passed. The safety fixes
-without the B-1 and U-1 changes: `app` 306 passed.
+without the B-1 and U-1 changes (`725d82f`): `app` 306 passed.
 
-
-**Not run for these changes:** CI (nothing is committed), the ignored destructive tests (the live
+**Not run for these changes:** the ignored destructive tests (the live
 backup, restore and resume on a virtual disk among them), the gate scenarios in a virtual machine
 (`gatecheck.rs` now checks its restore archive), a recovery ISO build or boot, and the recovery
 window's Salvage button by hand. So D1, A1, A2 and E1 are **Pending** for any commit that contains
