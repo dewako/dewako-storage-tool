@@ -53,6 +53,7 @@ export type ArchiveInfo = {
   missing_parts: number[]; problems: string[]; partial: boolean; version: string; archive_id: string; created: number;
   encrypted: boolean; unlocked: boolean; key_slots: string[]; chunk_size: number; split: number; public: any;
   manifest: Manifest | null; results: any; chunks: number | null; original_bytes: number | null; notes: string[];
+  restore_blocked: string | null;
 };
 export type Bench = { name: string; mb_s: number; ratio: number | null; note: string };
 

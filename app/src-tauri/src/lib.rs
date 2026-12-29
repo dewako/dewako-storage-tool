@@ -1048,6 +1048,7 @@ pub fn run() {
             backup::engine::archive_export_metadata,
             backup::engine::archive_files,
             backup::engine::archive_extract,
+            backup::engine::archive_salvage,
             backup::engine::archive_mount,
             backup::engine::archive_browse,
             backup::engine::archive_copy_out,

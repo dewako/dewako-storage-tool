@@ -1,8 +1,9 @@
 //! Writing and reading DSB archives on disk: part files, record framing, finalisation,
 //! unlocking, random access to chunks, and the verification levels.
 //!
-//! An archive being written has ".partial" on every part's name. It gets its final names
-//! only after the index, the results and the trailer are written, flushed to the device,
+//! An archive being written has ".partial" on every part's name; once all but the trailer
+//! is written the ending becomes ".unverified", which older versions cannot continue. It
+//! gets its final names only after the index, the results and the trailer are written, flushed to the device,
 //! and the archive has been reopened from disk and found complete. Anything else found
 //! on disk is reported as incomplete, never as a backup.
 use super::crypto::{self, Key, Keys};
@@ -35,6 +36,23 @@ pub const MIN_SPLIT: u64 = 64 << 20;
 #[cfg(test)]
 pub const MIN_SPLIT: u64 = 4 << 20;
 
+/// The endings of a part that is not a finished backup: still being written, and written
+/// but not yet passed. An older version can continue only the first kind.
+const PARTIAL: &str = ".partial";
+const UNVERIFIED: &str = ".unverified";
+
+/// Where a part is. An unfinished one may have either ending (a stop can fall between the
+/// renames), the given one first; a finished one has none.
+fn part_file(folder: &Path, base: &str, number: u32, end: &str) -> PathBuf {
+    let name = part_name(base, number, false);
+    let path = folder.join(format!("{name}{end}"));
+    if end.is_empty() || path.exists() {
+        return path;
+    }
+    let other = folder.join(format!("{name}{}", if end == PARTIAL { UNVERIFIED } else { PARTIAL }));
+    if other.exists() { other } else { path }
+}
+
 struct Parts {
     base: String,
     folder: PathBuf,
@@ -47,13 +65,33 @@ struct Parts {
     in_part: u64,
     buffer: Vec<u8>,
     paths: Vec<PathBuf>,
+    /// The ending of parts still to be created.
+    end: &'static str,
 }
 
 const WRITE_BUFFER: usize = 8 << 20;
 
 impl Parts {
     fn path(&self, number: u32) -> PathBuf {
-        self.folder.join(part_name(&self.base, number, true))
+        self.folder.join(format!("{}{}", part_name(&self.base, number, false), self.end))
+    }
+
+    /// Renames every part from `.partial` to `.unverified`, the first one first, so that
+    /// no older version can continue the archive: on one that holds an index, continuing
+    /// fails its final check but leaves a trailer, which older versions restore.
+    fn hold_back(&mut self) -> Result<(), String> {
+        for p in &mut self.paths {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(PARTIAL)) else { continue };
+            let to = p.with_file_name(format!("{name}{UNVERIFIED}"));
+            // Renaming would silently replace a file.
+            if to.exists() {
+                return Err(format!("{} is already there.", to.display()));
+            }
+            std::fs::rename(&*p, &to).map_err(|e| format!("Could not rename {}: {e}", p.display()))?;
+            *p = to;
+        }
+        self.end = UNVERIFIED;
+        Ok(())
     }
 
     fn create(path: &Path) -> std::io::Result<File> {
@@ -141,7 +179,7 @@ impl Writer {
         }
         let folder = n.path.parent().ok_or("The archive needs a folder.")?.to_path_buf();
         let base = n.path.file_name().and_then(|s| s.to_str()).ok_or("The archive name is not valid.")?.to_string();
-        if n.path.exists() || folder.join(part_name(&base, 1, true)).exists() {
+        if n.path.exists() || [PARTIAL, UNVERIFIED].iter().any(|end| folder.join(format!("{base}{end}")).exists()) {
             return Err(format!("{} already exists. Choose another name; an archive never replaces a file.", n.path.display()));
         }
         let archive_id = crypto::random::<16>();
@@ -198,7 +236,7 @@ impl Writer {
         let first = folder.join(part_name(&base, 1, true));
         let file = Parts::create(&first).map_err(|e| format!("Could not create {}: {e}", first.display()))?;
         let watch = crate::disks::DestinationWatch::new(&folder.to_string_lossy());
-        let mut parts = Parts { base, folder, archive_id, split: n.split, file, watch, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first] };
+        let mut parts = Parts { base, folder, archive_id, split: n.split, file, watch, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first], end: PARTIAL };
         let bytes = header.encode();
         parts.write(&bytes, 0).map_err(|e| e.to_string())?;
         Ok(Writer {
@@ -260,9 +298,18 @@ impl Writer {
         Ok(Checkpoint { logical: self.logical, next_seq, chunks: self.index.len() as u64 })
     }
 
-    /// Writes the index, the results and the trailer, makes them durable, reopens the
-    /// archive from disk to check it, and only then gives the parts their final names.
-    pub fn finish(mut self, manifest_at: u64, next_seq: u64, results: &serde_json::Value) -> Result<Vec<PathBuf>, String> {
+    /// Writes the index, the results and the trailer and gives the parts their final
+    /// names: `seal`, then `publish`.
+    pub fn finish(self, manifest_at: u64, next_seq: u64, results: &serde_json::Value) -> Result<Vec<PathBuf>, String> {
+        self.seal(manifest_at, next_seq, results)?.publish()
+    }
+
+    /// Writes the index and the results and makes them durable. The trailer, which is what
+    /// makes the archive a finished backup, is only worked out: `publish` writes it, once
+    /// whatever the backup has to pass has passed. Until then every reader, older ones
+    /// too, finds an incomplete archive.
+    pub fn seal(mut self, manifest_at: u64, next_seq: u64, results: &serde_json::Value) -> Result<Sealed, String> {
+        self.parts.hold_back()?;
         let mut index = Vec::with_capacity(self.index.len() * INDEX_ENTRY);
         for e in &self.index {
             e.encode(&mut index);
@@ -289,18 +336,52 @@ impl Writer {
             Some(k) => k.mac(&t.body()),
             None => *blake3::hash(&t.body()).as_bytes(),
         };
-        let at = self.logical;
-        self.parts.write(&t.encode(), at).map_err(|e| e.to_string())?;
         self.parts.durable().map_err(|e| format!("Could not flush the archive: {e}"))?;
+        Ok(Sealed { parts: self.parts, trailer: t, keys: self.keys, final_path: self.final_path })
+    }
+}
+
+/// An archive with everything written but its trailer.
+pub struct Sealed {
+    parts: Parts,
+    trailer: Trailer,
+    keys: Option<std::sync::Arc<Keys>>,
+    final_path: PathBuf,
+}
+
+impl Sealed {
+    /// The first part's name while the archive is not finished.
+    pub fn first_part(&self) -> &Path {
+        &self.parts.paths[0]
+    }
+
+    /// The archive as it will be once published, read back from disk, with the trailer
+    /// held in memory: what verification runs on.
+    pub fn archive(&self) -> Result<Archive, String> {
+        let mut a = Archive::open(self.first_part())?;
+        if let Some(k) = &self.keys {
+            a.keys = Some(Keys::clone(k));
+        }
+        a.adopt(self.trailer.clone());
+        Ok(a)
+    }
+
+    /// Writes the trailer, makes it durable, reopens the archive from disk to check it,
+    /// and only then gives the parts their final names.
+    pub fn publish(mut self) -> Result<Vec<PathBuf>, String> {
+        let at = self.trailer.stream_len - TRAILER as u64;
+        let written = self.parts.write(&self.trailer.encode(), at).and_then(|()| self.parts.durable()).map_err(|e| format!("Could not write the trailer: {e}"));
         let paths = self.parts.paths.clone();
         drop(self.parts);
 
         // Reopen from the device and check the structure before calling it complete.
-        let check = Archive::open(&paths[0]).and_then(|mut a| {
-            a.structure(&mut |_, _| {}, &|| false, false)?;
-            Ok(a)
-        });
+        let check = written.and_then(|()| Archive::open(&paths[0])?.structure(&mut |_, _| {}, &|| false, false).map(drop));
         if let Err(e) = check {
+            // Older versions take any file whose trailer reads correctly, whatever it is
+            // called, so it must not stay.
+            if let Ok(a) = Archive::open(&paths[0]) {
+                let _ = truncate_partial(&a, at);
+            }
             return Err(format!("The archive was written but failed its final check, so it stays marked incomplete: {e}"));
         }
         let mut finals = Vec::new();
@@ -380,10 +461,11 @@ pub struct Archive {
     pub problems: Vec<String>,
 }
 
-/// The base name and folder of an archive from the path of any of its parts.
+/// The base name and folder of an archive from the path of any of its parts, and whether
+/// that part is unfinished.
 pub fn base_of(path: &Path) -> Result<(PathBuf, String, bool), String> {
     let name = path.file_name().and_then(|s| s.to_str()).ok_or("Not a valid file name.")?;
-    let (name, partial) = match name.strip_suffix(".partial") {
+    let (name, partial) = match name.strip_suffix(PARTIAL).or_else(|| name.strip_suffix(UNVERIFIED)) {
         Some(n) => (n, true),
         None => (name, false),
     };
@@ -397,7 +479,9 @@ pub fn base_of(path: &Path) -> Result<(PathBuf, String, bool), String> {
 impl Archive {
     pub fn open(path: &Path) -> Result<Archive, String> {
         let (folder, base, partial) = base_of(path)?;
-        let first_path = folder.join(part_name(&base, 1, partial));
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let end = [PARTIAL, UNVERIFIED].into_iter().find(|e| name.ends_with(e)).unwrap_or("");
+        let first_path = part_file(&folder, &base, 1, end);
         let mut file = File::open(&first_path).map_err(|e| format!("Could not open {}: {e}", first_path.display()))?;
         let mut start = vec![0u8; FIXED];
         file.read_exact(&mut start).map_err(|_| "The file is too short to be a DSB archive.".to_string())?;
@@ -414,10 +498,10 @@ impl Archive {
             // Every part but the last holds exactly `split` logical bytes.
             let mut number = 2;
             loop {
-                let p = folder.join(part_name(&base, number, partial));
+                let p = part_file(&folder, &base, number, end);
                 if !p.exists() {
                     // A later part present means this one is missing.
-                    let later = (number + 1..number + 64).any(|n| folder.join(part_name(&base, n, partial)).exists());
+                    let later = (number + 1..number + 64).any(|n| part_file(&folder, &base, n, end).exists());
                     if later {
                         missing.push(number);
                         number += 1;
@@ -493,12 +577,45 @@ impl Archive {
         Ok(a)
     }
 
+    /// Takes the trailer of a sealed archive, not yet on disk, as this one's.
+    fn adopt(&mut self, t: Trailer) {
+        self.trailer = Some(t);
+        self.completeness = Completeness::Complete;
+        self.problems.clear();
+    }
+
     pub fn paths(&self) -> Vec<PathBuf> {
         self.parts.iter().map(|p| p.path.clone()).collect()
     }
 
     pub fn parts_len(&self) -> Vec<(PathBuf, u64)> {
         self.parts.iter().map(|p| (p.path.clone(), p.len + p.skip)).collect()
+    }
+
+    /// Where the data readable from `at` without a gap ends; None when `at` is in a
+    /// missing part or past the end.
+    pub fn readable_to(&self, at: u64) -> Option<u64> {
+        let here = self.parts.iter().position(|p| at >= p.start && at < p.start + p.len)?;
+        let mut end = self.parts[here].start + self.parts[here].len;
+        for p in &self.parts[here + 1..] {
+            if p.start != end {
+                break;
+            }
+            end += p.len;
+        }
+        Some(end)
+    }
+
+    /// The first byte of the next part present after `at`.
+    pub fn next_part_start(&self, at: u64) -> Option<u64> {
+        self.parts.iter().map(|p| p.start).find(|s| *s > at)
+    }
+
+    /// Stops relying on the trailer, so a damaged one does not keep an archive from being
+    /// unlocked for salvage. It is then an incomplete archive.
+    pub fn ignore_trailer(&mut self) {
+        self.trailer = None;
+        self.completeness = Completeness::Incomplete;
     }
 
     /// Reads logical bytes.
@@ -762,7 +879,7 @@ impl Default for ScanReport {
 }
 
 /// Cuts an incomplete archive back to its last good record, so a resumed backup can
-/// continue after it. Only ".partial" archives are ever cut.
+/// continue after it. Only unfinished archives are ever cut.
 pub fn truncate_partial(a: &Archive, end: u64) -> Result<(), String> {
     if !a.partial {
         return Err("Only an incomplete archive can be cut back.".into());
@@ -823,6 +940,7 @@ impl Writer {
                 in_part: last.len,
                 buffer: Vec::with_capacity(WRITE_BUFFER),
                 paths,
+                end: PARTIAL,
             },
             keys: dek.map(|d| std::sync::Arc::new(Keys::from_dek(d))),
             header,

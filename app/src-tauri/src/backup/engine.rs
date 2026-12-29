@@ -9,15 +9,17 @@
 //!
 //! Passwords and keys are never logged, journaled or put in a status: the journal keeps
 //! the request with its secrets removed.
-use super::archive::{Archive, Completeness, Secrets};
+use super::archive::{Archive, Completeness, Sealed, Secrets};
 use super::capture::{self, Choice, Opener, Performance, Stats};
 use super::codec::Compression;
 use super::crypto;
 use super::files;
 use super::format::IndexEntry;
-use super::manifest::{FileEntry, FileRange, Manifest, Method, PartEntry, SourceDisk};
+use super::manifest::{FileEntry, FileRange, Manifest, Method, PartEntry, Results, SourceDisk};
 use super::restore::{self, Mapping, RestorePlan, Scope};
 use super::source::{self, Selection, Volume};
+use super::verification::{self, Check};
+use super::salvage;
 use super::{vhd, vss, Job, TOOL};
 use crate::storage::device::{Device, Disk};
 use crate::storage::fs::{self as sfs, FsKind};
@@ -248,8 +250,9 @@ pub fn backup_interrupted() -> Vec<Value> {
         if e.path().extension().is_some_and(|x| x == "json") {
             let mut v = v;
             if v["kind"] == "backup" {
-                let partial = v["partial"].as_str().unwrap_or("").to_string();
-                v["partial_exists"] = json!(Path::new(&partial).exists());
+                let partial = unfinished_file(Path::new(v["partial"].as_str().unwrap_or("")));
+                v["partial_exists"] = json!(partial.exists());
+                v["partial"] = json!(partial.display().to_string());
             }
             out.push(v);
         }
@@ -258,8 +261,44 @@ pub fn backup_interrupted() -> Vec<Value> {
     out
 }
 
+/// The first part of an unfinished backup, from the name its journal holds: `.partial`,
+/// or `.unverified` once the backup got as far as being checked.
+pub(super) fn unfinished_file(partial: &Path) -> PathBuf {
+    let held = partial.with_extension("unverified");
+    if !partial.exists() && held.exists() { held } else { partial.to_path_buf() }
+}
+
+fn is_unfinished(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == "partial" || x == "unverified")
+}
+
+/// Deletes the unfinished files of the backup whose journal names `partial`, and their
+/// verification record. A finished archive of the same name, and its record, stay.
+pub(super) fn delete_unfinished(partial: &Path) -> Result<(), String> {
+    let partial = unfinished_file(partial);
+    if !is_unfinished(&partial) {
+        return Ok(());
+    }
+    if let Ok(a) = Archive::open(&partial) {
+        for p in a.paths() {
+            if is_unfinished(&p) {
+                std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
+    } else if partial.exists() {
+        std::fs::remove_file(&partial).map_err(|e| e.to_string())?;
+    }
+    // Its record, unless a finished archive of the same name owns it.
+    if let Ok((dir, base, _)) = super::archive::base_of(&partial) {
+        if !dir.join(&base).exists() {
+            let _ = std::fs::remove_file(dir.join(format!("{base}.verify")));
+        }
+    }
+    Ok(())
+}
+
 /// Forgets an interrupted job. For a backup, `delete_partial` also deletes its
-/// incomplete `.partial` files (only files of that archive, by name).
+/// incomplete `.partial` or `.unverified` files (only files of that archive, by name).
 #[tauri::command]
 pub fn backup_forget(id: String, delete_partial: bool) -> Result<(), String> {
     if BUSY.load(Relaxed) {
@@ -267,18 +306,7 @@ pub fn backup_forget(id: String, delete_partial: bool) -> Result<(), String> {
     }
     let v: Value = journal_load(&id)?;
     if delete_partial && v["kind"] == "backup" {
-        let partial = PathBuf::from(v["partial"].as_str().unwrap_or(""));
-        if partial.extension().is_some_and(|x| x == "partial") {
-            if let Ok(a) = Archive::open(&partial) {
-                for p in a.paths() {
-                    if p.to_string_lossy().ends_with(".partial") {
-                        std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    }
-                }
-            } else if partial.exists() {
-                std::fs::remove_file(&partial).map_err(|e| e.to_string())?;
-            }
-        }
+        delete_unfinished(Path::new(v["partial"].as_str().unwrap_or("")))?;
     }
     journal_delete(&id);
     Ok(())
@@ -832,7 +860,7 @@ pub fn backup_destination(path: String, source_disk: Option<u32>, locked_parts: 
         d.errors.push("The folder does not exist.".into());
     }
     if let Ok((dir, base, _)) = super::archive::base_of(&p) {
-        d.exists = dir.join(&base).exists() || dir.join(format!("{base}.partial")).exists() || dir.join(format!("{base}.002")).exists();
+        d.exists = [&base, &format!("{base}.partial"), &format!("{base}.unverified"), &format!("{base}.002")].into_iter().any(|n| dir.join(n).exists());
     }
     if d.exists {
         d.errors.push("An archive with that name is already there. Choose another name; archives never replace files.".into());
@@ -1064,7 +1092,7 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     };
     watching.store(false, Relaxed);
     let _ = watcher.join();
-    let (paths, results) = match result {
+    let (sealed, results) = match result {
         Ok(r) => r,
         Err(e) => {
             drop(keep);
@@ -1082,8 +1110,6 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         results.stored_bytes >> 20,
         results.unreadable.len()
     ));
-    // Verification, while the snapshot or lock still holds the source still.
-    let mut verification = json!({ "level": req.verify });
     let exclusions: Vec<Value> = manifest_base
         .partitions
         .iter()
@@ -1091,6 +1117,37 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
             p.exclusions.iter().map(move |x| json!({ "partition": p.number, "what": x.what, "offset": x.offset, "length": x.length, "stored_as": "zeros", "why": x.why }))
         })
         .collect();
+    let finished = verify_then_publish(sealed, &req, unlock_pw.as_deref().map(String::as_str), exclusions, &pieces, &open, &results, keep).map_err(|e| {
+        format!("{e} The archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", unfinished_file(&partial).display())
+    })?;
+    journal_delete(id);
+    Ok(json!({ "paths": finished.paths, "results": results, "verification": finished.verification, "restore_test": finished.restore_test }))
+}
+
+/// A backup that passed what was asked of it.
+pub(super) struct Finished {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) verification: Value,
+    pub(super) restore_test: Value,
+}
+
+/// Verifies a sealed archive while the snapshot or lock still holds the source (`keep`),
+/// runs the restore test, and only then writes the trailer and the final names. Anything
+/// that fails or is cancelled leaves an incomplete archive.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_then_publish(
+    sealed: Sealed,
+    req: &BackupRequest,
+    unlock_pw: Option<&str>,
+    exclusions: Vec<Value>,
+    pieces: &[capture::Extent],
+    open: &Opener,
+    results: &Results,
+    keep: Box<dyn std::any::Any + Send>,
+) -> Result<Finished, String> {
+    let total: u64 = pieces.iter().map(|p| p.length).sum();
+    // Verification, while the snapshot or lock still holds the source still.
+    let mut verification = json!({ "level": req.verify });
     if !exclusions.is_empty() {
         verification["exclusions"] = json!(exclusions);
         verification["image"] = json!("live snapshot: not a sector-for-sector image; the snapshot's own storage is stored as zeros and listed under exclusions");
@@ -1098,16 +1155,17 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     verification["requested"] = json!(req.verify);
     let mut compared: Option<ReadBack> = None;
     if req.verify != "none" {
-        let mut a = Archive::open(&paths[0])?;
+        let mut a = sealed.archive()?;
         if a.header.encrypted() {
-            if let Some(pw) = &unlock_pw {
+            if let Some(pw) = unlock_pw {
                 stage("Unlocking the new archive to check it");
                 a.unlock_password(pw)?;
             }
         }
         let chunks = req.verify != "structure" && (a.keys.is_some() || !a.header.encrypted());
         stage(if chunks { "Checking every chunk (authentication, decompression, content hash)" } else { "Checking the archive structure" });
-        let r = a.structure(&mut |d, t| progress(d, t), &cancelled, chunks)?;
+        let check = if chunks { Check::Chunks } else { Check::Structure };
+        let r = verification::check(&mut a, check, &mut |d, t| progress(d, t), &cancelled)?;
         verification["structure"] = json!(format!("{} records, root hash and trailer match", r.records));
         if chunks {
             verification["chunks"] = json!(format!("{} chunks authenticated and their content hashes matched", r.chunks));
@@ -1117,7 +1175,14 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         if req.verify == "readback" {
             stage("Comparing the archive with the source");
             let idx = a.index()?;
-            let coverage = read_back(&idx, &pieces, &open, &results.unreadable, &results.unreadable_files, total)?;
+            let coverage = match read_back(&idx, pieces, open, &results.unreadable, &results.unreadable_files, total) {
+                Ok(c) => c,
+                Err(e) => {
+                    // The archive holds what was read, but not what the source holds.
+                    verification::record(&a, Check::Chunks, Err(&format!("read-back: {e}")));
+                    return Err(e);
+                }
+            };
             verification["readback"] = json!(coverage.text());
             verification["readback_coverage"] = json!(coverage);
             compared = Some(coverage);
@@ -1127,15 +1192,15 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     drop(keep); // snapshots deleted, locks released
     let mut test = Value::Null;
     if req.restore_test {
-        let mut a = Archive::open(&paths[0])?;
+        let mut a = sealed.archive()?;
         if a.header.encrypted() {
-            a.unlock_password(unlock_pw.as_deref().ok_or("The restore test needs the password.")?)?;
+            a.unlock_password(unlock_pw.ok_or("The restore test needs the password.")?)?;
         }
         let folder = req.restore_test_folder.clone().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         test = restore_test_run(&mut a, &folder)?;
     }
-    journal_delete(id);
-    Ok(json!({ "paths": paths, "results": results, "verification": verification, "restore_test": test }))
+    let paths = sealed.publish()?;
+    Ok(Finished { paths, verification, restore_test: test })
 }
 
 /// The verification level a backup actually reached, which may be less than the one asked for:
@@ -1323,7 +1388,7 @@ pub fn backup_resume(id: String, password: Option<String>) -> Result<String, Str
     let req = jr.request.clone();
     let perf = performance(&req.perf_mode, req.perf.clone(), &req.on_error)?;
     let split = split_bytes(req.split_mb)?;
-    let partial = PathBuf::from(&jr.partial);
+    let partial = unfinished_file(Path::new(&jr.partial));
     if !partial.exists() {
         return Err("The incomplete archive is no longer there; it cannot be continued.".into());
     }
@@ -1383,6 +1448,9 @@ pub struct ArchiveInfo {
     pub chunks: Option<u64>,
     pub original_bytes: Option<u64>,
     pub notes: Vec<String>,
+    /// Why a disk or partition archive cannot be restored to a disk now. None when it
+    /// can, when it holds files, or when it is still locked.
+    pub restore_blocked: Option<String>,
 }
 
 fn info(path: &Path, a: &mut Archive) -> ArchiveInfo {
@@ -1402,12 +1470,15 @@ fn info(path: &Path, a: &mut Archive) -> ArchiveInfo {
     };
     let results = if unlocked && a.trailer.is_some() { a.results_raw().ok().and_then(|r| serde_json::from_slice(&r).ok()) } else { None };
     if a.completeness == Completeness::Incomplete {
-        notes.push("This archive is incomplete (interrupted or still being written). It is not a backup; data in it cannot be restored.".into());
+        notes.push("This archive is incomplete (interrupted, failed its check, or still being written). It is not a backup and cannot be restored to a disk; Salvage can recover data from it.".into());
     }
     if !a.header.encrypted() {
         notes.push("This archive is not encrypted: anyone with the file can read its data.".into());
     }
+    let files = manifest.as_ref().is_some_and(|m| m.kind == "files");
+    let restore_blocked = (unlocked && !files).then(|| verification::restorable(a).err()).flatten();
     ArchiveInfo {
+        restore_blocked,
         path: path.display().to_string(),
         size: parts.iter().map(|p| p.1).sum(),
         parts,
@@ -1449,10 +1520,19 @@ pub fn archive_unlock(path: String, secret: String, kind: String) -> Result<Arch
     if !a.header.encrypted() {
         return Ok(info(&p, &mut a));
     }
-    match kind.as_str() {
-        "password" => a.unlock_password(&secret)?,
-        "recovery" => a.unlock_recovery(&secret)?,
-        _ => return Err("Unknown unlock method.".into()),
+    let unlock = |a: &mut Archive| match kind.as_str() {
+        "password" => a.unlock_password(&secret),
+        "recovery" => a.unlock_recovery(&secret),
+        _ => Err("Unknown unlock method.".to_string()),
+    };
+    if let Err(e) = unlock(&mut a) {
+        // A damaged trailer must not keep the data from salvage. Restoring checks the
+        // trailer again with these keys and refuses.
+        if a.trailer.is_none() || !e.contains("trailer") {
+            return Err(e);
+        }
+        a.ignore_trailer();
+        unlock(&mut a)?;
     }
     let keys = a.keys.clone().ok_or("Unlocking failed.")?;
     UNLOCKED.lock().unwrap().get_or_insert_with(HashMap::new).insert(archive_key(&p)?, keys);
@@ -1487,19 +1567,30 @@ pub fn archive_validate(path: String, level: String) -> Result<String, String> {
             });
         }
         stage(if chunks { "Checking every chunk" } else { "Checking the structure" });
-        let r = a.structure(&mut |d, t| progress(d, t), &cancelled, chunks)?;
+        let check = if chunks { Check::Chunks } else { Check::Structure };
+        let r = verification::check(&mut a, check, &mut |d, t| progress(d, t), &cancelled)?;
+        let image = a.manifest_raw().ok().and_then(|r| serde_json::from_slice::<Manifest>(&r).ok()).is_some_and(|m| m.kind != "files");
+        let mut after = match verification::restorable(&mut a) {
+            _ if !image => String::new(),
+            Ok(()) => " It can be restored to a disk.".into(),
+            Err(why) => format!(" Restore to a disk: {why}"),
+        };
+        if verification::unsaved(&a) {
+            after += " The result could not be saved beside the archive, so it counts only until the program closes.";
+        }
         Ok(json!({
             "level": level,
             "records": r.records,
             "chunks": r.chunks,
             "original": r.original,
             "authenticated": a.keys.is_some(),
+            "after": after,
             "summary": if chunks {
                 format!("Valid: {} records; all {} chunks authenticated, decompressed and matched their content hashes.", r.records, r.chunks)
             } else {
                 format!("Structure valid: {} records, every record checksum, the records' root hash and the trailer match{}.", r.records,
                     if a.keys.is_some() { "; header and trailer authenticated" } else if a.header.encrypted() { " (unlock to also authenticate the header and trailer)" } else { "" })
-            },
+            } + &after,
         }))
     })
 }
@@ -1535,6 +1626,24 @@ pub fn archive_extract(path: String, wanted: Vec<String>, dest: String, overwrit
         stage("Extracting");
         let r = files::extract(&mut a, &m.files, &idx, &wanted, Path::new(&dest), overwrite, &CANCEL, &mut |d, t| progress(d, t))?;
         Ok(serde_json::to_value(r).map_err(|e| e.to_string())?)
+    })
+}
+
+/// Writes what can still be read from an archive into a new folder: never to a disk.
+#[tauri::command]
+pub fn archive_salvage(path: String, dest: String) -> Result<String, String> {
+    let mut a = open_archive(Path::new(&path), true)?;
+    spawn("salvage", format!("Salvage into {dest}"), move || {
+        stage("Salvaging what can still be read");
+        let r = salvage::salvage(&mut a, Path::new(&dest), &CANCEL, &mut |d, t| progress(d, t))?;
+        let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+        v["summary"] = json!(format!(
+            "Salvaged {} chunk(s) into {}. This data is unverified.{}",
+            r.chunks,
+            r.folder.display(),
+            r.missing.map_or(" How much is missing cannot be told.".to_string(), |n| format!(" {n} chunk(s) are missing."))
+        ));
+        Ok(v)
     })
 }
 
@@ -1875,11 +1984,11 @@ fn digest(plan: &RestorePlan) -> String {
     h.finalize().to_hex().to_string()
 }
 
-fn load_for_restore(req: &RestoreRequest) -> Result<(Archive, Manifest, Vec<IndexEntry>), String> {
+/// The only way an archive reaches a restore to a disk: planning, starting and continuing
+/// one all come through here, from the app, `dsb` and the recovery environment alike.
+pub(super) fn load_for_restore(req: &RestoreRequest) -> Result<(Archive, Manifest, Vec<IndexEntry>), String> {
     let mut a = open_archive(Path::new(&req.archive), true)?;
-    if a.completeness != Completeness::Complete {
-        return Err("Only a complete archive can be restored.".into());
-    }
+    verification::restorable(&mut a)?;
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| format!("The manifest cannot be read: {e}"))?;
     if m.kind == "files" {
         return Err("This archive holds files: extract them from the Archives screen.".into());
@@ -1944,9 +2053,14 @@ pub(crate) fn resumable_destination(original: &str, current: &str, written: &[&s
         || written.iter().any(|w| !w.is_empty() && t1.eq_ignore_ascii_case(w))
 }
 
-fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
+pub(super) fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
     stage("Checking the archive and the destination");
     let (mut a, m, idx) = load_for_restore(&req)?;
+    // Before the destination is looked at, let alone written: the archive is read through
+    // once, so one that changed since it was checked is not half restored.
+    stage("Checking the whole archive before writing");
+    verification::before_writing(&mut a, &mut |d, t| progress(d, t), &cancelled)?;
+    stage("Checking the destination");
     if let Some(j) = &resume {
         // The interrupted restore has already changed the destination's partition table,
         // so its id differs from the one chosen; accept only the changes it can have made.
@@ -2291,11 +2405,34 @@ fn volume_online(volume: &str) {
 /// Restores the archive into a disposable virtual disk in `folder`, verifies it, and
 /// deletes the virtual disk. A real disk is never written.
 pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String> {
+    let mut reading = false;
+    let r = restore_test_into(a, folder, &mut reading);
+    // Only a test that got as far as restoring says anything about the archive: not one
+    // that found no room, or could not make its virtual disk. A cancelled one stays
+    // recorded as unfinished.
+    if reading {
+        match &r {
+            Ok(_) => {
+                verification::record(a, Check::RestoreTest, Ok(()));
+            }
+            Err(e) if !cancelled() => {
+                verification::record(a, Check::RestoreTest, Err(e));
+            }
+            Err(_) => {}
+        }
+    }
+    r
+}
+
+/// The restore test itself. `reading` is set once the archive's data is being restored.
+fn restore_test_into(a: &mut Archive, folder: &Path, reading: &mut bool) -> Result<Value, String> {
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| e.to_string())?;
     let idx = a.index()?;
     if m.kind == "files" {
         stage("Restore test: extracting every file to a temporary folder");
         let dir = folder.join(format!("dewako-restore-test-{}", vhd::hex(&crypto::random::<6>())));
+        *reading = true;
+        verification::begin(a, Check::RestoreTest);
         let r = files::extract(a, &m.files, &idx, &[], &dir, false, &CANCEL, &mut |d, t| progress(d, t));
         let _ = std::fs::remove_dir_all(&dir);
         let r = r?;
@@ -2331,6 +2468,8 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     crate::disks::authorize(&dev.file, own)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");
+    *reading = true;
+    verification::begin(a, Check::RestoreTest);
     let t = Instant::now();
     let done = restore::execute(a, &plan, &dev, 0, plan.new_identity.then(crate::clone::random_guid), &mut |b, t| progress(b, t), &mut |_| {}, &CANCEL)?;
     let restore_ms = t.elapsed().as_millis() as u64;

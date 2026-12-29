@@ -195,7 +195,7 @@ fn backup(destination: String, method: &str) -> Result<String, String> {
         "source": { "disk": source["number"], "disk_id": source["id"], "whole_disk": true, "method": method, "raw_allowed": true, "live": "offline" },
         "destination": destination, "split_mb": 0, "description": "gate", "tags": [],
         "compression": crate::backup::codec::Compression::RECOMMENDED,
-        "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "none", "restore_test": false,
+        "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "chunks", "restore_test": false,
     });
     crate::backup::engine::backup_start(serde_json::from_value(request).unwrap())?;
     wait_job()

@@ -44,6 +44,8 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
   const job = useJob((j) => {
     if (j.finished) setLastJobResult({ kind: j.kind, result: j.result });
     if (j.kind === "mount") refreshMount();
+    // A check or restore test, passed or not, changes whether the archive can be restored.
+    if (j.kind === "validate" || j.kind === "restore-test") refreshInfo();
   });
   const running = !!job?.running;
 
@@ -52,6 +54,7 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
     if (m) browse(m.root);
   }).catch(() => {});
   useEffect(() => { refreshMount(); }, []);
+  const refreshInfo = () => { if (path) invoke<ArchiveInfo>("archive_open", { path }).then(setInfo).catch(() => {}); };
 
   const load = async (p: string) => {
     setBusy(true); setErr(""); setInfo(null); setFiles(null); setPicked(new Set()); setLastJobResult(null);
@@ -65,7 +68,7 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
     finally { setBusy(false); }
   };
   const pick = async () => {
-    const p = await open({ title: "Open a DSB archive", filters: [{ name: "DSB archive", extensions: ["dsb", "partial", "002", "003"] }, { name: "All files", extensions: ["*"] }] });
+    const p = await open({ title: "Open a DSB archive", filters: [{ name: "DSB archive", extensions: ["dsb", "partial", "unverified", "002", "003"] }, { name: "All files", extensions: ["*"] }] });
     if (typeof p === "string") load(p);
   };
   const loadFiles = (p: string) => invoke<FileEntry[]>("archive_files", { path: p }).then(setFiles).catch(() => setFiles(null));
@@ -100,6 +103,10 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
   const extract = async (all: boolean) => {
     const dest = await folder("Extract to which folder?");
     if (dest) act("archive_extract", { path, wanted: all ? [] : [...picked], dest, overwrite });
+  };
+  const salvage = async () => {
+    const dest = await folder("Folder to salvage into (a new folder is made inside it)");
+    if (dest) act("archive_salvage", { path, dest });
   };
   const restoreTest = async () => {
     const f = await folder("Folder for the temporary virtual disk or copy");
@@ -152,6 +159,9 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
             <table className="plan-table">
               <tbody>
                 <tr><th>Format</th><td>DSB {info.version} · archive {info.archive_id}</td></tr>
+                {m?.kind !== "files" && (info.restore_blocked
+                  ? <tr><th>Restore to a disk</th><td className="sev-error">{info.restore_blocked}</td></tr>
+                  : m && <tr><th>Restore to a disk</th><td>allowed: every chunk was checked</td></tr>)}
                 <tr><th>Created</th><td>{when(info.created)}</td></tr>
                 <tr><th>Size</th><td>{mb(info.size)} in {info.parts.length} file(s){info.split ? `, parts of ${mb(info.split)}` : ""}</td></tr>
                 <tr><th>Encryption</th><td>{info.encrypted ? `encrypted (${info.key_slots.join(", ")}) — ${info.unlocked ? "unlocked for this session" : "locked"}` : "not encrypted"}</td></tr>
@@ -166,7 +176,7 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
             <Issues errors={info.problems} warnings={info.notes} />
           </div>
 
-          {info.encrypted && !info.unlocked && info.completeness !== "incomplete" && (
+          {info.encrypted && !info.unlocked && (
             <div className="card">
               <b>Unlock</b>
               <div className="row">
@@ -233,18 +243,22 @@ export default function Archives({ onRestore }: { onRestore?: (path: string) => 
               <button disabled={running || info.completeness !== "complete" || (info.encrypted && !info.unlocked)} onClick={() => act("archive_validate", { path, level: "chunks" })}>Check every chunk</button>
               <button disabled={running || info.completeness !== "complete" || (info.encrypted && !info.unlocked)} onClick={restoreTest}>Restore test…</button>
               <button onClick={exportMeta}>Export metadata…</button>
-              {m && m.kind !== "files" && onRestore && <button disabled={running || info.completeness !== "complete"} onClick={() => onRestore(path)}>Restore…</button>}
+              {m && m.kind !== "files" && onRestore && <button disabled={running || info.completeness !== "complete" || !!info.restore_blocked} onClick={() => onRestore(path)}>Restore…</button>}
+              <button disabled={running || (info.encrypted && !info.unlocked)} onClick={salvage}>Salvage…</button>
             </div>
             <small>
               Structure: every record's checksum, the root hash and the trailer{info.encrypted ? " (authenticated when unlocked)" : ""}. Every chunk: also authenticates, decompresses and hash-checks all data{info.encrypted && !info.unlocked ? " — unlock first" : ""}.
               Restore test: restores into a temporary virtual disk (files: a temporary folder), validates it, and deletes it.
+              A disk or partition archive can be restored only after every chunk has passed a check; the result is kept beside the archive in a .verify file.
+              Salvage: writes whatever can still be read from a damaged or unfinished archive into a new folder, marked unverified; it never writes to a disk.
             </small>
           </div>
         </>
       )}
 
-      <JobPanel job={job} kinds={["validate", "extract", "mount", "restore-test"]} />
+      <JobPanel job={job} kinds={["validate", "extract", "mount", "restore-test", "salvage"]} />
       {lastJobResult?.kind === "validate" && <p className="card">{lastJobResult.result.summary}</p>}
+      {lastJobResult?.kind === "salvage" && <p className="card">{lastJobResult.result.summary}</p>}
       {lastJobResult?.kind === "extract" && <p className="card">{lastJobResult.result.files !== undefined ? `${lastJobResult.result.files} file(s), ${mb(lastJobResult.result.bytes)} extracted` : `${mb(lastJobResult.result.bytes)} copied`}{lastJobResult.result.skipped?.length ? `; ${lastJobResult.result.skipped.length} skipped (already there)` : ""}.</p>}
       {lastJobResult?.kind === "restore-test" && (
         <div className="card"><b>Restore test passed</b><p>{lastJobResult.result.level}</p>{lastJobResult.result.verification && <Verification v={lastJobResult.result.verification} />}</div>

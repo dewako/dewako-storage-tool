@@ -26,45 +26,54 @@ final commit), **Owner** (needs the owner's hardware or decision).
 | H1 | The documents and the pull request description match what was run | Documents corrected after the acceptance review of `6c11ab9` (read-back limits, plan hash, test counts, E1); the pull request description is updated after the commits are pushed |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs CI on the commits after `6c11ab9`; E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blocker B-1 below is unresolved.
+**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs CI on the commits after `6c11ab9`; E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blocker B-1 below has a fix that is not committed or accepted.
 
 ## Blockers
 
 Phase 1 is not complete while a blocker here is open, whatever the table above says. These labels
 are separate from the criterion numbers: B-1 is not criterion B1.
 
-### B-1: an archive that fails verification stays restorable (**Unresolved**)
+### B-1: an archive that fails verification stays restorable (**Fix not yet accepted**)
 
-The archive is written under its final name, with a normal trailer, before it is verified. When
-verification then fails or does not finish, nothing in the archive records it: it opens as complete
-and restore does not refuse it. Reached by:
+As found at `e431838` (now confirmed by tests): the archive was written under its final name, with a
+normal trailer, before it was verified, so a failed, cancelled or crashed verification left an
+archive that opened as complete and was restored.
 
-* a structure or chunk check that fails;
-* a read-back that finds a difference, or cannot read data again (the second is new with the
-  stricter read-back; before it the job succeeded and reported that not everything was compared);
-* a failed restore test;
-* a cancel or crash during any of these.
+The fix is in the working copy, **not committed, not reviewed by anyone else**. The three
+conditions this document set, and what meets them (`backup/safety_tests.rs`):
 
-The `chkdsk` restriction and the stricter read-back do not resolve this. It was present at
-`e431838`. Found by reading the code; not reproduced.
+| Condition | How |
+|---|---|
+| A failed or unfinished verification is recorded persistently; such an archive is never shown as verified | The trailer and the final name are written only after the chosen verification and restore test pass. Every check and restore test is recorded in `NAME.dsb.verify` |
+| It is not restored to a disk by default, and the file name is not the only safeguard | One gate in the engine for planning, starting and continuing a restore, with no override: complete trailer, a record that every chunk passed, nothing failed or unfinished since, and the whole archive read again before the first write |
+| Its data stays reachable without being treated as verified | **Salvage** (app, recovery window, `dsb salvage`): new files only, marked unverified, never a disk |
 
-**Closed only when**, with regression tests:
+Old-reader limits, in `BACKUP.md`: earlier versions ignore the record, so they restore an archive
+that failed a *later* check, and they can still continue a `.partial` archive.
 
-* a failed or unfinished verification is recorded persistently, and such an archive is never shown
-  as verified;
-* it is not restored to a disk by default, and the file name is not the only safeguard;
-* its data stays reachable without being treated as verified.
+### U-1: a backup interrupted after its index was written could not be resumed (**Fix not yet accepted**)
 
-No design is approved. Until then, do not treat an archive as good because it opens as complete.
+Confirmed in CI by the unchanged tests (5 passed, 6 failed on `e431838`). Continuing kept the old
+index and results records, so the sequence numbers repeated; the final check failed and left a
+trailer that restore accepted. Continuing now cuts back to the last chunk and writes them again.
+An archive whose data is all written is renamed `.unverified`, which earlier versions cannot
+continue. Covered for every stop point, plain, encrypted and split, including repeated failed and
+cancelled continuations. In the working copy, not committed.
 
-## Suspected defect (unconfirmed)
+### The working copy with these fixes (2026-12-29)
 
-Not a criterion, and not a blocker unless the owner says so.
+Run locally on the development PC, without any physical disk and without the ignored tests:
+front-end build passed; Node tests 50 passed; `app` 339 passed, 43 ignored, 1 filtered out (the
+timing test, run alone: 1 passed); `winpe` 9 passed (1 ignored) and 16 passed. The safety fixes
+without the B-1 and U-1 changes: `app` 306 passed.
 
-**U-1: a backup interrupted after its index was written may not be resumable.** From reading
-`backup/mod.rs` and `backup/archive.rs`: resume keeps every record it can read, including the index
-and results records, then writes new ones whose sequence numbers would repeat, so the final check
-would reject the archive. Not reproduced or tested. No fix is approved.
+
+**Not run for these changes:** CI (nothing is committed), the ignored destructive tests (the live
+backup, restore and resume on a virtual disk among them), the gate scenarios in a virtual machine
+(`gatecheck.rs` now checks its restore archive), a recovery ISO build or boot, and the recovery
+window's Salvage button by hand. So D1, A1, A2 and E1 are **Pending** for any commit that contains
+them. A4: rows 17 and 18 of `WRITE_PATH_RISKS.md` are new and unreviewed. **Phase 1 is not
+complete.**
 
 ## Final ISO validation plan (disposable virtual disks only)
 

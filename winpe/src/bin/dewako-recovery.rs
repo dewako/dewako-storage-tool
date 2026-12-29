@@ -159,6 +159,7 @@ mod ui {
     const ID_R_LETTERS: i32 = 310;
     const ID_R_PLAN: i32 = 311;
     const ID_R_CHECK: i32 = 312;
+    const ID_R_SALVAGE: i32 = 314;
     const ID_R_PLANTEXT: i32 = 313;
     const ID_R_START: i32 = 316;
 
@@ -988,8 +989,10 @@ mod ui {
         if path.is_empty() {
             return error("Choose an archive first (Browse...).");
         }
+        let mut blocked = String::new();
         match engine::archive_open(path.clone()) {
             Ok(i) => {
+                blocked = i.restore_blocked.clone().unwrap_or_default();
                 let mut t = format!("DSB {}  {:?}  {} in {} file(s)", i.version, i.completeness, gb(i.size), i.parts.len());
                 if let Some(m) = &i.manifest {
                     t += &format!("\r\n{}: {} {} ({}-byte sectors, {}), {} partition(s)", m.kind, m.source.model.trim(), gb(m.source.size), m.source.logical_sector, m.source.style, m.partitions.len());
@@ -1011,7 +1014,7 @@ mod ui {
                 error(&e);
             }
         }
-        set_text(ID_R_PLANTEXT, "");
+        set_text(ID_R_PLANTEXT, &blocked);
     }
 
     fn opened_archive() -> Option<String> {
@@ -1102,6 +1105,25 @@ mod ui {
         begin(Active::Job, "Archive verification");
         if let Err(e) = engine::archive_validate(path, "chunks".into()) {
             end(&format!("The verification did not start: {e}"), true);
+        }
+    }
+
+    /// Writes what can still be read from a damaged or unfinished archive into a folder,
+    /// as files. Never to a disk.
+    fn restore_salvage() {
+        if busy() {
+            return;
+        }
+        let Some(path) = opened_archive() else { return };
+        // The file dialog is what WinPE has: the folder of the name typed is used.
+        let Some(name) = file_dialog(true, "All files\0*.*\0\0", "Salvage into which folder? Go there and type any name", "salvage") else { return };
+        let Some(folder) = std::path::Path::new(&name).parent().map(|p| p.display().to_string()) else { return };
+        if !ask(&format!("Salvage from this archive into {folder}?\n\nA new folder named SALVAGED-UNVERIFIED is made there. What is in it has not been verified. No disk is restored.")) {
+            return;
+        }
+        begin(Active::Job, "Salvage");
+        if let Err(e) = engine::archive_salvage(path, folder) {
+            end(&format!("The salvage did not start: {e}"), true);
         }
     }
 
@@ -1586,6 +1608,7 @@ mod ui {
         b.check("Give the restored volumes drive letters", F, 310, 630, ID_R_LETTERS);
         b.button("Check plan", F, 342, 150, 32, ID_R_PLAN);
         b.button("Verify archive", F + 160, 342, 150, 32, ID_R_CHECK);
+        b.button("Salvage...", F + 320, 342, 150, 32, ID_R_SALVAGE);
         b.note(ID_R_PLANTEXT, "", F, 380, 630, 74);
         b.main_button("Start restore", F + 410, 452, 220, ID_R_START);
 
@@ -1709,6 +1732,7 @@ mod ui {
                         }
                     }
                     ID_R_CHECK => restore_check_archive(),
+                    ID_R_SALVAGE => restore_salvage(),
                     ID_R_START => restore_start(),
                     ID_C_START => clone_start(),
                     ID_P_DISK if code == 1 => fill_partitions(), // CBN_SELCHANGE

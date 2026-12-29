@@ -43,7 +43,10 @@ automatic choices for the rest. Advanced mode shows all ten steps.
    a benchmark that measures this computer (see Benchmarks).
 9. **Verification** — none, structure, every chunk, or read-back; optionally a
    restore test into a disposable virtual disk. None of these is described as
-   "bootable".
+   "bootable". A disk or partition backup made with none or structure cannot be
+   restored to a disk until **Check every chunk** has passed (see Which archives can
+   be restored). The archive gets its final name only after the chosen check and
+   restore test have passed.
 10. **Review** — every choice, every warning, and the remaining problems; Start is
     enabled only with no problems and the confirmation box ticked.
 
@@ -51,10 +54,14 @@ Progress (stage, bytes, rate, elapsed time, log) comes from the engine's real co
 Cancel stops at the next chunk; the partial archive and its journal stay, and the
 backup appears under **Interrupted backups**, where it can be continued (the source's
 plan hash must still match), forgotten, or forgotten with its partial files deleted.
+The same applies to a backup whose verification or restore test failed: it has no trailer,
+so it is never offered for restore, and can be continued or salvaged. A backup whose data
+is all written but which has not passed is named `.unverified` instead of `.partial`, so
+that an earlier version cannot continue it.
 
 ### Archives
 
-Open an archive (or a `.partial`, or any part file) to see whether it is complete,
+Open an archive (or a `.partial` or `.unverified` file, or any part file) to see whether it is complete,
 incomplete or missing parts (by number), its format version, id, size, parts,
 encryption and key slots. Unlock with the password or the recovery key to read the
 manifest: source disk, partitions, capture method, compression, consistency of each
@@ -68,12 +75,13 @@ volume, timings and unreadable ranges. From there:
 - image archives: **Browse files** of an NTFS/FAT/exFAT partition — it is restored into
   a temporary VHDX, attached read-only with a free drive letter, browsed in the app, and
   files are copied out; Close detaches and deletes it;
+- **Salvage…** writes what can still be read into a new folder (see Salvage);
 - **Restore…** opens the Restore tab with this archive.
 
 ### Restore
 
-1. **Archive** — must be complete and unlocked; file archives are extracted from the
-   Archives tab instead.
+1. **Archive** — must be complete, unlocked and checked (see Which archives can be
+   restored); file archives are extracted from the Archives tab instead.
 2. **What to restore** — the whole disk (table, partitions, boot areas, same offsets),
    partitions into existing partitions of the destination, or the partition layout
    only. In the desktop app a new disk identity (signature/GUIDs) is the default so the
@@ -128,6 +136,7 @@ partition table compared, each file system validated.
 dsb disks
 dsb info    <archive>
 dsb verify  <archive> [--chunks]
+dsb salvage <archive> --to <folder>
 dsb restore <archive> --disk N [--keep-id] [--no-verify] [--letters]
 dsb test    <archive> --folder <folder>
 dsb backup  --disk N --to <file.dsb> [--parts OFFSET,...] [--every-sector]
@@ -137,6 +146,8 @@ dsb resume  [ID]
 
 Passwords are read without echo. `restore` shows the plan and asks to type
 `ERASE DISK n` (whole disk, layout) or `OVERWRITE DISK n` (partitions). `backup` from the command line is offline (volumes locked).
+`restore` refuses an archive that has not passed `verify --chunks`; there is no option to
+override this.
 
 ## What was reused from the existing app
 
@@ -247,7 +258,8 @@ VSS is refused ([WINPE.md](WINPE.md)).
 
 - **Backup**: the request (no secrets), the partial archive, the plan hash and the
   pieces written. Continuing re-reads the source plan and refuses if its hash differs;
-  it then reopens the partial archive, checks its records, and appends after them.
+  it then reopens the partial archive, checks its records, and appends after the last
+  chunk. An index, results or trailer left by an interrupted finish are written again.
 - **Restore**: the request, a digest of the plan, the new disk identity, and chunks
   written. Before writing, a restore zeroes the old partition table areas (whole disk)
   or the first sectors of each target partition, and writes the chunks that make the
@@ -277,6 +289,54 @@ Details:
 [recovery/VSS_SNAPSHOT_STORAGE.md](recovery/VSS_SNAPSHOT_STORAGE.md).
 
 Booting is never tested, and no result says "bootable".
+
+## Which archives can be restored
+
+A disk or partition is written from an archive only when all of this holds. The engine
+enforces it, so the app, `dsb` and the recovery environment behave alike, and there is no
+override.
+
+1. The archive is complete: final name, valid trailer, no missing part.
+2. **Every chunk** passed, and no later check or restore test of this archive failed or was
+   left unfinished. A later full check that passes clears an earlier failed check; a
+   failed restore test is cleared only by a restore test that passes.
+3. Just before writing, the whole archive is read again (record checksums, payload
+   hashes, records root, trailer). This costs one extra read of the archive.
+
+The result is kept in `NAME.dsb.verify` beside the archive. The archive itself is never
+changed by a check. The record names the archive (identifier, header hash, trailer hash),
+so it does not carry over to a different or changed archive, and for an encrypted archive
+it is authenticated with the archive's key. Without encryption it protects against damage
+and mistakes, not against someone who can write to the folder. Keep the record with the
+archive when copying it; without it, run **Check every chunk** again (this also applies
+to archives made by earlier versions). If the record cannot be saved (read-only media),
+the result holds only while the program runs: in the app and the recovery environment,
+check and then restore; `dsb verify` followed by `dsb restore` is two programs, so copy
+such an archive to writable storage first.
+
+Versions before this rule restore any archive that has a valid trailer and ignore the
+record. They refuse an archive whose verification did not pass when it was made (it has
+no trailer), but not one that failed a later check. They cannot continue an `.unverified`
+archive. They can still continue a `.partial` one, one left by an earlier version included,
+and their resume can leave a trailer on an archive that never passed.
+
+File archives are extracted, not restored to a disk, and extraction checks every chunk it
+reads.
+
+## Salvage
+
+**Salvage…** (Archives tab, the Restore page of the recovery environment, or
+`dsb salvage`) is for archives that cannot be restored: incomplete, failed, damaged or
+with parts missing. It never writes to a disk. It writes into a new
+`SALVAGED-UNVERIFIED …` folder: for a disk or partition archive a sparse `disk.img` with
+what was read at its place (the rest is zero), for a file archive the files, with
+`.INCOMPLETE` added to the name of a file with missing data, and `SALVAGE-REPORT.txt`
+saying what was read, what was damaged and, when the index can be read, how much is
+missing. Each chunk written was opened and matched its own content hash; the set as a
+whole is unverified. `disk.img` is as large as the source disk but takes only the space of
+what was recovered where the destination supports sparse files (NTFS); elsewhere it can
+need room up to the disk's size. An encrypted archive needs its password or recovery key, and its
+header and at least one key slot must be intact.
 
 ## Tests
 

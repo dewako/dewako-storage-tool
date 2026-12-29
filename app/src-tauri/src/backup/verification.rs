@@ -1,0 +1,305 @@
+//! Whether an archive may be restored to a disk, and the record that says so.
+//!
+//! The result of checking an archive is kept beside it, in `NAME.dsb.verify`, never
+//! inside it: checking does not change the archive. A record is tied to that archive's
+//! header and trailer (the trailer holds the root hash of every record) and signed with
+//! the archive's key when it is encrypted. An archive is restored to a disk only when its
+//! record says every chunk passed and nothing has failed or been left unfinished since.
+//! There is no override. Browsing, extracting and salvage do not come through here.
+//!
+//! An archive that is not encrypted has no key: its record is protected against damage
+//! and mix-ups, not against someone who can rewrite files, who could as well rewrite the
+//! archive itself.
+use super::archive::{Archive, Completeness, ScanReport};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Check {
+    /// Records, checksums, the root hash and the trailer.
+    Structure,
+    /// The structure, and every chunk authenticated, decompressed and hash-checked.
+    Chunks,
+    /// Restored into a disposable virtual disk (files: a folder) and validated there.
+    RestoreTest,
+}
+
+impl Check {
+    fn name(self) -> &'static str {
+        if self == Check::RestoreTest { "restore test" } else { "check" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Outcome {
+    /// Started; stays if the check is cancelled or the program stops.
+    Checking,
+    Passed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Entry {
+    outcome: Outcome,
+    at: u64,
+    detail: String,
+    tool: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Record {
+    format: u32,
+    archive: String,
+    header: String,
+    /// Empty when the archive had no trailer: such a record never allows anything.
+    trailer: String,
+    checks: BTreeMap<Check, Entry>,
+    mac: String,
+}
+
+enum Found {
+    Nothing,
+    Damaged,
+    /// About another archive, or another version of this one.
+    Other,
+    /// The record, and whether its signature holds.
+    Record(Record, bool),
+}
+
+/// Records that could not be written beside their archive (read-only media), kept for
+/// as long as the program runs.
+static UNSAVED: Mutex<BTreeMap<String, Record>> = Mutex::new(BTreeMap::new());
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `NAME.dsb.verify`, beside the archive's first part.
+pub fn record_path(a: &Archive) -> PathBuf {
+    let first = a.paths().swap_remove(0);
+    match super::archive::base_of(&first) {
+        Ok((dir, base, _)) => dir.join(format!("{base}.verify")),
+        Err(_) => PathBuf::from(format!("{}.verify", first.display())),
+    }
+}
+
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+fn blank(a: &Archive) -> Record {
+    Record {
+        format: 1,
+        archive: hex(&a.header.archive_id),
+        header: hex(blake3::hash(&a.header.encode()).as_bytes()),
+        trailer: a.trailer.as_ref().map(|t| hex(blake3::hash(&t.encode()).as_bytes())).unwrap_or_default(),
+        checks: BTreeMap::new(),
+        mac: String::new(),
+    }
+}
+
+/// None when the archive is encrypted and locked: nothing can be signed or trusted then.
+fn signature(a: &Archive, r: &Record) -> Option<String> {
+    let body = serde_json::to_vec(&Record { mac: String::new(), ..r.clone() }).ok()?;
+    match (&a.keys, a.header.encrypted()) {
+        (Some(k), true) => Some(hex(&k.mac(&body))),
+        (None, true) => None,
+        _ => Some(hex(blake3::hash(&body).as_bytes())),
+    }
+}
+
+fn load(a: &Archive) -> Found {
+    let path = record_path(a);
+    let unsaved = UNSAVED.lock().unwrap_or_else(|p| p.into_inner()).get(&key(&path)).cloned();
+    let now = blank(a);
+    // An archive without a trailer is never allowed; its record only says what failed.
+    let same = |r: &Record| r.archive == now.archive && r.header == now.header && (now.trailer.is_empty() || r.trailer == now.trailer);
+    let r = match unsaved.filter(|r| same(r)) {
+        Some(r) => r,
+        None => match std::fs::read(&path) {
+            Ok(text) => match serde_json::from_slice::<Record>(&text) {
+                Ok(r) if r.format == 1 => r,
+                _ => return Found::Damaged,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Nothing,
+            Err(_) => return Found::Damaged,
+        },
+    };
+    if !same(&r) {
+        return Found::Other;
+    }
+    let trusted = signature(a, &r).is_some_and(|s| s == r.mac);
+    Found::Record(r, trusted)
+}
+
+fn save(path: &Path, r: &Record) -> Result<(), String> {
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    crate::disks::authorize_path(&folder.to_string_lossy())?;
+    let text = serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?;
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()))
+        .and_then(|()| {
+            // A virus scanner can hold the old record open for a moment, and a result
+            // left unsaved would leave the earlier one standing for other programs.
+            let mut done = std::fs::rename(&tmp, path);
+            for _ in 0..5 {
+                if done.is_ok() || path.is_dir() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                done = std::fs::rename(&tmp, path);
+            }
+            done
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(|e| e.to_string())
+}
+
+/// Puts one check's state into the archive's record. False when it could not be written
+/// beside the archive and is only kept while the program runs.
+fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> bool {
+    // Without the key only a failure may be written: anything else would be unsigned,
+    // and an unsigned record blocks.
+    if a.locked() && outcome != Outcome::Failed {
+        return true;
+    }
+    let mut r = blank(a);
+    if let Found::Record(old, trusted) = load(a) {
+        // From a record that cannot be trusted only what speaks against the archive is kept.
+        r.checks = old.checks.into_iter().filter(|(_, e)| trusted || e.outcome != Outcome::Passed).collect();
+    }
+    r.checks.insert(check, Entry { outcome, at: crate::journal::now(), detail: detail.into(), tool: super::TOOL.into() });
+    // A check of every chunk covers the structure.
+    if check == Check::Chunks && outcome == Outcome::Passed {
+        r.checks.remove(&Check::Structure);
+    }
+    r.mac = signature(a, &r).unwrap_or_default();
+    let path = record_path(a);
+    let saved = save(&path, &r).is_ok();
+    let mut unsaved = UNSAVED.lock().unwrap_or_else(|p| p.into_inner());
+    if saved {
+        unsaved.remove(&key(&path));
+    } else {
+        unsaved.insert(key(&path), r);
+    }
+    saved
+}
+
+/// Whether the latest result for this archive is held only in memory.
+pub fn unsaved(a: &Archive) -> bool {
+    UNSAVED.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&key(&record_path(a)))
+}
+
+/// Says a check has started. Until `record` answers it, the archive is not restorable.
+pub fn begin(a: &Archive, check: Check) -> bool {
+    put(a, check, Outcome::Checking, "")
+}
+
+/// Records how a check ended.
+pub fn record(a: &Archive, check: Check, result: Result<(), &str>) -> bool {
+    match result {
+        Ok(()) => put(a, check, Outcome::Passed, ""),
+        Err(e) => put(a, check, Outcome::Failed, e),
+    }
+}
+
+/// Checks the structure, or every chunk, and records the outcome. A cancelled check
+/// stays recorded as unfinished. The archive itself is not changed.
+pub fn check(a: &mut Archive, check: Check, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<ScanReport, String> {
+    let chunks = check == Check::Chunks;
+    // Nothing to check or record: structure() says why.
+    if a.trailer.is_none() || (chunks && a.locked()) {
+        return a.structure(progress, cancelled, chunks);
+    }
+    begin(a, check);
+    let r = a.structure(progress, cancelled, chunks);
+    match &r {
+        Ok(_) => {
+            record(a, check, Ok(()));
+        }
+        Err(e) if !cancelled() => {
+            record(a, check, Err(e));
+        }
+        Err(_) => {}
+    }
+    r
+}
+
+/// The first failed or unfinished check in a record, in words.
+fn against(r: &Record) -> Option<String> {
+    let bad = |o: Outcome| r.checks.iter().find(|(_, e)| e.outcome == o);
+    if let Some((c, e)) = bad(Outcome::Failed) {
+        let next = if *c == Check::RestoreTest { "a restore test passes" } else { "Check every chunk passes" };
+        return Some(format!("A {} of this backup failed: {} It cannot be restored to a disk unless {next}.", c.name(), sentence(&e.detail)));
+    }
+    bad(Outcome::Checking).map(|(c, _)| format!("A {} of this backup was interrupted and never finished. Run it again before restoring.", c.name()))
+}
+
+fn sentence(s: &str) -> String {
+    if s.ends_with('.') { s.into() } else { format!("{s}.") }
+}
+
+/// Whether this archive may be restored to a disk, or why not. The archive must be
+/// unlocked. Every restore to a disk asks this first.
+pub fn restorable(a: &mut Archive) -> Result<(), String> {
+    if a.completeness == Completeness::MissingParts {
+        return Err(format!("Parts of this archive are missing: {:?}. It cannot be restored to a disk.", a.missing_parts));
+    }
+    if a.partial || a.completeness != Completeness::Complete {
+        let why = match load(a) {
+            Found::Record(r, _) => against(&r).map(|w| format!(" {w}")).unwrap_or_default(),
+            _ => String::new(),
+        };
+        return Err(format!("This backup was not completed or did not pass its check. It cannot be restored to a disk. Salvage can recover data from it.{why}"));
+    }
+    if a.locked() {
+        return Err("The archive is encrypted. Unlock it first.".into());
+    }
+    // Keys unlocked earlier in the session: the file may have changed since.
+    if let (Some(k), Some(t), true) = (&a.keys, &a.trailer, a.header.encrypted()) {
+        if k.mac(&a.header.authenticated()) != a.header.mac || k.mac(&t.body()) != t.mac {
+            return Err("The archive was altered: its authentication failed. It cannot be restored to a disk.".into());
+        }
+    }
+    let name = record_path(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match load(a) {
+        Found::Nothing => Err(format!("This backup has no verification record beside it ({name}). Run Check every chunk before restoring.")),
+        Found::Damaged => Err(format!("The verification record beside this backup ({name}) is damaged. Run Check every chunk before restoring.")),
+        Found::Other => Err(format!("The verification record ({name}) belongs to another version of this archive. Run Check every chunk before restoring.")),
+        Found::Record(r, trusted) => {
+            // A record signed wrongly says nothing. One left unsigned was written by a
+            // check without the password, and only ever adds a failure.
+            let altered = format!("The verification record beside this backup ({name}) is damaged or was altered. Run Check every chunk before restoring.");
+            if !trusted && !r.mac.is_empty() {
+                return Err(altered);
+            }
+            match against(&r) {
+                Some(why) => Err(why),
+                None if !trusted => Err(altered),
+                None if r.checks.get(&Check::Chunks).is_some_and(|e| e.outcome == Outcome::Passed) => Ok(()),
+                None => Err("Not every chunk of this backup has been checked. Run Check every chunk before restoring.".into()),
+            }
+        }
+    }
+}
+
+/// The last check before the first write: the archive is read through, so one that was
+/// changed or damaged after it passed is refused with the destination untouched.
+pub fn before_writing(a: &mut Archive, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    restorable(a)?;
+    a.structure(progress, cancelled, false).map(drop).map_err(|e| {
+        if cancelled() {
+            return e;
+        }
+        record(a, Check::Structure, Err(&e));
+        format!("The archive is damaged or was changed since it was checked, so nothing was written: {e}")
+    })
+}
