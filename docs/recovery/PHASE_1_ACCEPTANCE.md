@@ -85,12 +85,49 @@ front-end build passed; Node tests 50 passed; `app` 339 passed, 43 ignored, 1 fi
 timing test, run alone: 1 passed); `winpe` 9 passed (1 ignored) and 16 passed. The safety fixes
 without the B-1 and U-1 changes (`725d82f`): `app` 306 passed.
 
-**Not run for these changes:** the ignored destructive tests (the live
-backup, restore and resume on a virtual disk among them), the gate scenarios in a virtual machine
-(`gatecheck.rs` now checks its restore archive), a recovery ISO build or boot, and the recovery
-window's Salvage button by hand. So D1, A1, A2 and E1 are **Pending** for any commit that contains
-them. A4: rows 17 and 18 of `WRITE_PATH_RISKS.md` are new and unreviewed. **Phase 1 is not
-complete.**
+**Not run at `8205daf`:** the ignored destructive tests and any virtual machine scenario.
+
+### Tests of these fixes at `f8c1c4e` (2026-12-31)
+
+Locally, without any physical disk and without the ignored tests: front-end build passed; Node
+tests 50 passed; `app` 356 passed, 43 ignored, 1 filtered out (the timing test, run alone: 1
+passed); `winpe` 9 passed (1 ignored) and 16 passed; the 50 safety tests passed in 10 further
+runs.
+
+In a Windows 11 virtual machine with no network, on virtual disks made for the test, with release
+builds of this commit, of `e431838` (the last released code) and of `5fdb3cd` (this pull
+request's earlier head, never released):
+
+| Area | What passed |
+|---|---|
+| Unit and real-disk tests | the `app` library suite (357 passed, 43 ignored); `real_vss_exclusion_covers_everything_that_changes`, `real_vss_backup_restore_validation`, `real_backup_and_restore` (10 runs), `real_4kn_partitions_and_resume`, `real_benchmark` |
+| Backup, restore, continue | a checked backup restores and reads back; one with no record is refused until checked; killed while capturing and while checking, then continued; split archives on FAT32 and exFAT; encrypted and split; restore test into a temporary virtual disk |
+| Damaged and failed archives | damaged header, data and end; truncated; a part missing or from another archive; record damaged, from another archive or removed; read-only backup disk or record; full volume; a failed check stays failed when the bytes are put back. Every refused restore left its destination byte-identical, and salvage wrote files only |
+| Interrupted restore | killed and continued; refused when the archive failed a check in between or its record was gone |
+| Restart and power cut | after a restart and after power cuts during capture, during the check and while a restore was writing: unfinished backups refused and then continued, a failed check still refused, interrupted restores continued, restored files matching the source |
+| Earlier versions | this version restores their finished archives and continues their interrupted backups; `e431838` restores this version's finished archives and cannot continue or restore its unfinished ones; an archive `e431838` left under its final name with the check unfinished is refused here until checked |
+
+The first full run had six failed sections and the focused rerun two, all traced to the test
+script: it did not wait for a new
+virtual disk to appear; it expected `e431838` to leave an unfinished name during its check (it
+renames first); it expected `5fdb3cd` not to continue a `.unverified` backup (it knows that
+suffix, and what it finished restored here); it attached the source in another order after the
+restart (the refusal was correct, and is now tested on purpose); and Windows would not
+reattach ("Access denied") a virtual disk that had been attached at a power cut (`diskpart`
+does). No product code changed. The affected scenarios were then run again and passed.
+
+Found, documented and not changed:
+
+* `e431838` restores an archive that this version recorded as failed; with a damaged record in it,
+  it stopped part way, after writing to the destination.
+* Continuing is tied to the Windows disk number. After a restart that numbers the disks
+  differently it is refused and nothing is changed. Tested for backups; a restore is continued
+  by disk number too.
+
+**Not run for these changes:** the gate scenarios (`gatecheck.rs`), the recovery environment and
+an ISO build or boot, the screens (the Salvage buttons among them), physical disks and real card
+readers. So D1, A1, A2 and E1 are **Pending** for any commit that contains them. A4: rows 17 and
+18 of `WRITE_PATH_RISKS.md` are new and unreviewed. **Phase 1 is not complete.**
 
 ## Final ISO validation plan (disposable virtual disks only)
 
