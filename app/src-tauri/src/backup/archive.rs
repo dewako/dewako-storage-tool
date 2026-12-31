@@ -54,6 +54,16 @@ fn part_file(folder: &Path, base: &str, number: u32, end: &str) -> PathBuf {
     if other.exists() { other } else { path }
 }
 
+#[cfg(test)]
+thread_local!(static FAILING: std::cell::RefCell<Vec<(u64, u64)>> = Default::default());
+
+/// Test only: reads by this thread that touch one of these (place, length) fail, as on a
+/// drive with a bad sector.
+#[cfg(test)]
+pub fn fail_reads(ranges: Vec<(u64, u64)>) {
+    FAILING.set(ranges);
+}
+
 struct Parts {
     base: String,
     folder: PathBuf,
@@ -669,6 +679,10 @@ impl Archive {
     pub fn read(&mut self, mut at: u64, mut buf: &mut [u8]) -> Result<(), String> {
         if at.checked_add(buf.len() as u64).is_none_or(|end| end > self.logical_len) {
             return Err("A record points past the end of the archive.".into());
+        }
+        #[cfg(test)]
+        if FAILING.with_borrow(|bad| bad.iter().any(|&(from, length)| from < at + buf.len() as u64 && at < from + length)) {
+            return Err("Reading failed: made to fail by a test.".into());
         }
         while !buf.is_empty() {
             let p = self.parts.iter_mut().find(|p| at >= p.start && at < p.start + p.len).ok_or("Archive data is missing.")?;

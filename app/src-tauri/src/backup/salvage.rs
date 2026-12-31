@@ -70,22 +70,44 @@ fn sparse(f: &File) -> bool {
 }
 
 /// The next place at or after `from` where a record header reads correctly, going on
-/// after any missing part.
-fn next_record(a: &mut Archive, mut from: u64, cancel: &AtomicBool) -> Option<u64> {
-    let mut buf = vec![0u8; 1 << 20];
-    while from + RECORD as u64 <= a.logical_len && !cancel.load(Relaxed) {
+/// after any missing part, and past any sector the drive will not give back (`unread`
+/// is then set).
+fn next_record(a: &mut Archive, mut from: u64, cancel: &AtomicBool, unread: &mut bool) -> Option<u64> {
+    const BLOCK: u64 = 1 << 20;
+    const SECTOR: u64 = 512;
+    let mut buf = vec![0u8; BLOCK as usize + RECORD];
+    // The bytes before `from` kept for a header that runs on past what was read.
+    let mut carried = 0;
+    // Where reading a whole block failed, sector by sector up to here.
+    let mut by_sector_to = 0;
+    while from < a.logical_len && !cancel.load(Relaxed) {
         let Some(end) = a.readable_to(from) else {
             from = a.next_part_start(from)?;
+            carried = 0;
             continue;
         };
-        let n = (end - from).min(buf.len() as u64) as usize;
-        a.read(from, &mut buf[..n]).ok()?;
-        for i in 0..n.saturating_sub(RECORD - 1) {
+        let step = if from < by_sector_to { SECTOR - from % SECTOR } else { BLOCK };
+        let n = (end - from).min(step) as usize;
+        if a.read(from, &mut buf[carried..carried + n]).is_err() {
+            *unread = true;
+            if from >= by_sector_to {
+                by_sector_to = from + n as u64;
+            } else {
+                // This sector is given up; no header can be read across it.
+                from += n as u64;
+                carried = 0;
+            }
+            continue;
+        }
+        let have = carried + n;
+        for i in 0..(have + 1).saturating_sub(RECORD) {
             if &buf[i..i + 4] == b"DSBR" && RecordHeader::decode(&buf[i..i + RECORD]).is_ok() {
-                return Some(from + i as u64);
+                return Some(from - carried as u64 + i as u64);
             }
         }
-        from = if n < buf.len() { a.next_part_start(from)? } else { from + (n - (RECORD - 1)) as u64 };
+        from += n as u64;
+        carried = have.min(RECORD - 1);
+        buf.copy_within(have - carried..have, 0);
     }
     None
 }
@@ -100,7 +122,29 @@ enum Bad {
 
 enum Out {
     Image { file: File, size: u64, sparse: bool },
-    Files { root: PathBuf, entries: BTreeMap<u64, FileEntry>, got: BTreeMap<u64, BTreeSet<(u64, u32)>>, names: BTreeMap<u64, PathBuf> },
+    Files { root: PathBuf, entries: BTreeMap<u64, FileEntry>, got: BTreeMap<u64, BTreeSet<(u64, u32)>>, names: BTreeMap<u64, PathBuf>, renamed: Vec<String> },
+}
+
+/// Makes a new file at `wanted`, or, where something is there already, beside it under the
+/// same name with a number. Two names in an archive can be one name to Windows, and one
+/// file must never be written into another.
+fn create_beside(wanted: &Path) -> std::io::Result<(PathBuf, File)> {
+    let part = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().into_owned());
+    let stem = part(wanted.file_stem()).unwrap_or_default();
+    let ext = part(wanted.extension()).map(|e| format!(".{e}")).unwrap_or_default();
+    let mut path = wanted.to_path_buf();
+    for n in 2.. {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => return Ok((path, f)),
+            Err(_) if path.exists() && n < 10_000 => path = wanted.with_file_name(format!("{stem} ({n}){ext}")),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn renamed_note(listed: &str, written: &Path) -> String {
+    format!("{listed} was written as {}: another file of that name was there already.", written.file_name().unwrap_or_default().to_string_lossy())
 }
 
 impl Out {
@@ -121,7 +165,7 @@ impl Out {
                     .and_then(|_| file.write_all(data))
                     .map_err(|e| Bad::Stop(format!("Writing the image failed: {e}")))
             }
-            Out::Files { root, entries, got, names } => {
+            Out::Files { root, entries, got, names, renamed } => {
                 if p.part != FILE_PART {
                     return Err(Bad::Chunk);
                 }
@@ -132,12 +176,21 @@ impl Out {
                     }
                 }
                 let name = entry.map_or_else(|| format!("file-{}.bin", p.source), |e| e.path.clone());
-                let target = safe_join(root, &name).map_err(|_| Bad::Chunk)?;
-                let first = !names.contains_key(&p.source);
-                if first {
-                    std::fs::create_dir_all(target.parent().unwrap_or(root)).map_err(|e| Bad::Stop(e.to_string()))?;
-                }
-                let mut f = OpenOptions::new().write(true).create(first).truncate(false).open(&target).map_err(|e| Bad::Stop(format!("{}: {e}", target.display())))?;
+                let (target, mut f) = match names.get(&p.source) {
+                    Some(target) => {
+                        let f = OpenOptions::new().write(true).open(target).map_err(|e| Bad::Stop(format!("{}: {e}", target.display())))?;
+                        (target.clone(), f)
+                    }
+                    None => {
+                        let wanted = safe_join(root, &name).map_err(|_| Bad::Chunk)?;
+                        std::fs::create_dir_all(wanted.parent().unwrap_or(root)).map_err(|e| Bad::Stop(e.to_string()))?;
+                        let (target, f) = create_beside(&wanted).map_err(|e| Bad::Stop(format!("{}: {e}", wanted.display())))?;
+                        if target != wanted {
+                            renamed.push(renamed_note(&name, &target));
+                        }
+                        (target, f)
+                    }
+                };
                 f.seek(SeekFrom::Start(p.object_offset))
                     .and_then(|_| f.write_all(data))
                     .map_err(|e| Bad::Stop(format!("{}: {e}", target.display())))?;
@@ -160,7 +213,7 @@ impl Out {
                 notes.push("disk.img is a raw image of the disk. Stretches no chunk filled read as zeros.".into());
                 Ok(Vec::new())
             }
-            Out::Files { root, entries, got, mut names } => {
+            Out::Files { root, entries, got, mut names, mut renamed } => {
                 let mut incomplete = Vec::new();
                 for (n, e) in &entries {
                     let Ok(target) = safe_join(&root, &e.path) else { continue };
@@ -172,7 +225,10 @@ impl Out {
                     if e.skipped.is_none() && have == e.size {
                         if e.size == 0 {
                             std::fs::create_dir_all(target.parent().unwrap_or(&root)).map_err(|x| x.to_string())?;
-                            OpenOptions::new().write(true).create_new(true).open(&target).map_err(|x| format!("{}: {x}", target.display()))?;
+                            let (made, _) = create_beside(&target).map_err(|x| format!("{}: {x}", target.display()))?;
+                            if made != target {
+                                renamed.push(renamed_note(&e.path, &made));
+                            }
                         }
                         continue;
                     }
@@ -187,6 +243,7 @@ impl Out {
                         std::fs::rename(&written, &marked).map_err(|x| format!("{}: {x}", written.display()))?;
                     }
                 }
+                notes.append(&mut renamed);
                 Ok(incomplete)
             }
         }
@@ -209,6 +266,7 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
             entries: m.files.iter().map(|e| (e.n, e.clone())).collect(),
             got: BTreeMap::new(),
             names: BTreeMap::new(),
+            renamed: Vec::new(),
         }),
         Some(m) => Some(Out::image(&folder, m.source.size)?),
         None => {
@@ -219,6 +277,7 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
     let mut recovered = BTreeSet::new();
     let mut index: Option<Vec<IndexEntry>> = None;
     let mut at = a.header.len() as u64;
+    let mut unread = false;
     while at + RECORD as u64 <= a.logical_len {
         if cancel.load(Relaxed) {
             return Err("Cancelled.".into());
@@ -228,14 +287,19 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
         let header = (at + RECORD as u64 <= readable)
             .then(|| {
                 let mut head = [0u8; RECORD];
-                a.read(at, &mut head).map(|()| RecordHeader::decode(&head).ok())
+                match a.read(at, &mut head) {
+                    Ok(()) => RecordHeader::decode(&head).ok(),
+                    Err(_) => {
+                        unread = true;
+                        None
+                    }
+                }
             })
-            .transpose()?
             .flatten()
             .filter(|h| at + RECORD as u64 + u64::from(h.payload_len) <= readable);
         let Some(rh) = header else {
             // Damaged or cut off (or the trailer): look for the next record.
-            match next_record(a, at + 1, cancel) {
+            match next_record(a, at + 1, cancel, &mut unread) {
                 Some(next) => {
                     s.damaged += 1;
                     at = next;
@@ -250,7 +314,11 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
             continue;
         }
         let mut payload = vec![0u8; rh.payload_len as usize];
-        a.read(at - u64::from(rh.payload_len), &mut payload)?;
+        if a.read(at - u64::from(rh.payload_len), &mut payload).is_err() {
+            unread = true;
+            s.damaged += 1;
+            continue;
+        }
         if !rh.payload_ok(&payload) {
             s.damaged += 1;
             continue;
@@ -266,7 +334,7 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
         };
         if out.is_none() {
             out = Some(if prelude.part == FILE_PART {
-                Out::Files { root: folder.join("files"), entries: BTreeMap::new(), got: BTreeMap::new(), names: BTreeMap::new() }
+                Out::Files { root: folder.join("files"), entries: BTreeMap::new(), got: BTreeMap::new(), names: BTreeMap::new(), renamed: Vec::new() }
             } else {
                 Out::image(&folder, 0)?
             });
@@ -283,6 +351,9 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
     }
     if !a.missing_parts.is_empty() {
         s.notes.push(format!("Parts of the archive are missing: {:?}. What was in them is not here.", a.missing_parts));
+    }
+    if unread {
+        s.notes.push("Parts of the archive could not be read from its drive. What was there is not here.".into());
     }
     if let Some(out) = out {
         s.incomplete = out.finish(&mut s.notes)?;

@@ -124,7 +124,7 @@ the words, as it has no dialogs).
 | Back up | whole disk to a `.dsb` archive, volumes locked offline, Zstandard / LZ4 / none, optional password, every chunk verified afterwards | a summary to accept; unencrypted archives are named as such |
 | Restore | open an archive, unlock (password or recovery key), check the plan (what is replaced, warnings), restore, verify the archive, or salvage files from one that cannot be restored. An archive is restored only after every chunk has passed a check ([BACKUP.md](BACKUP.md#which-archives-can-be-restored)). Checking and restoring need to write the check's record beside the archive, so allow writing to the disk that holds it first (salvage needs no record). The disk keeps the archived identifiers unless "new identifiers" is ticked (off by default); with new ones, Windows' boot settings on the disk are updated to match. A disk smaller than the original works when the data fits: the largest NTFS partition is made smaller while restoring (or, for layouts that cannot be mapped that way, in a temporary virtual disk next to the archive) and the partitions after it move up | a warning with the plan |
 | Clone | whole disk, Smart (used space) or Exact, verify, new identifiers (off by default; Windows' boot settings on the copy are updated to match) | a warning |
-| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID), check a file system (chkdsk, read-only) or check and repair it (`chkdsk /f /x`) | a warning; a stronger one for protected partitions |
+| Partitions | initialize, create (in the `Unallocated` row selected), format, delete, drive letter, label, resize (NTFS, exFAT), split (NTFS, exFAT), bring an offline disk online (an exact copy gets a new disk ID), check a file system (chkdsk, read-only; there is no repair here, because chkdsk writes by drive letter and cannot be tied to the disk you allowed: repair in an installed Windows) | a warning; a stronger one for protected partitions |
 | Recover files | lists deleted files that the file table of an NTFS, FAT32 or exFAT volume still names, filters them, and copies them to a volume on another disk. The source is only read; its own disk is refused as a destination | a question |
 | Interrupted jobs | continue a backup or restore from its journal; continue, verify or close an interrupted partition change; an interrupted clone is reported | a question |
 | About (the last tab) | opens About over the dimmed window, as in Dewako PC Info: the animated Dewako IT Solutions logo (drawn from `winpe/assets/logo.svg`, copied from that project), version, maker, address, WhatsApp and website (opened where Windows can, copied to the clipboard in WinPE) | – |
@@ -140,7 +140,7 @@ interrupted planned change can still be continued from Interrupted jobs.
 **Limits that apply here.** The partition holding the **log folder** cannot be formatted or
 deleted, and a clone or restore onto the disk that holds it is refused: the journal must stay
 readable. A volume whose Windows is **hibernated or was shut down with Fast Startup** is not
-resized or repaired.
+resized.
 
 ### The look
 

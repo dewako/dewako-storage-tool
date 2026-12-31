@@ -51,7 +51,8 @@ pub fn collect(roots: &[PathBuf], read_from: &dyn Fn(&Path) -> PathBuf) -> Resul
         });
         let mut top = name.clone();
         let mut k = 2;
-        while !names.insert(top.clone()) {
+        // Windows takes names that differ only in case as one.
+        while !names.insert(top.to_lowercase()) {
             top = format!("{name} ({k})");
             k += 1;
         }

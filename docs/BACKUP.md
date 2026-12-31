@@ -349,8 +349,11 @@ with parts missing. It never writes to a disk. It writes into a new
 what was read at its place (the rest is zero), for a file archive the files, with
 `.INCOMPLETE` added to the name of a file with missing data, and `SALVAGE-REPORT.txt`
 saying what was read, what was damaged and, when the index can be read, how much is
-missing. Each chunk written was opened and matched its own content hash; the set as a
-whole is unverified. `disk.img` is as large as the source disk but takes only the space of
+missing. Two names that Windows takes as one (they differ only in case) are written as two
+files, the second with a number, and the report says so. Where the drive holding the archive
+will not give back a sector, salvage goes on past it: what touches that sector is lost and
+the report says that not everything could be read. Each chunk written was opened and
+matched its own content hash; the set as a whole is unverified. `disk.img` is as large as the source disk but takes only the space of
 what was recovered where the destination supports sparse files (NTFS); elsewhere it can
 need room up to the disk's size. An encrypted archive needs its password or recovery key, and its
 header and at least one key slot must be intact.

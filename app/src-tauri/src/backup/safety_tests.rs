@@ -1178,6 +1178,119 @@ mod salvaging {
         assert_eq!(s.chunks, f.pieces.len() as u64 / 2);
     }
 
+    /// A files archive of the given roots, its entries listed under the names `listed` gives.
+    fn files_archive(dir: &Path, roots: &[std::path::PathBuf], listed: &dyn Fn(&str) -> String) -> std::path::PathBuf {
+        let mut c = files::collect(roots, &|p| p.to_path_buf()).unwrap();
+        for e in &mut c.entries {
+            e.path = listed(&e.path);
+        }
+        let chunk = 1 << 20;
+        let pieces = capture::pieces(&files::extents(&c), chunk);
+        let srcs = c.sources.clone();
+        let open: Opener = Arc::new(move |i| {
+            let (_, p) = srcs.iter().find(|(n, _)| *n as usize + 1 == i).ok_or("no such file")?;
+            Ok(Box::new(files::FileDev::open(p)?) as Box<dyn Device>)
+        });
+        let path = dir.join("files.dsb");
+        let m = Manifest {
+            format: "DSB 1.0".into(), tool: TOOL.into(), created: 0, kind: "files".into(), description: String::new(), tags: vec![],
+            source: SourceDisk::default(), partitions: vec![], disk_ranges: vec![], method: "files".into(), compression: Compression::RECOMMENDED,
+            encryption: "none".into(), chunk_size: chunk as u32, mode: "test".into(), files: c.entries.clone(), file_roots: vec![],
+            limitations: vec![], plan_hash: capture::plan_hash(&pieces),
+        };
+        let job = Job {
+            path: &path, split: 0, secrets: None, manifest: m, pieces,
+            perf: Performance { chunk_size: chunk as u32, workers: 2, readers: 1, window: 4, background: false, on_error: "stop".into() },
+            open, stats: Arc::new(Stats::default()), cancel: &AtomicBool::new(false),
+        };
+        backup(job, &mut |_, _, _| {}).unwrap().0.publish().unwrap();
+        path
+    }
+
+    /// Every file under `dir`, by what it holds.
+    fn contents(dir: &Path, into: &mut Vec<Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                contents(&e.path(), into);
+            } else {
+                into.push(std::fs::read(e.path()).unwrap());
+            }
+        }
+        into.sort();
+    }
+
+    #[test]
+    fn two_chosen_folders_whose_names_differ_only_in_case_stay_apart() {
+        let dir = tmpdir("salvage-case-roots");
+        let (one, two) = (dir.join("one").join("Docs"), dir.join("two").join("docs"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        std::fs::write(one.join("a.txt"), b"first").unwrap();
+        std::fs::write(two.join("a.txt"), b"second").unwrap();
+        let c = files::collect(&[one, two], &|p| p.to_path_buf()).unwrap();
+        let names: Vec<String> = c.entries.iter().map(|e| e.path.to_lowercase()).collect();
+        let distinct: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An archive can hold two names Windows takes as one: from a folder marked
+    /// case-sensitive, or an archive made before the chosen folders were told apart.
+    #[test]
+    fn salvaged_files_with_the_same_name_are_never_written_into_each_other() {
+        let dir = tmpdir("salvage-same-name");
+        let root = dir.join("Docs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"first").unwrap();
+        std::fs::write(root.join("b.txt"), b"other").unwrap();
+        std::fs::write(root.join("c.txt"), b"").unwrap();
+        std::fs::write(root.join("d.txt"), b"").unwrap();
+        // Listed as a case-sensitive folder would give them: b.txt as A.TXT, d.txt as C.TXT.
+        let path = files_archive(&dir, &[root], &|p| p.replace("b.txt", "A.TXT").replace("d.txt", "C.TXT"));
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let s = run(&path, None, &out).unwrap();
+        let mut got = Vec::new();
+        contents(&s.folder.join("files"), &mut got);
+        assert_eq!(got, [b"".to_vec(), b"".to_vec(), b"first".to_vec(), b"other".to_vec()]);
+        assert!(s.incomplete.is_empty(), "{:?}", s.incomplete);
+        let report = std::fs::read_to_string(s.folder.join("SALVAGE-REPORT.txt")).unwrap();
+        assert!(report.contains("Docs/A.TXT") && report.contains("Docs/C.TXT"), "{report}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A drive that will not give back a sector of the archive: everything that does not
+    /// touch it still comes out.
+    #[test]
+    fn salvage_goes_on_past_a_part_of_the_archive_that_cannot_be_read() {
+        for (name, f) in variants() {
+            let partial = interrupt(&f, Stopped::Chunks);
+            let records: Vec<(u64, u32)> = {
+                let mut a = unlocked(&partial, f.password);
+                let len = a.logical_len;
+                a.scan(len, &mut |_, _| {}, &|| false, false).unwrap().chunk_records.iter().map(|r| (r.1, r.2)).collect()
+            };
+            // The sector in one chunk's data, and the one where another's header starts.
+            let record = super::super::format::RECORD as u64;
+            for (what, at) in [("data", records[1].0 + record + 10), ("header", records[records.len() / 2].0)] {
+                let bad = at / 512 * 512;
+                let outside = records.iter().filter(|(start, length)| !(*start < bad + 512 && bad < start + record + u64::from(*length))).count() as u64;
+                assert!(outside < records.len() as u64 && outside + 16 > records.len() as u64, "{name} {what}: {outside}");
+                let out = f.made.dir.join(format!("out-{what}"));
+                std::fs::create_dir(&out).unwrap();
+                let mut a = unlocked(&partial, f.password);
+                archive::fail_reads(vec![(bad, 512)]);
+                let s = salvage::salvage(&mut a, &out, &AtomicBool::new(false), &mut |_, _| {});
+                archive::fail_reads(Vec::new());
+                let s = s.unwrap_or_else(|e| panic!("{name} {what}: {e}"));
+                assert_eq!(s.chunks, outside, "{name} {what}: only what touches the sector is lost");
+                assert!(s.damaged > 0, "{name} {what}");
+                let report = std::fs::read_to_string(s.folder.join("SALVAGE-REPORT.txt")).unwrap();
+                assert!(report.contains("could not be read"), "{name} {what}: {report}");
+            }
+        }
+    }
+
     #[test]
     fn an_interrupted_file_backup_gives_back_whole_files_and_names_the_others() {
         let dir = tmpdir("salvage-files");
