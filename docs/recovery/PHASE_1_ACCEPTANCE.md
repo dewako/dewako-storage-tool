@@ -48,8 +48,9 @@ conditions this document set, and what meets them (`backup/safety_tests.rs`):
 | It is not restored to a disk by default, and the file name is not the only safeguard | One gate in the engine for planning, starting and continuing a restore, with no override: complete trailer, a record that every chunk passed, nothing failed or unfinished since, and the whole archive read again before the first write |
 | Its data stays reachable without being treated as verified | **Salvage** (app, recovery window, `dsb salvage`): new files only, marked unverified, never a disk |
 
-Old-reader limits, in `BACKUP.md`: earlier versions ignore the record, so they restore an archive
-that failed a *later* check, and they can still continue a `.partial` archive.
+Old-reader limits, in `BACKUP.md` ("What earlier versions do"): earlier versions ignore the
+record, so they restore an archive that failed a *later* check, and they can still continue a
+`.partial` archive they left that this version has not touched.
 
 ### U-1: a backup interrupted after its index was written could not be resumed (**Fix not yet accepted**)
 
@@ -59,6 +60,23 @@ trailer that restore accepted. Continuing now cuts back to the last chunk and wr
 An archive whose data is all written is renamed `.unverified`, which earlier versions cannot
 continue. Covered for every stop point, plain, encrypted and split, including repeated failed and
 cancelled continuations. Fixed in `8205daf`.
+
+### Found on reviewing pull request #4 (2026-12-30), fixed, **not yet accepted**
+
+| Found | Fix |
+|---|---|
+| A result that could not be saved was kept in memory only, so after a restart an older pass on disk allowed a restore of an archive that had since failed (reproduced by a test) | Nothing is kept in memory. "Started" is made durable before a check looks at anything; where that fails the check does not run, and a restore needs a record that could still be rewritten |
+| A finished archive whose trailer no longer reads was not recorded as failed | It is |
+| Publishing renamed the first part first and silently replaced a file with a later part's name | Nothing is replaced; the first part is renamed last |
+| A part file left without its header by a power cut stopped every continuation | Removed (only if empty, shorter than a header, or all zeros) |
+| A cut back that failed part way could leave a split backup unusable or change a read-only one | Every file is tried for writing first; parts are removed from the last |
+| Earlier versions could continue a new interrupted backup | Parts end in `.unverified` from the start |
+
+The test `an_interrupted_backup_is_refused_even_with_an_earlier_pass` had failed once. Cause:
+without encryption two continuations of one archive can be byte for byte the same (only the
+timings in the results differ, and they can coincide), and the earlier pass then rightly
+applies. The test expected a refusal every time. It now expects one exactly when the bytes
+differ.
 
 ### Tests of these fixes at `8205daf` (2026-12-29)
 

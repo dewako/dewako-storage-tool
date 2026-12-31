@@ -7,15 +7,19 @@
 //! record says every chunk passed and nothing has failed or been left unfinished since.
 //! There is no override. Browsing, extracting and salvage do not come through here.
 //!
+//! A record that cannot be rewritten keeps what it said last. So "a check has started" is
+//! written, and flushed, before anything is looked at, and where that cannot be done nothing
+//! is checked and nothing is restored: an older pass must never outlive a failure.
+//!
 //! An archive that is not encrypted has no key: its record is protected against damage
 //! and mix-ups, not against someone who can rewrite files, who could as well rewrite the
 //! archive itself.
 use super::archive::{Archive, Completeness, ScanReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -71,10 +75,6 @@ enum Found {
     Record(Record, bool),
 }
 
-/// Records that could not be written beside their archive (read-only media), kept for
-/// as long as the program runs.
-static UNSAVED: Mutex<BTreeMap<String, Record>> = Mutex::new(BTreeMap::new());
-
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -86,10 +86,6 @@ pub fn record_path(a: &Archive) -> PathBuf {
         Ok((dir, base, _)) => dir.join(format!("{base}.verify")),
         Err(_) => PathBuf::from(format!("{}.verify", first.display())),
     }
-}
-
-fn key(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
 }
 
 fn blank(a: &Archive) -> Record {
@@ -114,21 +110,16 @@ fn signature(a: &Archive, r: &Record) -> Option<String> {
 }
 
 fn load(a: &Archive) -> Found {
-    let path = record_path(a);
-    let unsaved = UNSAVED.lock().unwrap_or_else(|p| p.into_inner()).get(&key(&path)).cloned();
     let now = blank(a);
     // An archive without a trailer is never allowed; its record only says what failed.
     let same = |r: &Record| r.archive == now.archive && r.header == now.header && (now.trailer.is_empty() || r.trailer == now.trailer);
-    let r = match unsaved.filter(|r| same(r)) {
-        Some(r) => r,
-        None => match std::fs::read(&path) {
-            Ok(text) => match serde_json::from_slice::<Record>(&text) {
-                Ok(r) if r.format == 1 => r,
-                _ => return Found::Damaged,
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Nothing,
-            Err(_) => return Found::Damaged,
+    let r = match std::fs::read(record_path(a)) {
+        Ok(text) => match serde_json::from_slice::<Record>(&text) {
+            Ok(r) if r.format == 1 => r,
+            _ => return Found::Damaged,
         },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Nothing,
+        Err(_) => return Found::Damaged,
     };
     if !same(&r) {
         return Found::Other;
@@ -137,16 +128,47 @@ fn load(a: &Archive) -> Found {
     Found::Record(r, trusted)
 }
 
-fn save(path: &Path, r: &Record) -> Result<(), String> {
+/// Why nothing is checked or restored where the record cannot be written.
+fn cannot_save(a: &Archive, why: &str) -> String {
+    let name = record_path(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    format!(
+        "The result of a check cannot be saved beside this backup ({name}: {}), so it cannot be checked or restored from here. Copy the backup to a folder that can be written and check it there, or use Salvage.",
+        why.trim_end_matches('.')
+    )
+}
+
+/// A new file name beside the record, not shared with any other writer.
+fn scratch(path: &Path) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    PathBuf::from(format!("{}.{}-{}.tmp", path.display(), std::process::id(), N.fetch_add(1, Relaxed)))
+}
+
+fn authorize(path: &Path) -> Result<(), String> {
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    crate::disks::authorize_path(&folder.to_string_lossy())?;
-    let text = serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?;
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    crate::disks::authorize_path(&folder.to_string_lossy())
+}
+
+/// Whether the record could be written now, without touching it.
+fn writable(path: &Path) -> Result<(), String> {
+    authorize(path)?;
+    if path.exists() {
+        std::fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
+    }
+    let tmp = scratch(path);
+    let made = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(b"?").and_then(|()| f.sync_all()));
+    let _ = std::fs::remove_file(&tmp);
+    made.map_err(|e| e.to_string())
+}
+
+/// Writes `text` as the record and makes sure it is what the disk now holds: to a new file
+/// which is flushed, renamed over the old one, flushed again and read back.
+fn save(path: &Path, text: &[u8]) -> Result<(), String> {
+    authorize(path)?;
+    let tmp = scratch(path);
     let written = std::fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()))
+        .and_then(|mut f| f.write_all(text).and_then(|()| f.sync_all()))
         .and_then(|()| {
-            // A virus scanner can hold the old record open for a moment, and a result
-            // left unsaved would leave the earlier one standing for other programs.
+            // A virus scanner can hold the old record open for a moment.
             let mut done = std::fs::rename(&tmp, path);
             for _ in 0..5 {
                 if done.is_ok() || path.is_dir() {
@@ -156,6 +178,13 @@ fn save(path: &Path, r: &Record) -> Result<(), String> {
                 done = std::fs::rename(&tmp, path);
             }
             done
+        })
+        .and_then(|()| {
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+            f.sync_all()?;
+            let mut back = Vec::new();
+            f.read_to_end(&mut back)?;
+            if back == text { Ok(()) } else { Err(std::io::Error::other("it did not read back as written")) }
         });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -163,13 +192,12 @@ fn save(path: &Path, r: &Record) -> Result<(), String> {
     written.map_err(|e| e.to_string())
 }
 
-/// Puts one check's state into the archive's record. False when it could not be written
-/// beside the archive and is only kept while the program runs.
-fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> bool {
-    // Without the key only a failure may be written: anything else would be unsigned,
-    // and an unsigned record blocks.
-    if a.locked() && outcome != Outcome::Failed {
-        return true;
+/// Puts one check's state into the archive's record.
+fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> Result<(), String> {
+    // Without the key nothing can be signed, so a pass is never written. What is written
+    // then (started, failed) only ever blocks.
+    if a.locked() && outcome == Outcome::Passed {
+        return Ok(());
     }
     let mut r = blank(a);
     if let Found::Record(old, trusted) = load(a) {
@@ -182,29 +210,41 @@ fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> bool {
         r.checks.remove(&Check::Structure);
     }
     r.mac = signature(a, &r).unwrap_or_default();
+    let text = serde_json::to_vec_pretty(&r).map_err(|e| e.to_string())?;
+    save(&record_path(a), &text).map_err(|e| cannot_save(a, &e))
+}
+
+/// What the record held before a check began, to put back if the check turns out to say
+/// nothing: a cancelled read, or one without the key that found nothing wrong.
+pub struct Before(Option<Vec<u8>>);
+
+/// Marks a check as started, before it looks at anything. Until `record` answers it, the
+/// archive is not restorable. Fails where the record cannot be written: the check must then
+/// not run, or what it found could be forgotten while an older pass stayed.
+pub fn begin(a: &Archive, check: Check) -> Result<Before, String> {
+    let before = match std::fs::read(record_path(a)) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(cannot_save(a, &e.to_string())),
+    };
+    put(a, check, Outcome::Checking, "")?;
+    Ok(Before(before))
+}
+
+/// Puts back what was there before the check. Where that fails the record goes on saying
+/// "started", which blocks.
+fn withdraw(a: &Archive, before: Before) -> Result<(), String> {
     let path = record_path(a);
-    let saved = save(&path, &r).is_ok();
-    let mut unsaved = UNSAVED.lock().unwrap_or_else(|p| p.into_inner());
-    if saved {
-        unsaved.remove(&key(&path));
-    } else {
-        unsaved.insert(key(&path), r);
+    match before.0 {
+        Some(text) => save(&path, &text),
+        None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
     }
-    saved
+    .map_err(|e| cannot_save(a, &e))
 }
 
-/// Whether the latest result for this archive is held only in memory.
-pub fn unsaved(a: &Archive) -> bool {
-    UNSAVED.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&key(&record_path(a)))
-}
-
-/// Says a check has started. Until `record` answers it, the archive is not restorable.
-pub fn begin(a: &Archive, check: Check) -> bool {
-    put(a, check, Outcome::Checking, "")
-}
-
-/// Records how a check ended.
-pub fn record(a: &Archive, check: Check, result: Result<(), &str>) -> bool {
+/// Records how a check ended. Where it cannot be written, the record goes on saying that
+/// the check was started.
+pub fn record(a: &Archive, check: Check, result: Result<(), &str>) -> Result<(), String> {
     match result {
         Ok(()) => put(a, check, Outcome::Passed, ""),
         Err(e) => put(a, check, Outcome::Failed, e),
@@ -215,21 +255,21 @@ pub fn record(a: &Archive, check: Check, result: Result<(), &str>) -> bool {
 /// stays recorded as unfinished. The archive itself is not changed.
 pub fn check(a: &mut Archive, check: Check, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<ScanReport, String> {
     let chunks = check == Check::Chunks;
-    // Nothing to check or record: structure() says why.
-    if a.trailer.is_none() || (chunks && a.locked()) {
+    // A finished archive whose trailer no longer reads has failed, and that goes on record
+    // like any other failure. Otherwise nothing can be checked: structure() says why.
+    let lost_trailer = a.trailer.is_none() && !a.partial && a.completeness == Completeness::Incomplete;
+    if (a.trailer.is_none() && !lost_trailer) || (chunks && a.locked()) {
         return a.structure(progress, cancelled, chunks);
     }
-    begin(a, check);
+    let before = begin(a, check)?;
     let r = a.structure(progress, cancelled, chunks);
-    match &r {
-        Ok(_) => {
-            record(a, check, Ok(()));
-        }
-        Err(e) if !cancelled() => {
-            record(a, check, Err(e));
-        }
-        Err(_) => {}
-    }
+    // A result that cannot be written leaves "started" on record; restorable() says so.
+    let _ = match &r {
+        Ok(_) if a.locked() => withdraw(a, before),
+        Ok(_) => record(a, check, Ok(())),
+        Err(e) if !cancelled() => record(a, check, Err(e)),
+        Err(_) => Ok(()),
+    };
     r
 }
 
@@ -269,6 +309,19 @@ pub fn restorable(a: &mut Archive) -> Result<(), String> {
             return Err("The archive was altered: its authentication failed. It cannot be restored to a disk.".into());
         }
     }
+    // The record has to be writable too: what a later check finds must be able to replace it.
+    let said = recorded(a);
+    match writable(&record_path(a)) {
+        Ok(()) => said,
+        Err(e) => Err(match said {
+            Ok(()) => cannot_save(a, &e),
+            Err(why) => format!("{} {why}", cannot_save(a, &e)),
+        }),
+    }
+}
+
+/// What the record beside an archive says about restoring it.
+fn recorded(a: &Archive) -> Result<(), String> {
     let name = record_path(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     match load(a) {
         Found::Nothing => Err(format!("This backup has no verification record beside it ({name}). Run Check every chunk before restoring.")),
@@ -292,14 +345,20 @@ pub fn restorable(a: &mut Archive) -> Result<(), String> {
 }
 
 /// The last check before the first write: the archive is read through, so one that was
-/// changed or damaged after it passed is refused with the destination untouched.
+/// changed or damaged after it passed is refused with the destination untouched. The pass
+/// is taken back before the first byte is read, so what is found cannot be lost.
 pub fn before_writing(a: &mut Archive, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
     restorable(a)?;
-    a.structure(progress, cancelled, false).map(drop).map_err(|e| {
-        if cancelled() {
-            return e;
+    let before = begin(a, Check::Structure)?;
+    match a.structure(progress, cancelled, false) {
+        Ok(_) => record(a, Check::Structure, Ok(())),
+        Err(e) if cancelled() => {
+            let _ = withdraw(a, before);
+            Err(e)
         }
-        record(a, Check::Structure, Err(&e));
-        format!("The archive is damaged or was changed since it was checked, so nothing was written: {e}")
-    })
+        Err(e) => {
+            let _ = record(a, Check::Structure, Err(&e));
+            Err(format!("The archive is damaged or was changed since it was checked, so nothing was written: {e}"))
+        }
+    }
 }

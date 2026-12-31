@@ -1,11 +1,12 @@
 //! Writing and reading DSB archives on disk: part files, record framing, finalisation,
 //! unlocking, random access to chunks, and the verification levels.
 //!
-//! An archive being written has ".partial" on every part's name; once all but the trailer
-//! is written the ending becomes ".unverified", which older versions cannot continue. It
-//! gets its final names only after the index, the results and the trailer are written, flushed to the device,
-//! and the archive has been reopened from disk and found complete. Anything else found
-//! on disk is reported as incomplete, never as a backup.
+//! An archive being written has ".unverified" on every part's name, which older versions
+//! cannot continue. Older versions wrote ".partial"; such a backup is still read, and its
+//! parts are renamed as soon as it is continued. An archive gets its final names only
+//! after the index, the results and the trailer are written, flushed to the device, and the
+//! archive has been reopened from disk and found complete; the first part is renamed last.
+//! Anything else found on disk is reported as incomplete, never as a backup.
 use super::crypto::{self, Key, Keys};
 use super::format::*;
 use std::fs::{File, OpenOptions};
@@ -36,8 +37,8 @@ pub const MIN_SPLIT: u64 = 64 << 20;
 #[cfg(test)]
 pub const MIN_SPLIT: u64 = 4 << 20;
 
-/// The endings of a part that is not a finished backup: still being written, and written
-/// but not yet passed. An older version can continue only the first kind.
+/// The endings of a part that is not a finished backup. Older versions wrote the first and
+/// can continue only that one; this version writes the second.
 const PARTIAL: &str = ".partial";
 const UNVERIFIED: &str = ".unverified";
 
@@ -65,33 +66,13 @@ struct Parts {
     in_part: u64,
     buffer: Vec<u8>,
     paths: Vec<PathBuf>,
-    /// The ending of parts still to be created.
-    end: &'static str,
 }
 
 const WRITE_BUFFER: usize = 8 << 20;
 
 impl Parts {
     fn path(&self, number: u32) -> PathBuf {
-        self.folder.join(format!("{}{}", part_name(&self.base, number, false), self.end))
-    }
-
-    /// Renames every part from `.partial` to `.unverified`, the first one first, so that
-    /// no older version can continue the archive: on one that holds an index, continuing
-    /// fails its final check but leaves a trailer, which older versions restore.
-    fn hold_back(&mut self) -> Result<(), String> {
-        for p in &mut self.paths {
-            let Some(name) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(PARTIAL)) else { continue };
-            let to = p.with_file_name(format!("{name}{UNVERIFIED}"));
-            // Renaming would silently replace a file.
-            if to.exists() {
-                return Err(format!("{} is already there.", to.display()));
-            }
-            std::fs::rename(&*p, &to).map_err(|e| format!("Could not rename {}: {e}", p.display()))?;
-            *p = to;
-        }
-        self.end = UNVERIFIED;
-        Ok(())
+        self.folder.join(format!("{}{UNVERIFIED}", part_name(&self.base, number, false)))
     }
 
     fn create(path: &Path) -> std::io::Result<File> {
@@ -233,10 +214,10 @@ impl Writer {
         if let Some(k) = &keys {
             header.mac = k.mac(&header.authenticated());
         }
-        let first = folder.join(part_name(&base, 1, true));
+        let first = folder.join(format!("{base}{UNVERIFIED}"));
         let file = Parts::create(&first).map_err(|e| format!("Could not create {}: {e}", first.display()))?;
         let watch = crate::disks::DestinationWatch::new(&folder.to_string_lossy());
-        let mut parts = Parts { base, folder, archive_id, split: n.split, file, watch, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first], end: PARTIAL };
+        let mut parts = Parts { base, folder, archive_id, split: n.split, file, watch, number: 1, in_part: 0, buffer: Vec::with_capacity(WRITE_BUFFER), paths: vec![first] };
         let bytes = header.encode();
         parts.write(&bytes, 0).map_err(|e| e.to_string())?;
         Ok(Writer {
@@ -309,7 +290,6 @@ impl Writer {
     /// whatever the backup has to pass has passed. Until then every reader, older ones
     /// too, finds an incomplete archive.
     pub fn seal(mut self, manifest_at: u64, next_seq: u64, results: &serde_json::Value) -> Result<Sealed, String> {
-        self.parts.hold_back()?;
         let mut index = Vec::with_capacity(self.index.len() * INDEX_ENTRY);
         for e in &self.index {
             e.encode(&mut index);
@@ -384,15 +364,16 @@ impl Sealed {
             }
             return Err(format!("The archive was written but failed its final check, so it stays marked incomplete: {e}"));
         }
-        let mut finals = Vec::new();
-        for (i, p) in paths.iter().enumerate() {
-            let to = self.final_path.parent().unwrap().join(part_name(
-                self.final_path.file_name().unwrap().to_str().unwrap(),
-                i as u32 + 1,
-                false,
-            ));
-            std::fs::rename(p, &to).map_err(|e| format!("Could not give {} its final name: {e}", p.display()))?;
-            finals.push(to);
+        let folder = self.final_path.parent().unwrap();
+        let base = self.final_path.file_name().unwrap().to_str().unwrap();
+        let finals: Vec<PathBuf> = (1..=paths.len() as u32).map(|n| folder.join(part_name(base, n, false))).collect();
+        // A rename replaces what is at the new name, so nothing may be there.
+        if let Some((_, to)) = paths.iter().zip(&finals).find(|(p, to)| p != to && to.exists()) {
+            return Err(format!("{} is already there, so the archive keeps its unfinished name.", to.display()));
+        }
+        // Last part first: until the first part has its name, the archive is unfinished.
+        for (p, to) in paths.iter().zip(&finals).rev().filter(|(p, to)| p != to) {
+            std::fs::rename(p, to).map_err(|e| format!("Could not give {} its final name: {e}", p.display()))?;
         }
         if let Ok(d) = File::open(self.final_path.parent().unwrap()) {
             let _ = d.sync_all();
@@ -439,6 +420,7 @@ pub enum Completeness {
 }
 
 struct PartFile {
+    number: u32,
     path: PathBuf,
     file: File,
     /// Logical offset of the part's first data byte.
@@ -459,6 +441,61 @@ pub struct Archive {
     pub logical_len: u64,
     pub keys: Option<Keys>,
     pub problems: Vec<String>,
+}
+
+/// Gives every part of an unfinished archive the `.unverified` ending, the first one first,
+/// so that no older version can continue it: on one that holds an index, continuing fails
+/// its final check but leaves a trailer, which older versions restore. Returns where the
+/// first part now is.
+pub fn hold_back(a: &Archive) -> Result<PathBuf, String> {
+    let mut paths = a.paths();
+    let (folder, base, _) = base_of(&paths[0])?;
+    for (path, part) in paths.iter_mut().zip(&a.parts) {
+        let to = folder.join(format!("{}{UNVERIFIED}", part_name(&base, part.number, false)));
+        if *path == to {
+            continue;
+        }
+        // Renaming would silently replace a file.
+        if to.exists() {
+            return Err(format!("{} is already there.", to.display()));
+        }
+        std::fs::rename(&*path, &to).map_err(|e| format!("Could not rename {}: {e}", path.display()))?;
+        *path = to;
+    }
+    Ok(paths.swap_remove(0))
+}
+
+/// The header of a later part, if the file holds one.
+fn part_header(path: &Path) -> Option<PartHeader> {
+    let mut b = [0u8; PART_HEADER];
+    File::open(path).ok()?.read_exact(&mut b).ok()?;
+    PartHeader::decode(&b).ok()
+}
+
+/// Removes files under this archive's later part names that never got their header: power
+/// lost just as a part was made leaves one empty, cut short or all zeros. `last` is the
+/// part writing continues in; the cut back may have gone further than one part.
+fn remove_stillborn(folder: &Path, base: &str, last: u32) -> Result<(), String> {
+    for (number, end) in (last + 1..last + 64).flat_map(|n| [(n, UNVERIFIED), (n, PARTIAL)]) {
+        let p = folder.join(format!("{}{end}", part_name(base, number, false)));
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        let mut all_zero = true;
+        if meta.len() >= PART_HEADER as u64 {
+            let mut f = File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", p.display()))?;
+                all_zero &= buf[..n].iter().all(|b| *b == 0);
+                if n == 0 || !all_zero {
+                    break;
+                }
+            }
+        }
+        if meta.is_file() && all_zero {
+            std::fs::remove_file(&p).map_err(|e| format!("Could not remove the empty {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// The base name and folder of an archive from the path of any of its parts, and whether
@@ -491,17 +528,27 @@ impl Archive {
         file.read_exact(&mut hb).map_err(|_| "The archive header is cut short.".to_string())?;
         let header = Header::decode(&hb)?;
         let first_len = file.metadata().map_err(|e| e.to_string())?.len();
-        let mut parts = vec![PartFile { path: first_path, file, start: 0, skip: 0, len: first_len }];
+        let mut parts = vec![PartFile { number: 1, path: first_path, file, start: 0, skip: 0, len: first_len }];
         let mut missing = Vec::new();
         let mut problems = Vec::new();
         if header.split > 0 {
             // Every part but the last holds exactly `split` logical bytes.
             let mut number = 2;
-            loop {
+            // A later part of an unfinished archive may have its final name already: a
+            // stop between the renames that publish it.
+            let find = |number: u32| {
                 let p = part_file(&folder, &base, number, end);
+                if end.is_empty() || p.exists() {
+                    return p;
+                }
+                let done = part_file(&folder, &base, number, "");
+                if part_header(&done).is_some_and(|h| h.archive_id == header.archive_id) { done } else { p }
+            };
+            loop {
+                let p = find(number);
                 if !p.exists() {
                     // A later part present means this one is missing.
-                    let later = (number + 1..number + 64).any(|n| part_file(&folder, &base, n, end).exists());
+                    let later = (number + 1..number + 64).any(|n| find(n).exists());
                     if later {
                         missing.push(number);
                         number += 1;
@@ -517,7 +564,7 @@ impl Archive {
                 match h {
                     Some(h) if h.archive_id == header.archive_id && h.number == number && h.logical_start == expect => {
                         let l = f.metadata().map_err(|e| e.to_string())?.len() - PART_HEADER as u64;
-                        parts.push(PartFile { path: p, file: f, start: expect, skip: PART_HEADER as u64, len: l });
+                        parts.push(PartFile { number, path: p, file: f, start: expect, skip: PART_HEADER as u64, len: l });
                     }
                     _ => {
                         problems.push(format!("{} is not part {number} of this archive.", p.display()));
@@ -884,10 +931,17 @@ pub fn truncate_partial(a: &Archive, end: u64) -> Result<(), String> {
     if !a.partial {
         return Err("Only an incomplete archive can be cut back.".into());
     }
-    for p in &a.parts {
-        if p.start >= end && p.start > 0 {
-            std::fs::remove_file(&p.path).map_err(|e| e.to_string())?;
-        } else if end < p.start + p.len {
+    let gone = |p: &PartFile| p.start >= end && p.start > 0;
+    let cut: Vec<&PartFile> = a.parts.iter().filter(|p| gone(p) || end < p.start + p.len).collect();
+    // Nothing is removed unless every file the cut touches can be written.
+    for p in &cut {
+        OpenOptions::new().write(true).open(&p.path).map_err(|e| format!("{}: {e}", p.path.display()))?;
+    }
+    // Last first, so that a failure leaves an unbroken run of parts from the first.
+    for p in cut.iter().rev() {
+        if gone(p) {
+            std::fs::remove_file(&p.path).map_err(|e| format!("{}: {e}", p.path.display()))?;
+        } else {
             let f = OpenOptions::new().write(true).open(&p.path).map_err(|e| e.to_string())?;
             f.set_len(end - p.start + p.skip).map_err(|e| e.to_string())?;
             f.sync_all().map_err(|e| e.to_string())?;
@@ -926,6 +980,7 @@ impl Writer {
         let mut file = OpenOptions::new().read(true).write(true).open(&last.path).map_err(|e| e.to_string())?;
         file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         let (folder, base, _) = base_of(&last.path)?;
+        remove_stillborn(&folder, &base, number)?;
         let original = index.iter().map(|e| u64::from(e.prelude.length)).sum();
         let watch = crate::disks::DestinationWatch::new(&folder.to_string_lossy());
         Ok(Writer {
@@ -940,7 +995,6 @@ impl Writer {
                 in_part: last.len,
                 buffer: Vec::with_capacity(WRITE_BUFFER),
                 paths,
-                end: PARTIAL,
             },
             keys: dek.map(|d| std::sync::Arc::new(Keys::from_dek(d))),
             header,

@@ -261,8 +261,9 @@ pub fn backup_interrupted() -> Vec<Value> {
     out
 }
 
-/// The first part of an unfinished backup, from the name its journal holds: `.partial`,
-/// or `.unverified` once the backup got as far as being checked.
+/// The first part of an unfinished backup, from the name its journal holds. That is the
+/// `.partial` one older versions wrote; this version's parts end in `.unverified`, and an
+/// older version reading the journal then finds nothing to continue.
 pub(super) fn unfinished_file(partial: &Path) -> PathBuf {
     let held = partial.with_extension("unverified");
     if !partial.exists() && held.exists() { held } else { partial.to_path_buf() }
@@ -280,8 +281,11 @@ pub(super) fn delete_unfinished(partial: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Ok(a) = Archive::open(&partial) {
+        // Later parts that already have their final names are this archive's too, as long
+        // as no finished first part stands beside them.
+        let published = super::archive::base_of(&partial).is_ok_and(|(dir, base, _)| dir.join(base).is_file());
         for p in a.paths() {
-            if is_unfinished(&p) {
+            if is_unfinished(&p) || !published {
                 std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             }
         }
@@ -1096,9 +1100,9 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         Ok(r) => r,
         Err(e) => {
             drop(keep);
-            let kept = partial.exists();
-            return Err(if kept {
-                format!("{e} The incomplete archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", partial.display())
+            let at = unfinished_file(&partial);
+            return Err(if at.exists() {
+                format!("{e} The incomplete archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", at.display())
             } else {
                 e
             });
@@ -1179,7 +1183,8 @@ pub(super) fn verify_then_publish(
                 Ok(c) => c,
                 Err(e) => {
                     // The archive holds what was read, but not what the source holds.
-                    verification::record(&a, Check::Chunks, Err(&format!("read-back: {e}")));
+                    // Should this not be saved, the archive is still not a finished one.
+                    let _ = verification::record(&a, Check::Chunks, Err(&format!("read-back: {e}")));
                     return Err(e);
                 }
             };
@@ -1560,24 +1565,21 @@ pub fn archive_validate(path: String, level: String) -> Result<String, String> {
     };
     let mut a = open_archive(&p, chunks)?;
     spawn("validate", format!("Check {}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), move || {
-        if a.completeness != Completeness::Complete {
-            return Err(match a.completeness {
-                Completeness::MissingParts => format!("Parts are missing: {:?}. {}", a.missing_parts, a.problems.join(" ")),
-                _ => "The archive is incomplete: it has no valid trailer, so it is not a finished backup.".into(),
-            });
+        match a.completeness {
+            Completeness::MissingParts => return Err(format!("Parts are missing: {:?}. {}", a.missing_parts, a.problems.join(" "))),
+            Completeness::Incomplete if a.partial => return Err("The archive is incomplete: it has no valid trailer, so it is not a finished backup.".into()),
+            // A finished name without a readable trailer goes on to the check, which records it.
+            _ => {}
         }
         stage(if chunks { "Checking every chunk" } else { "Checking the structure" });
         let check = if chunks { Check::Chunks } else { Check::Structure };
         let r = verification::check(&mut a, check, &mut |d, t| progress(d, t), &cancelled)?;
         let image = a.manifest_raw().ok().and_then(|r| serde_json::from_slice::<Manifest>(&r).ok()).is_some_and(|m| m.kind != "files");
-        let mut after = match verification::restorable(&mut a) {
+        let after = match verification::restorable(&mut a) {
             _ if !image => String::new(),
             Ok(()) => " It can be restored to a disk.".into(),
             Err(why) => format!(" Restore to a disk: {why}"),
         };
-        if verification::unsaved(&a) {
-            after += " The result could not be saved beside the archive, so it counts only until the program closes.";
-        }
         Ok(json!({
             "level": level,
             "records": r.records,
@@ -2413,10 +2415,13 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     if reading {
         match &r {
             Ok(_) => {
-                verification::record(a, Check::RestoreTest, Ok(()));
+                if let Err(why) = verification::record(a, Check::RestoreTest, Ok(())) {
+                    note(why);
+                }
             }
+            // Where this cannot be saved the record goes on saying the test was started.
             Err(e) if !cancelled() => {
-                verification::record(a, Check::RestoreTest, Err(e));
+                let _ = verification::record(a, Check::RestoreTest, Err(e));
             }
             Err(_) => {}
         }
@@ -2431,8 +2436,8 @@ fn restore_test_into(a: &mut Archive, folder: &Path, reading: &mut bool) -> Resu
     if m.kind == "files" {
         stage("Restore test: extracting every file to a temporary folder");
         let dir = folder.join(format!("dewako-restore-test-{}", vhd::hex(&crypto::random::<6>())));
+        verification::begin(a, Check::RestoreTest)?;
         *reading = true;
-        verification::begin(a, Check::RestoreTest);
         let r = files::extract(a, &m.files, &idx, &[], &dir, false, &CANCEL, &mut |d, t| progress(d, t));
         let _ = std::fs::remove_dir_all(&dir);
         let r = r?;
@@ -2468,8 +2473,8 @@ fn restore_test_into(a: &mut Archive, folder: &Path, reading: &mut bool) -> Resu
     crate::disks::authorize(&dev.file, own)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");
+    verification::begin(a, Check::RestoreTest)?;
     *reading = true;
-    verification::begin(a, Check::RestoreTest);
     let t = Instant::now();
     let done = restore::execute(a, &plan, &dev, 0, plan.new_identity.then(crate::clone::random_guid), &mut |b, t| progress(b, t), &mut |_| {}, &CANCEL)?;
     let restore_ms = t.elapsed().as_millis() as u64;

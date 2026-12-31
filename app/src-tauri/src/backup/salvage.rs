@@ -288,6 +288,13 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
         s.incomplete = out.finish(&mut s.notes)?;
     }
     s.missing = index.map(|i| i.iter().filter(|e| !recovered.contains(&e.seq)).count() as u64);
+    // "none" only where every file is listed and was compared with its size.
+    let incomplete = match &manifest {
+        Some(m) if m.kind == "files" && s.incomplete.is_empty() => "none".into(),
+        Some(m) if m.kind == "files" => s.incomplete.join(", "),
+        Some(_) => "not checked (files inside a disk image are not examined)".into(),
+        None => "cannot be told (the list of what was backed up cannot be read)".to_string(),
+    };
     let report = format!(
         "SALVAGED, UNVERIFIED DATA\r\n\r\nFrom: {}\r\nThis came out of an archive that is not a verified backup. Check it before relying on it.\r\n\r\n\
          Chunks recovered: {} ({} bytes)\r\nDamaged records skipped: {}\r\nMissing chunks: {}\r\nIncomplete files: {}\r\n{}\r\n",
@@ -296,7 +303,7 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
         s.bytes,
         s.damaged,
         s.missing.map_or("cannot be told (the archive has no index)".into(), |n| n.to_string()),
-        if s.incomplete.is_empty() { "none".into() } else { s.incomplete.join(", ") },
+        incomplete,
         s.notes.join("\r\n"),
     );
     std::fs::write(folder.join("SALVAGE-REPORT.txt"), report).map_err(|e| format!("Writing the report failed: {e}"))?;

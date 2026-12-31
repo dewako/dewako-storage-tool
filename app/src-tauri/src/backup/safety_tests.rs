@@ -333,11 +333,11 @@ mod gate {
         let f = fixture(true, 0);
         let path = &f.made.path;
         check(path, f.password, Check::Chunks).unwrap();
-        verification::record(&open(path, f.password), Check::RestoreTest, Err("NTFS does not validate"));
+        verification::record(&open(path, f.password), Check::RestoreTest, Err("NTFS does not validate")).unwrap();
         refused(gate(path, f.password), "NTFS does not validate", "failed restore test");
         check(path, f.password, Check::Chunks).unwrap();
         refused(gate(path, f.password), "restore test", "a chunk check does not answer a restore test");
-        verification::record(&open(path, f.password), Check::RestoreTest, Ok(()));
+        verification::record(&open(path, f.password), Check::RestoreTest, Ok(())).unwrap();
         gate(path, f.password).unwrap();
     }
 
@@ -356,7 +356,7 @@ mod gate {
         check(path, None, Check::Chunks).unwrap();
         gate(path, None).unwrap();
         // A restore test that never reported back (the program stopped).
-        verification::begin(&open(path, None), Check::RestoreTest);
+        verification::begin(&open(path, None), Check::RestoreTest).unwrap();
         refused(gate(path, None), "interrupted", "unfinished restore test");
     }
 
@@ -460,6 +460,7 @@ mod gate {
         for (name, f) in variants() {
             check(&f.made.path, f.password, Check::Chunks).unwrap();
             for at in STOPPED {
+                let passed = files(&f.made.path, f.password);
                 let partial = interrupt(&f, at);
                 let what = format!("{name} {at:?}");
                 gate(&partial, f.password).expect_err(&what);
@@ -467,27 +468,192 @@ mod gate {
                 finish(&f, &partial, failing_after(&f.disk, 3), &AtomicBool::new(false)).expect_err(&what);
                 gate(&partial, f.password).expect_err(&what);
                 finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap();
-                // The continued archive is a new one: it has to be checked itself.
-                gate(&f.made.path, f.password).expect_err(&what);
+                // The continued archive has to be checked itself. Unless it came out byte for
+                // byte the one that passed: without encryption only the timings in the
+                // results differ between two runs, and they can coincide.
+                let same = files(&f.made.path, f.password) == passed;
+                assert_eq!(gate(&f.made.path, f.password).is_ok(), same, "{what}");
                 check(&f.made.path, f.password, Check::Chunks).unwrap();
                 gate(&f.made.path, f.password).unwrap_or_else(|e| panic!("{what}: {e}"));
             }
         }
     }
 
+    // ------------------------------------------------ results that cannot be saved
+    //
+    // A record that cannot be rewritten (write protection, a read-only file) keeps its old
+    // text. That old text must never be what authorizes a restore after something failed.
+
+    fn read_only(path: &Path, on: bool) {
+        let mut p = std::fs::metadata(path).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(path, p).unwrap();
+    }
+
+    fn record_of(path: &Path, password: Option<&str>) -> PathBuf {
+        verification::record_path(&open(path, password))
+    }
+
+    /// The archive and its record as another run of the program finds them: under other
+    /// names, so that nothing this run holds in memory applies.
+    fn after_a_restart(f: &Fixture) -> PathBuf {
+        let dir = f.made.dir.join("restarted");
+        let _ = std::fs::create_dir(&dir);
+        let parts = open(&f.made.path, f.password).paths();
+        for p in parts.iter().chain([&record_of(&f.made.path, f.password)]) {
+            let to = dir.join(p.file_name().unwrap());
+            std::fs::copy(p, &to).unwrap();
+            read_only(&to, false);
+        }
+        dir.join(f.made.path.file_name().unwrap())
+    }
+
+    /// The last chunk, so that a check reports progress before it gets there.
+    fn late_in_the_archive(path: &Path, password: Option<&str>) -> u64 {
+        open(path, password).index().unwrap().last().unwrap().at + format::RECORD as u64 + 4
+    }
+
     #[test]
-    fn a_result_that_cannot_be_saved_still_counts_for_this_run() {
+    fn a_check_whose_result_cannot_be_saved_is_not_run() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let record = record_of(path, f.password);
+            let passed = std::fs::read(&record).unwrap();
+            let at = late_in_the_archive(path, f.password);
+            read_only(&record, true);
+            flip(path, at);
+            refused(check(path, f.password, Check::Chunks), "cannot be saved", "a check of every chunk");
+            refused(check(path, f.password, Check::Structure), "cannot be saved", "a structure check");
+            // Without the password too.
+            refused(verification::check(&mut Archive::open(path).unwrap(), Check::Structure, &mut |_, _| {}, &|| false).map(drop), "cannot be saved", "a check without the password");
+            assert_eq!(std::fs::read(&record).unwrap(), passed);
+            refused(gate(path, f.password), "cannot be saved", "while it cannot be saved");
+            read_only(&record, false);
+            // The damage is still found before anything is written, and stays on record.
+            verification::before_writing(&mut open(path, f.password), &mut |_, _| {}, &|| false).unwrap_err();
+            flip(path, at);
+            refused(gate(&after_a_restart(&f), f.password), "failed", "after a restart");
+        }
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_saved_blocks_the_restore_but_not_salvage() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            gate(path, f.password).unwrap();
+            let record = record_of(path, f.password);
+            let passed = std::fs::read(&record).unwrap();
+            read_only(&record, true);
+            refused(gate(path, f.password), "cannot be saved", "read-only record");
+            refused(verification::before_writing(&mut open(path, f.password), &mut |_, _| {}, &|| false), "cannot be saved", "before writing");
+            let s = super::super::salvage::salvage(&mut open(path, f.password), &f.made.dir, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+            assert_eq!(s.chunks, f.pieces.len() as u64);
+            read_only(&record, false);
+            assert_eq!(std::fs::read(&record).unwrap(), passed, "asking did not change the record");
+            gate(path, f.password).unwrap();
+        }
+    }
+
+    /// The record stops being writable while the check is running: what is on disk by then
+    /// has to block on its own, whether the check went on to fail or to pass.
+    #[test]
+    fn a_record_that_is_lost_while_checking_leaves_the_archive_blocked() {
+        for (encrypted, damaged) in [(false, true), (false, false), (true, true), (true, false)] {
+            let what = format!("encrypted {encrypted}, damaged {damaged}");
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let record = record_of(path, f.password);
+            let at = late_in_the_archive(path, f.password);
+            if damaged {
+                flip(path, at);
+            }
+            let r = verification::check(&mut open(path, f.password), Check::Chunks, &mut |_, _| read_only(&record, true), &|| false);
+            assert_eq!(r.is_err(), damaged, "{what}");
+            if damaged {
+                flip(path, at);
+            }
+            refused(gate(&after_a_restart(&f), f.password), "never finished", &what);
+            refused(gate(path, f.password), "cannot be saved", &what);
+            read_only(&record, false);
+            refused(gate(path, f.password), "never finished", &what);
+            check(path, f.password, Check::Chunks).unwrap();
+            gate(path, f.password).unwrap();
+        }
+    }
+
+    /// The read before writing has to take the pass back before it looks: what it finds
+    /// may not be savable afterwards.
+    #[test]
+    fn damage_found_before_writing_is_not_lost_with_the_record() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let record = record_of(path, f.password);
+            let at = late_in_the_archive(path, f.password);
+            flip(path, at);
+            verification::before_writing(&mut open(path, f.password), &mut |_, _| read_only(&record, true), &|| false).unwrap_err();
+            flip(path, at);
+            refused(gate(&after_a_restart(&f), f.password), "never finished", "after a restart");
+            read_only(&record, false);
+        }
+    }
+
+    /// Cancelling a restore while the archive is read through is not a failure of it.
+    #[test]
+    fn cancelling_the_read_before_writing_leaves_the_earlier_pass() {
+        let f = fixture(false, 0);
+        check(&f.made.path, None, Check::Chunks).unwrap();
+        let seen = std::cell::Cell::new(0);
+        let cancel = || {
+            seen.set(seen.get() + 1);
+            seen.get() > 3
+        };
+        verification::before_writing(&mut open(&f.made.path, None), &mut |_, _| {}, &cancel).unwrap_err();
+        gate(&f.made.path, None).unwrap();
+    }
+
+    #[test]
+    fn a_locked_structure_check_that_passes_leaves_the_record_as_it_was() {
+        let f = fixture(true, 0);
+        let path = &f.made.path;
+        check(path, f.password, Check::Chunks).unwrap();
+        let passed = std::fs::read(record_of(path, f.password)).unwrap();
+        verification::check(&mut Archive::open(path).unwrap(), Check::Structure, &mut |_, _| {}, &|| false).unwrap();
+        assert_eq!(std::fs::read(record_of(path, f.password)).unwrap(), passed);
+    }
+
+    /// A finished archive whose trailer no longer reads has failed, even though the bytes
+    /// may read well again later.
+    #[test]
+    fn a_check_that_finds_no_trailer_takes_the_pass_back() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let len = std::fs::metadata(path).unwrap().len();
+            flip(path, len - format::TRAILER as u64);
+            verification::check(&mut Archive::open(path).unwrap(), Check::Structure, &mut |_, _| {}, &|| false).unwrap_err();
+            flip(path, len - format::TRAILER as u64);
+            gate(path, f.password).expect_err("after the trailer read badly");
+            check(path, f.password, Check::Chunks).unwrap();
+            gate(path, f.password).unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_is_checked_or_restored_where_the_record_cannot_be_written() {
         let f = fixture(false, 0);
         let path = &f.made.path;
-        // A folder where the record belongs: it cannot be written, as on read-only media.
-        std::fs::create_dir(verification::record_path(&open(path, None))).unwrap();
-        check(path, None, Check::Chunks).unwrap();
-        gate(path, None).unwrap();
-        let (_, at) = places(path, None)[0];
-        flip(path, at);
-        check(path, None, Check::Chunks).unwrap_err();
-        flip(path, at);
-        refused(gate(path, None), "failed", "unsaved failure");
+        // A folder where the record belongs: it can be neither read nor written.
+        std::fs::create_dir(record_of(path, None)).unwrap();
+        refused(check(path, None, Check::Chunks), "cannot be saved", "check");
+        refused(gate(path, None), "cannot be saved", "restore");
     }
 
     #[test]
@@ -573,6 +739,12 @@ mod gate {
         flip(&path, at);
         engine::restore_test_run(&mut Archive::open(&path).unwrap(), &dir).unwrap_err();
         assert!(std::fs::read_to_string(&record).unwrap().contains("failed"));
+        // And not at all when what it finds could not be kept.
+        flip(&path, at);
+        read_only(&record, true);
+        let e = engine::restore_test_run(&mut Archive::open(&path).unwrap(), &dir).unwrap_err();
+        read_only(&record, false);
+        assert!(e.contains("cannot be saved"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -643,6 +815,246 @@ mod gate {
         assert!(!f.made.path.exists() && partial.exists());
         assert!(Archive::open(&partial).unwrap().trailer.is_none(), "older versions must find it incomplete");
         refused(gate(&partial, None), "read-back", "the failure is kept and shown");
+    }
+}
+
+// ---------------------------------------------------------------- stops and resumes
+
+/// A backup stopped, or its destination refusing, at places a running program does not
+/// choose.
+#[cfg(windows)]
+mod stops {
+    use super::super::archive::Completeness;
+    use super::super::{engine, verification};
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn read_only(path: &Path, on: bool) {
+        let mut p = std::fs::metadata(path).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(path, p).unwrap();
+    }
+
+    /// The names in the folder that belong to the archive `of`, sorted.
+    fn names(dir: &Path, of: &str) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.starts_with(of)).collect();
+        n.sort();
+        n
+    }
+
+    fn contents(dir: &Path, of: &str) -> Vec<(String, Vec<u8>)> {
+        names(dir, of).into_iter().map(|n| (n.clone(), std::fs::read(dir.join(n)).unwrap())).collect()
+    }
+
+    /// `interrupt`, but cut at any byte of the stream.
+    fn cut(f: &Fixture, end: u64) -> PathBuf {
+        let parts = Archive::open(&f.made.path).unwrap().paths();
+        for p in &parts {
+            std::fs::rename(p, format!("{}.partial", p.display())).unwrap();
+        }
+        let first = PathBuf::from(format!("{}.partial", f.made.path.display()));
+        archive::truncate_partial(&Archive::open(&first).unwrap(), end).unwrap();
+        first
+    }
+
+    fn whole_job<'a>(f: &Fixture, path: &'a Path, split: u64, open: Opener, cancel: &'a AtomicBool) -> Job<'a> {
+        Job {
+            path,
+            split,
+            secrets: f.password.map(|p| Secrets { password: Some(Zeroizing::new(p.into())), recovery: None, kdf: Kdf::TEST }),
+            manifest: f.manifest.clone(),
+            pieces: f.pieces.clone(),
+            perf: perf(),
+            open,
+            stats: Arc::new(Stats::default()),
+            cancel,
+        }
+    }
+
+    #[test]
+    fn a_backup_cut_off_at_any_byte_can_be_continued() {
+        for (name, f) in variants() {
+            let (idx, t) = {
+                let mut a = Archive::open(&f.made.path).unwrap();
+                if let Some(p) = f.password {
+                    a.unlock_password(p).unwrap();
+                }
+                (a.index().unwrap(), a.trailer.clone().unwrap())
+            };
+            let record = format::RECORD as u64;
+            let mut ends = vec![idx[0].at, idx[2].at + 9, idx[2].at + record + 100, idx.last().unwrap().at + 1, t.index_at + 5, t.results_at + 5, t.stream_len - 3];
+            if name == "split" {
+                let split = archive::MIN_SPLIT;
+                ends.extend([split - 1, split, split + 1, 2 * split - 1, 2 * split]);
+            }
+            for end in ends {
+                let what = format!("{name} cut at {end}");
+                let partial = cut(&f, end);
+                let mut a = Archive::open(&partial).unwrap();
+                assert!(verification::restorable(&mut a).is_err(), "{what}");
+                drop(a);
+                finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_holds_the_source(&f, &what);
+            }
+        }
+    }
+
+    /// Power lost just as a new part was made: the file is there, its header is not.
+    #[test]
+    fn a_new_part_that_never_got_its_header_does_not_stop_the_continuation() {
+        for (what, junk) in [("empty", vec![]), ("short", vec![0u8; 10]), ("zeros", vec![0u8; 4096])] {
+            let f = fixture(false, archive::MIN_SPLIT);
+            let partial = cut(&f, archive::MIN_SPLIT);
+            std::fs::write(f.made.dir.join("B.dsb.002.partial"), junk).unwrap();
+            finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_holds_the_source(&f, what);
+        }
+    }
+
+    /// The same, where the cut back goes further than the last part that was full: the
+    /// index and results alone can fill parts, and they are written again.
+    #[test]
+    fn a_part_without_a_header_further_on_does_not_stop_the_continuation_either() {
+        let f = fixture(false, archive::MIN_SPLIT);
+        let partial = cut(&f, archive::MIN_SPLIT);
+        std::fs::write(f.made.dir.join("B.dsb.003.unverified"), b"").unwrap();
+        finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap();
+        assert_holds_the_source(&f, "a stillborn third part");
+    }
+
+    /// The cut back before continuing fails on one part: nothing may be left unusable.
+    #[test]
+    fn a_cut_back_that_fails_half_way_leaves_a_backup_that_can_still_be_continued() {
+        let f = fixture(false, archive::MIN_SPLIT);
+        let partial = interrupt(&f, Stopped::Trailer);
+        let parts = Archive::open(&partial).unwrap().paths();
+        assert!(parts.len() > 2);
+        // Another program holds the last part, so it cannot be removed.
+        let held = hold(parts.last().unwrap());
+        archive::truncate_partial(&Archive::open(&partial).unwrap(), archive::MIN_SPLIT + 100).unwrap_err();
+        drop(held);
+        let a = Archive::open(&partial).unwrap();
+        assert!(a.missing_parts.is_empty() && a.problems.is_empty(), "{:?}", a.problems);
+        drop(a);
+        finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap();
+        assert_holds_the_source(&f, "after the failed cut");
+    }
+
+    #[test]
+    fn a_destination_that_cannot_be_written_changes_nothing_and_continues_later() {
+        for (name, f) in variants() {
+            for at in STOPPED {
+                let what = format!("{name} {at:?}");
+                let partial = interrupt(&f, at);
+                let parts = Archive::open(&partial).unwrap().paths();
+                parts.iter().for_each(|p| read_only(p, true));
+                let base = f.made.path.file_name().unwrap().to_str().unwrap();
+                let before: Vec<Vec<u8>> = contents(&f.made.dir, base).into_iter().map(|x| x.1).collect();
+                finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).expect_err(&what);
+                assert!(!f.made.path.exists(), "{what}");
+                let after: Vec<Vec<u8>> = contents(&f.made.dir, base).into_iter().map(|x| x.1).collect();
+                assert!(before == after, "{what}: something was changed");
+                for n in names(&f.made.dir, base) {
+                    if n.ends_with(".partial") || n.ends_with(".unverified") {
+                        read_only(&f.made.dir.join(n), false);
+                    }
+                }
+                let again = engine::unfinished_file(&partial);
+                finish(&f, &again, healthy(&f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_holds_the_source(&f, &what);
+            }
+        }
+    }
+
+    /// Another program holds a file: it can be read and written, not renamed or removed.
+    fn hold(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+    }
+
+    /// The renames that finish a split archive, stopped part way: one file is held.
+    #[test]
+    fn a_publication_stopped_between_parts_can_be_finished() {
+        for encrypted in [false, true] {
+            for blocked in ["N.dsb", "N.dsb.002"] {
+                let what = format!("encrypted {encrypted}, blocked at {blocked}");
+                let mut f = fixture(encrypted, archive::MIN_SPLIT);
+                let path = f.made.dir.join("N.dsb");
+                let cancel = AtomicBool::new(false);
+                let (sealed, _) = backup(whole_job(&f, &path, archive::MIN_SPLIT, healthy(&f), &cancel), &mut |_, _, _| {}).unwrap();
+                let held = hold(&f.made.dir.join(format!("{blocked}.unverified")));
+                sealed.publish().expect_err(&what);
+                drop(held);
+                // The first part is renamed last, so it is unfinished while others are not.
+                assert!(!path.exists() && f.made.dir.join("N.dsb.003").exists(), "{what}: {:?}", names(&f.made.dir, "N.dsb"));
+                // The name the journal holds.
+                let partial = engine::unfinished_file(&f.made.dir.join("N.dsb.partial"));
+                let mut a = Archive::open(&partial).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(a.partial && a.missing_parts.is_empty(), "{what}: {:?}", a.problems);
+                if let Some(p) = f.password {
+                    a.unlock_password(p).unwrap();
+                }
+                assert!(verification::restorable(&mut a).is_err(), "{what}");
+                drop(a);
+                finish(&f, &partial, healthy(&f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("{what}: {e}"));
+                f.made.path = path;
+                assert_holds_the_source(&f, &what);
+                assert!(names(&f.made.dir, "N.dsb").iter().all(|n| !n.ends_with(".partial") && !n.ends_with(".unverified")), "{what}");
+                assert_eq!(Archive::open(&f.made.path).unwrap().completeness, Completeness::Complete, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_backup_stopped_between_renames_leaves_none_of_it() {
+        let f = fixture(false, archive::MIN_SPLIT);
+        let path = f.made.dir.join("N.dsb");
+        let cancel = AtomicBool::new(false);
+        let (sealed, _) = backup(whole_job(&f, &path, archive::MIN_SPLIT, healthy(&f), &cancel), &mut |_, _, _| {}).unwrap();
+        let held = hold(&f.made.dir.join("N.dsb.unverified"));
+        sealed.publish().unwrap_err();
+        drop(held);
+        assert!(f.made.dir.join("N.dsb.002").exists());
+        engine::delete_unfinished(&f.made.dir.join("N.dsb.partial")).unwrap();
+        assert_eq!(names(&f.made.dir, "N.dsb"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn publishing_never_replaces_a_file_that_has_a_part_name() {
+        let f = fixture(false, archive::MIN_SPLIT);
+        let path = f.made.dir.join("N.dsb");
+        let cancel = AtomicBool::new(false);
+        let (sealed, _) = backup(whole_job(&f, &path, archive::MIN_SPLIT, healthy(&f), &cancel), &mut |_, _, _| {}).unwrap();
+        let other = f.made.dir.join("N.dsb.002");
+        std::fs::write(&other, b"not this backup's").unwrap();
+        sealed.publish().unwrap_err();
+        assert_eq!(std::fs::read(&other).unwrap(), b"not this backup's");
+        assert!(!path.exists());
+    }
+
+    /// An older version continues anything named `.partial`, and leaves it restorable
+    /// before it is verified.
+    #[test]
+    fn nothing_unfinished_is_left_under_a_name_an_older_version_would_continue() {
+        for (name, f) in variants() {
+            let path = f.made.dir.join("N.dsb");
+            let cancel = AtomicBool::new(false);
+            let split = if name == "split" { archive::MIN_SPLIT } else { 0 };
+            let failing = failing_after(&f.disk, f.pieces.len() as u64 / 2);
+            assert!(backup(whole_job(&f, &path, split, failing, &cancel), &mut |_, _, _| {}).is_err(), "{name}");
+            let left = names(&f.made.dir, "N.dsb");
+            assert!(!left.is_empty() && left.iter().all(|n| n.ends_with(".unverified")), "{name}: {left:?}");
+
+            // One an older version left as `.partial` is renamed as soon as it is continued,
+            // whether or not that succeeds.
+            let partial = interrupt(&f, Stopped::Midway);
+            finish(&f, &partial, failing_after(&f.disk, 3), &AtomicBool::new(false)).expect_err(name);
+            let base = f.made.path.file_name().unwrap().to_str().unwrap();
+            let left = names(&f.made.dir, base);
+            assert!(left.iter().all(|n| !n.ends_with(".partial")), "{name}: {left:?}");
+            finish(&f, &engine::unfinished_file(&partial), healthy(&f), &AtomicBool::new(false)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_holds_the_source(&f, name);
+        }
     }
 }
 
@@ -732,6 +1144,24 @@ mod salvaging {
         assert!(s.notes.iter().any(|n| n.contains("missing")), "{:?}", s.notes);
     }
 
+    /// Files inside a disk image are not examined, so the report must not say none is
+    /// incomplete; without the manifest it is not known what there was.
+    #[test]
+    fn the_report_does_not_say_no_file_is_incomplete_when_it_cannot_tell() {
+        for (what, want) in [("chunk", "Incomplete files: not checked"), ("manifest", "Incomplete files: cannot be told")] {
+            let f = fixture(false, 0);
+            let mut a = unlocked(&f.made.path, None);
+            let at = if what == "chunk" { a.index().unwrap()[3].at } else { a.header.len() as u64 };
+            drop(a);
+            let mut data = std::fs::read(&f.made.path).unwrap();
+            data[(at + format::RECORD as u64 + 40) as usize] ^= 0x20;
+            std::fs::write(&f.made.path, data).unwrap();
+            let s = run(&f.made.path, None, &f.made.dir).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let report = std::fs::read_to_string(s.folder.join("SALVAGE-REPORT.txt")).unwrap();
+            assert!(report.contains(want), "{what}: {report}");
+        }
+    }
+
     #[test]
     fn salvage_writes_only_into_a_folder_and_needs_the_password() {
         let f = fixture(true, 0);
@@ -793,6 +1223,8 @@ mod salvaging {
         assert!(!got.join("sub").join("big.bin").exists(), "an incomplete file must not look whole");
         assert!(got.join("sub").join("big.bin.INCOMPLETE").exists());
         assert_eq!(s.incomplete, vec!["Docs/sub/big.bin".to_string()]);
+        let report = std::fs::read_to_string(s.folder.join("SALVAGE-REPORT.txt")).unwrap();
+        assert!(report.contains("Incomplete files: Docs/sub/big.bin"), "{report}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -906,7 +1338,7 @@ mod older_versions {
         use super::super::engine;
         let (f, first) = not_passed(false, archive::MIN_SPLIT);
         let mut a = Archive::open(&first).unwrap();
-        verification::record(&a, verification::Check::Chunks, Err("x"));
+        verification::record(&a, verification::Check::Chunks, Err("x")).unwrap();
         a.structure(&mut |_, _| {}, &|| false, false).unwrap_err();
         drop(a);
         let finished = names(&f.made.dir, "B.dsb");

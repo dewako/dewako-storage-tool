@@ -367,7 +367,7 @@ fn interrupted_backup_resumes_after_checking_the_source() {
         cancel: &AtomicBool::new(false),
     };
     assert!(backup(job, &mut |_, _, _| {}).is_err());
-    let partial = dir.join("R.dsb.partial");
+    let partial = dir.join("R.dsb.unverified");
     assert!(partial.exists() && !path.exists(), "kept as incomplete, never as a backup");
     let a = Archive::open(&partial).unwrap();
     assert_eq!(a.completeness, Completeness::Incomplete);
@@ -393,7 +393,7 @@ fn interrupted_backup_resumes_after_checking_the_source() {
     let job = Job { path: &path2, split: 0, secrets: None, manifest: m.clone(), pieces: pieces.clone(), perf: perf.clone(), open: failing, stats: Arc::new(Stats::default()), cancel: &cancel };
     assert!(backup(job, &mut |_, _, _| {}).is_err());
     src_mem.write_at(2 * MIB, &[0x55; 4096]).unwrap();
-    let e = resume(&dir2.join("S.dsb.partial"), None, &pieces, &m.plan_hash, &perf, opener(src), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).err().unwrap();
+    let e = resume(&dir2.join("S.dsb.unverified"), None, &pieces, &m.plan_hash, &perf, opener(src), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).err().unwrap();
     assert!(e.contains("source changed"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(dir2);

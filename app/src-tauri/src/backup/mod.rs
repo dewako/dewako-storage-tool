@@ -209,6 +209,12 @@ pub fn resume(
     if a.header.encrypted() {
         a.unlock_password(unlock.ok_or("Enter the archive's password to continue it.")?)?;
     }
+    // Whatever happens next, no older version may continue this archive any more.
+    let held = archive::hold_back(&a)?;
+    let partial = held.as_path();
+    let keys = a.keys.take();
+    let mut a = archive::Archive::open(partial)?;
+    a.keys = keys;
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| format!("The manifest cannot be read: {e}"))?;
     if m.plan_hash != plan_hash {
         return Err("The source's layout or the backup settings changed since the backup was interrupted. Start a fresh backup.".into());

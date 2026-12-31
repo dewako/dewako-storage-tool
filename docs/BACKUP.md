@@ -55,9 +55,8 @@ Cancel stops at the next chunk; the partial archive and its journal stay, and th
 backup appears under **Interrupted backups**, where it can be continued (the source's
 plan hash must still match), forgotten, or forgotten with its partial files deleted.
 The same applies to a backup whose verification or restore test failed: it has no trailer,
-so it is never offered for restore, and can be continued or salvaged. A backup whose data
-is all written but which has not passed is named `.unverified` instead of `.partial`, so
-that an earlier version cannot continue it.
+so it is never offered for restore, and can be continued or salvaged. Its files end in
+`.unverified`, which earlier versions cannot continue.
 
 ### Archives
 
@@ -170,7 +169,7 @@ New module `app/src-tauri/src/backup/`:
 | `format.rs` | DSB binary layout: header, key slots, records, prelude, index, trailer, part names |
 | `crypto.rs` | Argon2id, XChaCha20-Poly1305, key derivation, recovery-key text, password strength |
 | `codec.rs` | LZ4/Zstandard per chunk, random-data detection, zero chunks |
-| `archive.rs` | writing (buffered, split, `.partial` then rename) and reading (part discovery, completeness, validation) |
+| `archive.rs` | writing (buffered, split, `.unverified` then rename, first part last) and reading (part discovery, completeness, validation) |
 | `capability.rs` | the capability registry shown in the wizard |
 | `source.rs` | what to capture from a disk: table areas, used clusters or every sector |
 | `capture.rs` | the parallel pipeline: readers → compress/seal workers → ordered writer; stats |
@@ -303,22 +302,40 @@ override.
 3. Just before writing, the whole archive is read again (record checksums, payload
    hashes, records root, trailer). This costs one extra read of the archive.
 
-The result is kept in `NAME.dsb.verify` beside the archive. The archive itself is never
+The result is kept in `NAME.dsb.verify` beside the archive. "Started" is written there, flushed
+and read back before a check looks at anything, so a failure can never leave an older pass
+in place: at worst the record goes on saying that a check was started, which blocks. The archive itself is never
 changed by a check. The record names the archive (identifier, header hash, trailer hash),
 so it does not carry over to a different or changed archive, and for an encrypted archive
 it is authenticated with the archive's key. Without encryption it protects against damage
 and mistakes, not against someone who can write to the folder. Keep the record with the
 archive when copying it; without it, run **Check every chunk** again (this also applies
-to archives made by earlier versions). If the record cannot be saved (read-only media),
-the result holds only while the program runs: in the app and the recovery environment,
-check and then restore; `dsb verify` followed by `dsb restore` is two programs, so copy
-such an archive to writable storage first.
+to archives made by earlier versions).
 
-Versions before this rule restore any archive that has a valid trailer and ignore the
-record. They refuse an archive whose verification did not pass when it was made (it has
-no trailer), but not one that failed a later check. They cannot continue an `.unverified`
-archive. They can still continue a `.partial` one, one left by an earlier version included,
-and their resume can leave a trailer on an archive that never passed.
+**Where the record cannot be saved, nothing is checked and nothing is restored to a disk**
+(read-only media or files, a full destination, a write-protected disk in the recovery
+environment). There is no result kept in memory instead. Copy the archive to a folder that
+can be written and check it there; in the recovery environment, allowing writing to the
+disk that holds the archive also works. Opening, browsing, extracting and salvage do not
+need the record.
+
+### What earlier versions do
+
+Versions before these rules do not know the record. Nothing written now can stop them
+where they rely on the archive alone:
+
+* They restore any archive that has a valid trailer, **including one that failed a later
+  check or restore test here**, and one that was never checked. Do not restore such an
+  archive with an earlier version.
+* They refuse an archive that did not pass when it was made: it has no trailer.
+* They cannot continue a backup this version started or has begun to continue (its files
+  end in `.unverified`). Their list of interrupted backups shows it as "partial archive
+  missing", and deleting it there forgets the job but leaves the files.
+* They can still continue a `.partial` backup that they left and this version has not
+  touched, and doing so can leave a trailer on an archive that never passed. Continue such
+  a backup with this version, or delete it.
+* A backup an earlier version left as `.partial` is continued here as usual; its parts are
+  renamed to `.unverified` before anything else is done.
 
 File archives are extracted, not restored to a disk, and extraction checks every chunk it
 reads.
