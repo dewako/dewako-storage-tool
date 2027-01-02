@@ -11,22 +11,22 @@ final commit), **Owner** (needs the owner's hardware or decision).
 
 ## Criteria
 
-| # | Criterion | Status at `15332f7` + local fixes |
+| # | Criterion | Status at `19bdf00` |
 |---|---|---|
-| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | **Met** for the ISO built from `cea67c3` (SHA-256 `49bf34e5ff5bf9899a8aa57c932c02a7b3096bae6932b19ef962d8df89ad4bb4`): 18 runs (3 file systems, UEFI with Secure Boot and BIOS, boot, open and recover) all identical; parent disks unchanged; 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries. Virtual disks only |
-| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | **Met** in a VM booted from that ISO, with a test build of the same product code: refusal then success for bring online, resume move, restore entry, exFAT rollback, resume backup; a disk replaced by a writable copy during clone, restore and format (replacement hash unchanged); simulated medium change refused in every write path tried; whole move; shipped `dsb test`; a long file write stops within a second of the allowance being removed |
+| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | **Met** for the ISO built from `19bdf00` (SHA-256 `9eb8623bfbf2b29cb1adde1b9c1934a8a3779c0f0b91dd6de90d2361b1d0daee`): 18 runs (3 file systems, UEFI with Secure Boot and BIOS, boot, open and recover) all identical; parent disks unchanged; 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries. Virtual disks only |
+| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | **Met** in a VM booted from that ISO, with a test build of the same commit (see "Final validation at `19bdf00`"). Byte-identical means no write by this program: Windows itself writes to a mounted NTFS volume on a disk that is allowed to be written |
 | A3 | A medium changed in the same reader stops writes | Simulated only. **Owner** (real reader) |
-| A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner** |
-| B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met** (screens saved for `15332f7`; recovery in all 6 runs for `cea67c3`) |
-| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested (it reads the model Windows reported, never the name a screen shows; a unit test covers a nickname), read-only probe refused every physical disk. **Partly**: of the 22 destructive tests, 16 passed through it (`real_backup_and_restore` passed 30 of 30 consecutive runs after the live-backup exclusion), 1 is blocked (`real_refs_extend`) and 5 were not run (`IGNORED_TESTS.md`, rounds 10 and 11) |
-| D1 | All unit tests pass, CI passes, the integration scenarios pass | Unit tests: 299 passed serially at this head (42 ignored). CI passed at `565e2ff`, and every step passed at `8205daf` (pull request #4); for any later commit read the result from the pull request: **Pending** until then. Scenarios Met (above) for `cea67c3`; not repeated since |
-| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `cea67c3`**: clean clone, `npm ci`, `cargo --locked`, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. **Pending for the head:** the commits after it also change the backup code (the live-backup exclusion, the restore plan's warning, `dsb info`, the disk-model rule). The recovery environment shares the restore plan, `dsb info` and the manifest with the app and does not run the snapshot code (it backs up offline), but the ISO has not been rebuilt, so A1, A2 and E1 must be repeated for the final commit |
+| A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner**, including rows 17 and 18 |
+| B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met**: all 6 recoveries from the ISO, each asking before it wrote the destination |
+| C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested (it reads the model Windows reported, never the name a screen shows; a unit test covers a nickname). **Partly**: of the 22 destructive tests, 21 passed through it at `19bdf00`; `real_refs_extend` is blocked (`IGNORED_TESTS.md`, round 12) |
+| D1 | All unit tests pass, CI passes, the integration scenarios pass | **Met for `19bdf00`**: 359 passed, 43 ignored, plus the timing test alone on the development PC; 360 passed in the VM; CI passed (run 52978567186); the integration scenarios below. For any later commit read CI from the pull request |
+| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `19bdf00`**: clean clone, no uncommitted changes, locked dependencies, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. Later commits change documents only |
 | F1 | A USB stick and a memory card in a real reader, disposable media only, boot and survive unchanged (`PHYSICAL_VALIDATION.md`) | **Owner** |
-| G1 | Someone other than the author reviews the final code | **Owner** |
-| H1 | The documents and the pull request description match what was run | Documents corrected after the acceptance review of `6c11ab9` (read-back limits, plan hash, test counts, E1); the pull request description is updated after the commits are pushed. Pull request #4 describes what was run for `8205daf` |
+| G1 | Someone other than the author reviews the final code | **Owner**. The acceptance review of pull request #4 was made by its author and does not count |
+| H1 | The documents and the pull request description match what was run | Met as of the commit that records this validation |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met with evidence: A1, A2, A4 (as written), B1, E1 (for `cea67c3`), I1. Open: A3, F1 and G1 need the owner; C1 needs the blocked and unrun destructive tests (`real_refs_extend`, and five that were never run); D1 needs the integration scenarios repeated (CI passed at `8205daf`); E1 and A1/A2 need an ISO built from the final commit; H1 needs the final description. Blockers B-1 and U-1 below have a fix in pull request #4 that is not reviewed or accepted.
+**Current verdict: not complete, and not completable without the owner.** Met for `19bdf00`: A1, A2 (with the note in its row), A4 (as written), B1, D1, E1, H1, I1. Partly: C1 (one test blocked). Open for the owner: A3, F1 and G1. Blockers B-1 and U-1 below have a fix in pull request #4 that is not merged and not accepted.
 
 ## Blockers
 
@@ -128,6 +128,80 @@ Found, documented and not changed:
 an ISO build or boot, the screens (the Salvage buttons among them), physical disks and real card
 readers. So D1, A1, A2 and E1 are **Pending** for any commit that contains them. A4: rows 17 and
 18 of `WRITE_PATH_RISKS.md` are new and unreviewed. **Phase 1 is not complete.**
+
+### Found in the acceptance review (2026-12-31), fixed in `19bdf00`
+
+Each was shown by a test first.
+
+| Found | Fix |
+|---|---|
+| Salvage wrote two files whose names differ only in case into one another, and reported no file incomplete | The second gets a number and the report says so |
+| A file backup of two chosen folders whose names differ only in case listed both under one name | The second is numbered |
+| One sector of the archive that its drive would not give back ended salvage with an error, or ended it early without saying so | Salvage goes on past it, loses only what touches it and says that not everything could be read |
+
+## Final validation at `19bdf00` (2026-12-31 to 2027-01-02)
+
+Virtual disks only; no physical disk was written.
+
+**Full VM matrix, one run from a clean state** (Windows 11, no network; release builds of
+`19bdf00`, `e431838` and `5fdb3cd`): every section passed, none failed, including the three power
+cuts. Earlier versions behaved as listed under "Found, documented and not changed".
+
+**Review of the test-script corrections** made after the first runs at `f8c1c4e`: each corrected
+expectation matches the older version's code (`e431838` checks an archive after writing it under
+its final name; `5fdb3cd` knows `.unverified`) or was replaced by a stronger check (continuing on
+a renumbered disk is now expected to be refused, then to work with the right order). The reason
+recorded for each refused restore and continuation fits its case. No correction hides a product
+defect. One result is an observation, not a check: what `e431838` does with an archive this
+version recorded as failed.
+
+**Recovery ISO**: built from a clean clone; 18 of 18 boot, open and recover runs (A1, B1).
+
+**Gate scenarios** in a VM booted from that ISO, test build of the same commit:
+
+* Refused until allowed, then successful: bring online, continue an interrupted move, restore
+  entry, exFAT rollback, continue a backup. After a swap, verify and dismiss ran with reads only.
+* A disk swapped into the same place does not inherit the allowance; a disk with a duplicate ID
+  is refused, allowed, then brought online with a new ID.
+* A writable copy swapped in during clone, restore, format and the clone's second open: refused,
+  the copy unchanged.
+* Simulated medium change, 14 write paths: all refused; all left the disk byte-identical on the
+  disks described below.
+* Succeeded: same-ID clone, converting clone, interrupted and whole move (300 files match,
+  `chkdsk` clean), exFAT rollback (2000 files match), restore onto a smaller disk with the shipped
+  `dsb` (files match), shipped `dsb test`, and a long file write stopped when the allowance was
+  removed.
+* `real_offline_copy` passed.
+
+**Two byte comparisons failed first, and why.**
+
+* Medium change: 9 of 14 paths left a target with a mounted NTFS volume changed. Dismounting such a
+  volume with `mountvol`, with none of this program involved, changes it too. A comparison with the
+  pristine disk after a second such batch showed 63 changed 4 KB blocks, all held by NTFS's own
+  system files (`$LogFile`, TxF log, `$Mft`, root index, `$BitMap`, `$UsnJrnl`, `$Repair`); the
+  partition table, boot sector, free space and file data were unchanged. Repeated with no file
+  system on the target, as the earlier passing run had for its clone and restore targets, all 9
+  were byte-identical. The assertion was not changed.
+* Same-ID clone: a source that had been allowed writing and was mounted changed. With a source
+  that had not been allowed it was byte-identical. A clone flushes a writable source's volumes by
+  design; the changed bytes in this case were not mapped.
+
+**Ignored tests**: 41 of 43 ran and passed; see `IGNORED_TESTS.md`, round 12.
+
+**Limitations found or confirmed**, none changed:
+
+* Windows writes to a mounted volume on a disk that is allowed to be written, also while an
+  operation is being refused. The medium check guards this program's own raw writes and resizes.
+  What Windows does with cached data when a card is really swapped is untested (A3).
+* Extracting with "replace" overwrites without saying so when two entries differ only in case
+  (file archives made before `19bdf00`, or of case-sensitive folders).
+* A restore test that fails for lack of temporary space is recorded as a failure, so the archive
+  needs a new check.
+* A backup that met bad sectors in pieces already written cannot be continued.
+* Continuing a backup or restore is tied to the Windows disk number.
+* Not exercised: SMART output (no smartmontools in the VM), PhotoRec, ReFS extend.
+
+**Not run:** physical disks and real card readers; a review by anyone else.
 
 ## Final ISO validation plan (disposable virtual disks only)
 
