@@ -1416,15 +1416,40 @@ fn archive_key(path: &Path) -> Result<String, String> {
     Ok(dir.join(base).to_string_lossy().to_lowercase())
 }
 
+/// A failure to open or read a finished archive: its earlier pass is taken back, and the
+/// message says so where that could not be done.
+fn not_opened(path: &Path, why: String) -> String {
+    match verification::failed_to_open(path, &why) {
+        Ok(()) => why,
+        Err(e) => format!("{why} Its earlier check result could not be taken back ({e}): run Check every chunk before restoring it."),
+    }
+}
+
+/// Opens an archive for any use.
+fn opened(path: &Path) -> Result<Archive, String> {
+    let mut a = Archive::open(path).map_err(|e| not_opened(path, e))?;
+    if !a.partial && a.completeness != Completeness::Complete {
+        let found = format!("It was not whole. {}", a.problems.join(" "));
+        let said = not_opened(path, found.clone());
+        if said != found {
+            a.problems.push(said);
+        }
+    }
+    Ok(a)
+}
+
 /// Opens an archive with its keys if it was unlocked in this session.
 pub fn open_archive(path: &Path, need_keys: bool) -> Result<Archive, String> {
-    let mut a = Archive::open(path)?;
+    let mut a = opened(path)?;
     if a.header.encrypted() {
         let k = UNLOCKED.lock().unwrap().as_ref().and_then(|m| m.get(&archive_key(path).ok()?).cloned());
         match k {
             Some(k) => a.keys = Some(k),
             None if need_keys => return Err("The archive is encrypted. Unlock it first.".into()),
             None => {}
+        }
+        if !verification::authentic(&a) {
+            not_opened(path, "Its authentication failed.".into());
         }
     }
     Ok(a)
@@ -1521,7 +1546,7 @@ pub fn archive_open(path: String) -> Result<ArchiveInfo, String> {
 pub fn archive_unlock(path: String, secret: String, kind: String) -> Result<ArchiveInfo, String> {
     let secret = Zeroizing::new(secret);
     let p = PathBuf::from(&path);
-    let mut a = Archive::open(&p)?;
+    let mut a = opened(&p)?;
     if !a.header.encrypted() {
         return Ok(info(&p, &mut a));
     }
@@ -1536,6 +1561,7 @@ pub fn archive_unlock(path: String, secret: String, kind: String) -> Result<Arch
         if a.trailer.is_none() || !e.contains("trailer") {
             return Err(e);
         }
+        not_opened(&p, e);
         a.ignore_trailer();
         unlock(&mut a)?;
     }
@@ -1989,13 +2015,14 @@ fn digest(plan: &RestorePlan) -> String {
 /// The only way an archive reaches a restore to a disk: planning, starting and continuing
 /// one all come through here, from the app, `dsb` and the recovery environment alike.
 pub(super) fn load_for_restore(req: &RestoreRequest) -> Result<(Archive, Manifest, Vec<IndexEntry>), String> {
-    let mut a = open_archive(Path::new(&req.archive), true)?;
+    let path = Path::new(&req.archive);
+    let mut a = open_archive(path, true)?;
     verification::restorable(&mut a)?;
-    let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| format!("The manifest cannot be read: {e}"))?;
+    let m: Manifest = a.manifest_raw().and_then(|r| serde_json::from_slice(&r).map_err(|e| format!("The manifest cannot be read: {e}"))).map_err(|e| not_opened(path, e))?;
     if m.kind == "files" {
         return Err("This archive holds files: extract them from the Archives screen.".into());
     }
-    let idx = a.index()?;
+    let idx = a.index().map_err(|e| not_opened(path, e))?;
     Ok((a, m, idx))
 }
 

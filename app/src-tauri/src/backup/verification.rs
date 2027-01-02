@@ -132,6 +132,35 @@ fn load(a: &Archive) -> Found {
     Found::Record(r, trusted)
 }
 
+/// Beside the record: the backup did not open, or not whole. It is a file of its own, which
+/// needs no lock, so a check that had already started cannot write over it; only the start
+/// of a later check of every chunk removes it.
+fn flag_path(record: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.failed", record.display()))
+}
+
+/// Takes back the pass of a finished backup that could not be opened, or not whole: a
+/// failure that may not show again the next time is still a failure. `path` is any file
+/// name of the backup. Without a record there is nothing to take back.
+pub fn failed_to_open(path: &Path, why: &str) -> Result<(), String> {
+    let (folder, base, partial) = super::archive::base_of(path)?;
+    let record = folder.join(format!("{base}.verify"));
+    if partial || !record.is_file() {
+        return Ok(());
+    }
+    let flag = flag_path(&record);
+    authorize(&flag)?;
+    std::fs::File::create(&flag).and_then(|mut f| f.write_all(sentence(why).as_bytes()).and_then(|()| f.sync_all())).map_err(|e| e.to_string())
+}
+
+/// Whether an encrypted archive's header and trailer still authenticate under its keys.
+pub fn authentic(a: &Archive) -> bool {
+    match (&a.keys, &a.trailer, a.header.encrypted()) {
+        (Some(k), Some(t), true) => k.mac(&a.header.authenticated()) == a.header.mac && k.mac(&t.body()) == t.mac,
+        _ => true,
+    }
+}
+
 /// Why nothing is checked or restored where the record cannot be written.
 fn cannot_save(a: &Archive, why: &str) -> String {
     let name = record_path(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -282,6 +311,14 @@ fn start(a: &Archive, check: Check, lock: Lock) -> Result<Started, String> {
         Err(e) => return Err(cannot_save(a, &e.to_string())),
     };
     put(a, check, Outcome::Checking, "")?;
+    // This check reads everything again, so it answers an earlier failure to open. One seen
+    // from here on is its own, and stays whatever this check finds.
+    if check == Check::Chunks {
+        match std::fs::remove_file(flag_path(&record_path(a))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(cannot_save(a, &e.to_string())),
+            _ => {}
+        }
+    }
     Ok(Started { check, before, _lock: lock })
 }
 
@@ -360,10 +397,8 @@ pub fn restorable(a: &mut Archive) -> Result<(), String> {
         return Err("The archive is encrypted. Unlock it first.".into());
     }
     // Keys unlocked earlier in the session: the file may have changed since.
-    if let (Some(k), Some(t), true) = (&a.keys, &a.trailer, a.header.encrypted()) {
-        if k.mac(&a.header.authenticated()) != a.header.mac || k.mac(&t.body()) != t.mac {
-            return Err("The archive was altered: its authentication failed. It cannot be restored to a disk.".into());
-        }
+    if !authentic(a) {
+        return Err("The archive was altered: its authentication failed. It cannot be restored to a disk.".into());
     }
     // The record has to be writable too: what a later check finds must be able to replace it.
     let said = recorded(a);
@@ -379,6 +414,12 @@ pub fn restorable(a: &mut Archive) -> Result<(), String> {
 /// What the record beside an archive says about restoring it.
 fn recorded(a: &Archive) -> Result<(), String> {
     let name = record_path(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let again = "Run Check every chunk before restoring.";
+    match std::fs::read(flag_path(&record_path(a))) {
+        Ok(why) => return Err(format!("This backup could not be opened in full earlier: {} {again}", String::from_utf8_lossy(&why))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Whether this backup failed to open earlier cannot be read ({e}). {again}")),
+    }
     match load(a) {
         Found::Nothing => Err(format!("This backup has no verification record beside it ({name}). Run Check every chunk before restoring.")),
         Found::Damaged => Err(format!("The verification record beside this backup ({name}) is damaged. Run Check every chunk before restoring.")),

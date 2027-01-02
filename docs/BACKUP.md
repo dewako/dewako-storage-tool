@@ -319,6 +319,17 @@ can be written and check it there; in the recovery environment, allowing writing
 disk that holds the archive also works. Opening, browsing, extracting and salvage do not
 need the record.
 
+**A backup that does not open.** If a finished archive cannot be opened, or not whole (a
+part or the trailer missing or unreadable, a header that does not decode or authenticate, a
+manifest or index that cannot be read for a restore), `NAME.dsb.verify.failed` is written
+beside the record and the archive is not restorable until **Check every chunk** passes
+again, even if it opens normally the next time. Only the start of such a check removes the
+file, so one already running cannot cover it. Keep it with the record when copying. Two
+things are not recorded: a failed unlock, which cannot be told from a mistyped password,
+and a failure on a folder that cannot be written, which the message then says; nothing is
+restored from there while it stays unwritable, but check every chunk before restoring once
+it can be written.
+
 **One program at a time.** The app and `dsb` can be pointed at the same archive. A check, a
 restore test and the read before writing hold `NAME.dsb.verify.lock` from before they look
 at anything until their result is written; a second one is refused ("Another program is

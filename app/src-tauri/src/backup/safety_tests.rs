@@ -712,6 +712,98 @@ mod gate {
         }
     }
 
+    // ------------------------------------------------ a backup that does not open
+
+    /// Ways for a finished backup to stop opening, or not whole, that go away again. Each
+    /// returns the call that puts things right.
+    fn breakages(path: &Path, password: Option<&str>) -> Vec<(&'static str, Box<dyn Fn()>, Box<dyn Fn()>)> {
+        let parts = open(path, password).paths();
+        let (first, last) = (parts[0].clone(), parts.last().unwrap().clone());
+        let end = std::fs::metadata(&last).unwrap().len();
+        let away = |part: &Path| {
+            let (here, there) = (part.to_path_buf(), part.with_extension("away"));
+            let (h, t) = (here.clone(), there.clone());
+            (Box::new(move || std::fs::rename(&h, &t).unwrap()) as Box<dyn Fn()>, Box::new(move || std::fs::rename(&there, &here).unwrap()) as Box<dyn Fn()>)
+        };
+        let byte = |part: &Path, at: u64| {
+            let (a, b) = (part.to_path_buf(), part.to_path_buf());
+            (Box::new(move || flip(&a, at)) as Box<dyn Fn()>, Box::new(move || flip(&b, at)) as Box<dyn Fn()>)
+        };
+        let mut all = Vec::new();
+        for (what, (broken, mended)) in [("header unreadable", byte(&first, 2)), ("first part gone", away(&first)), ("trailer unreadable", byte(&last, end - 3))] {
+            all.push((what, broken, mended));
+        }
+        if parts.len() > 1 {
+            let (broken, mended) = away(&parts[1]);
+            all.push(("a part gone", broken, mended));
+        }
+        all
+    }
+
+    #[test]
+    fn a_backup_that_did_not_open_loses_its_pass() {
+        for (encrypted, split) in [(false, 0), (true, 0), (false, archive::MIN_SPLIT)] {
+            let f = fixture(encrypted, split);
+            let path = &f.made.path;
+            for (what, broken, mended) in breakages(path, f.password) {
+                check(path, f.password, Check::Chunks).unwrap();
+                gate(path, f.password).unwrap_or_else(|e| panic!("{what}: {e}"));
+                broken();
+                gate(path, f.password).expect_err(what);
+                mended();
+                refused(gate(path, f.password), "Check every chunk", what);
+                // Only every chunk answers it.
+                check(path, f.password, Check::Structure).unwrap();
+                refused(gate(path, f.password), "Check every chunk", what);
+                check(path, f.password, Check::Chunks).unwrap();
+                gate(path, f.password).unwrap_or_else(|e| panic!("{what}, checked again: {e}"));
+            }
+        }
+    }
+
+    /// `dsb` and the Archives screen open a backup before they check it, and stop there.
+    #[test]
+    fn a_backup_that_did_not_open_for_a_look_loses_its_pass() {
+        let f = fixture(false, 0);
+        let path = &f.made.path;
+        check(path, None, Check::Chunks).unwrap();
+        flip(path, 2);
+        engine::archive_open(path.display().to_string()).map(drop).unwrap_err();
+        flip(path, 2);
+        refused(gate(path, None), "Check every chunk", "opened for a look");
+    }
+
+    /// The older check has its files open and goes on to pass.
+    #[test]
+    fn a_failure_to_open_is_not_covered_by_a_check_that_had_started() {
+        let f = fixture(false, 0);
+        let path = &f.made.path;
+        check(path, None, Check::Chunks).unwrap();
+        let mut seen = None;
+        let mut older = |done: u64, total: u64| {
+            if done == total && seen.is_none() {
+                flip(path, 2);
+                seen = Some(engine::archive_open(path.display().to_string()).map(drop));
+                flip(path, 2);
+            }
+        };
+        verification::check(&mut open(path, None), Check::Chunks, &mut older, &|| false).unwrap();
+        seen.unwrap().unwrap_err();
+        refused(gate(path, None), "Check every chunk", "while another check was running");
+    }
+
+    #[test]
+    fn a_backup_that_was_never_checked_gets_no_file_for_failing_to_open() {
+        let f = fixture(false, 0);
+        let path = &f.made.path;
+        let files = || std::fs::read_dir(&f.made.dir).unwrap().count();
+        let before = files();
+        flip(path, 2);
+        gate(path, None).expect_err("header unreadable");
+        flip(path, 2);
+        assert_eq!(files(), before);
+    }
+
     const HOLD: &str = "DSB_TEST_HOLD";
 
     /// The other program in the test below: checks the archive named in the environment and
