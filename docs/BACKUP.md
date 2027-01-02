@@ -355,7 +355,7 @@ will not give back a sector, salvage goes on past it: what touches that sector i
 the report says that not everything could be read. Each chunk written was opened and
 matched its own content hash; the set as a whole is unverified. `disk.img` is as large as the source disk but takes only the space of
 what was recovered where the destination supports sparse files (NTFS); elsewhere it can
-need room up to the disk's size. An encrypted archive needs its password or recovery key, and its
+need room up to the disk's size. If that room is not there, the image stays shorter and the report says so. An encrypted archive needs its password or recovery key, and its
 header and at least one key slot must be intact.
 
 ## Tests

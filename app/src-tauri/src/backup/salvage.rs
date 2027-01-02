@@ -55,18 +55,15 @@ fn new_folder(to: &Path, a: &Archive) -> Result<PathBuf, String> {
 }
 
 /// Lets the parts of an image that no chunk fills take no space, where the file system
-/// can. Returns whether it can.
-fn sparse(f: &File) -> bool {
+/// can. Where it cannot (FAT32, exFAT) they take space like the rest.
+fn sparse(f: &File) {
     #[cfg(windows)]
     {
         const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-        crate::disks::sys::ioctl(f, FSCTL_SET_SPARSE, &[], 0).is_ok()
+        let _ = crate::disks::sys::ioctl(f, FSCTL_SET_SPARSE, &[], 0);
     }
     #[cfg(not(windows))]
-    {
-        let _ = f;
-        true
-    }
+    let _ = f;
 }
 
 /// The next place at or after `from` where a record header reads correctly, going on
@@ -121,7 +118,7 @@ enum Bad {
 }
 
 enum Out {
-    Image { file: File, size: u64, sparse: bool },
+    Image { file: File, size: u64 },
     Files { root: PathBuf, entries: BTreeMap<u64, FileEntry>, got: BTreeMap<u64, BTreeSet<(u64, u32)>>, names: BTreeMap<u64, PathBuf>, renamed: Vec<String> },
 }
 
@@ -150,8 +147,8 @@ fn renamed_note(listed: &str, written: &Path) -> String {
 impl Out {
     fn image(folder: &Path, size: u64) -> Result<Out, String> {
         let file = OpenOptions::new().write(true).create_new(true).open(folder.join("disk.img")).map_err(|e| format!("Could not create the image: {e}"))?;
-        let sparse = sparse(&file);
-        Ok(Out::Image { file, size, sparse })
+        sparse(&file);
+        Ok(Out::Image { file, size })
     }
 
     fn chunk(&mut self, p: &Prelude, data: &[u8]) -> Result<(), Bad> {
@@ -204,10 +201,14 @@ impl Out {
     /// Finishes the output; returns the files that are not whole.
     fn finish(self, notes: &mut Vec<String>) -> Result<Vec<String>, String> {
         match self {
-            Out::Image { file, size, sparse } => {
+            Out::Image { file, size } => {
                 // The image is the disk's size, so tools read its partition table right.
-                if sparse && size > 0 && file.metadata().map_err(|e| e.to_string())?.len() < size {
-                    file.set_len(size).map_err(|e| e.to_string())?;
+                // What was recovered is kept where it cannot be made that long.
+                let length = file.metadata().map_err(|e| e.to_string())?.len();
+                if length < size {
+                    if let Err(e) = file.set_len(size) {
+                        notes.push(format!("disk.img is shorter than the disk ({length} of {size} bytes) and could not be made longer: {e}"));
+                    }
                 }
                 file.sync_all().map_err(|e| e.to_string())?;
                 notes.push("disk.img is a raw image of the disk. Stretches no chunk filled read as zeros.".into());
@@ -221,8 +222,15 @@ impl Out {
                         std::fs::create_dir_all(&target).map_err(|x| format!("{}: {x}", target.display()))?;
                         continue;
                     }
-                    let have: u64 = got.get(n).map_or(0, |s| s.iter().map(|x| u64::from(x.1)).sum());
-                    if e.skipped.is_none() && have == e.size {
+                    // Whole only if the pieces follow one another from the first byte to the
+                    // last: where two overlap, their lengths can add up across a gap.
+                    let mut end = 0;
+                    let in_order = got.get(n).into_iter().flatten().all(|&(offset, length)| {
+                        let next = offset == end;
+                        end += u64::from(length);
+                        next
+                    });
+                    if e.skipped.is_none() && in_order && end == e.size {
                         if e.size == 0 {
                             std::fs::create_dir_all(target.parent().unwrap_or(&root)).map_err(|x| x.to_string())?;
                             let (made, _) = create_beside(&target).map_err(|x| format!("{}: {x}", target.display()))?;
@@ -379,4 +387,40 @@ pub fn salvage(a: &mut Archive, to: &Path, cancel: &AtomicBool, progress: &mut d
     );
     std::fs::write(folder.join("SALVAGE-REPORT.txt"), report).map_err(|e| format!("Writing the report failed: {e}"))?;
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dsb-test-salvage-out-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_with_a_gap_is_incomplete_even_when_the_chunk_lengths_add_up() {
+        let d = folder("gap");
+        let entry = FileEntry { n: 1, path: "a.bin".into(), dir: false, size: 10, attributes: 0, modified: 0, created: 0, skipped: None };
+        let mut out = Out::Files { root: d.clone(), entries: [(1, entry)].into(), got: BTreeMap::new(), names: BTreeMap::new(), renamed: Vec::new() };
+        // Bytes 0..6 and 4..8: 10 bytes of chunks, and nothing for 8..10.
+        for (offset, length) in [(0u64, 6u32), (4, 4)] {
+            let p = Prelude { source: 1, object_offset: offset, length, encoding: 0, part: FILE_PART, hash: [0; 32] };
+            assert!(out.chunk(&p, &vec![7u8; length as usize]).is_ok());
+        }
+        assert_eq!(out.finish(&mut Vec::new()).unwrap(), vec!["a.bin".to_string()]);
+        assert!(d.join("a.bin.INCOMPLETE").exists() && !d.join("a.bin").exists());
+    }
+
+    /// Where the file system has no sparse files (FAT32, exFAT) the image must still be
+    /// the disk's size.
+    #[test]
+    fn an_image_that_is_not_sparse_is_still_the_size_of_the_disk() {
+        let d = folder("short");
+        let path = d.join("disk.img");
+        let file = OpenOptions::new().write(true).create(true).truncate(true).open(&path).unwrap();
+        Out::Image { file, size: 1 << 20 }.finish(&mut Vec::new()).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 20);
+    }
 }
