@@ -1184,7 +1184,7 @@ pub(super) fn verify_then_publish(
                 Err(e) => {
                     // The archive holds what was read, but not what the source holds.
                     // Should this not be saved, the archive is still not a finished one.
-                    let _ = verification::record(&a, Check::Chunks, Err(&format!("read-back: {e}")));
+                    let _ = verification::begin(&a, Check::Chunks).and_then(|s| s.record(&a, Err(&format!("read-back: {e}"))));
                     return Err(e);
                 }
             };
@@ -2407,21 +2407,21 @@ fn volume_online(volume: &str) {
 /// Restores the archive into a disposable virtual disk in `folder`, verifies it, and
 /// deletes the virtual disk. A real disk is never written.
 pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String> {
-    let mut reading = false;
-    let r = restore_test_into(a, folder, &mut reading);
+    let mut started = None;
+    let r = restore_test_into(a, folder, &mut started);
     // Only a test that got as far as restoring says anything about the archive: not one
     // that found no room, or could not make its virtual disk. A cancelled one stays
     // recorded as unfinished.
-    if reading {
+    if let Some(started) = started {
         match &r {
             Ok(_) => {
-                if let Err(why) = verification::record(a, Check::RestoreTest, Ok(())) {
+                if let Err(why) = started.record(a, Ok(())) {
                     note(why);
                 }
             }
             // Where this cannot be saved the record goes on saying the test was started.
             Err(e) if !cancelled() => {
-                let _ = verification::record(a, Check::RestoreTest, Err(e));
+                let _ = started.record(a, Err(e));
             }
             Err(_) => {}
         }
@@ -2429,15 +2429,14 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     r
 }
 
-/// The restore test itself. `reading` is set once the archive's data is being restored.
-fn restore_test_into(a: &mut Archive, folder: &Path, reading: &mut bool) -> Result<Value, String> {
+/// The restore test itself. `started` is set once the archive's data is being restored.
+fn restore_test_into(a: &mut Archive, folder: &Path, started: &mut Option<verification::Started>) -> Result<Value, String> {
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| e.to_string())?;
     let idx = a.index()?;
     if m.kind == "files" {
         stage("Restore test: extracting every file to a temporary folder");
         let dir = folder.join(format!("dewako-restore-test-{}", vhd::hex(&crypto::random::<6>())));
-        verification::begin(a, Check::RestoreTest)?;
-        *reading = true;
+        *started = Some(verification::begin(a, Check::RestoreTest)?);
         let r = files::extract(a, &m.files, &idx, &[], &dir, false, &CANCEL, &mut |d, t| progress(d, t));
         let _ = std::fs::remove_dir_all(&dir);
         let r = r?;
@@ -2473,8 +2472,7 @@ fn restore_test_into(a: &mut Archive, folder: &Path, reading: &mut bool) -> Resu
     crate::disks::authorize(&dev.file, own)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");
-    verification::begin(a, Check::RestoreTest)?;
-    *reading = true;
+    *started = Some(verification::begin(a, Check::RestoreTest)?);
     let t = Instant::now();
     let done = restore::execute(a, &plan, &dev, 0, plan.new_identity.then(crate::clone::random_guid), &mut |b, t| progress(b, t), &mut |_| {}, &CANCEL)?;
     let restore_ms = t.elapsed().as_millis() as u64;

@@ -256,6 +256,12 @@ mod gate {
         verification::check(&mut open(path, password), check, &mut |_, _| {}, &|| false).map(drop)
     }
 
+    /// A check that ran and ended this way.
+    fn report(path: &Path, password: Option<&str>, check: Check, result: Result<(), &str>) {
+        let a = open(path, password);
+        verification::begin(&a, check).unwrap().record(&a, result).unwrap();
+    }
+
     /// Changes one byte of a part; the same call changes it back.
     fn flip(part: &Path, at: u64) {
         use std::io::{Read, Seek, SeekFrom, Write};
@@ -333,11 +339,11 @@ mod gate {
         let f = fixture(true, 0);
         let path = &f.made.path;
         check(path, f.password, Check::Chunks).unwrap();
-        verification::record(&open(path, f.password), Check::RestoreTest, Err("NTFS does not validate")).unwrap();
+        report(path, f.password, Check::RestoreTest, Err("NTFS does not validate"));
         refused(gate(path, f.password), "NTFS does not validate", "failed restore test");
         check(path, f.password, Check::Chunks).unwrap();
         refused(gate(path, f.password), "restore test", "a chunk check does not answer a restore test");
-        verification::record(&open(path, f.password), Check::RestoreTest, Ok(())).unwrap();
+        report(path, f.password, Check::RestoreTest, Ok(()));
         gate(path, f.password).unwrap();
     }
 
@@ -640,6 +646,142 @@ mod gate {
             flip(path, at);
             refused(gate(&after_a_restart(&f), f.password), "failed", "after a restart");
             refused(gate(path, f.password), "failed", "in the same run");
+        }
+    }
+
+    // ------------------------------------------------ two programs at once
+    //
+    // The app and `dsb` can be pointed at one backup at the same time. Windows keeps a
+    // file's share mode per handle, so a second check made while a first one runs is in
+    // the same position as another program's.
+
+    /// The older check has read past the place that goes bad, and passes. What another one
+    /// reports there must not be lost under that pass.
+    #[test]
+    fn a_failure_is_not_overwritten_by_a_check_that_started_before_it() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let at = open(path, f.password).index().unwrap()[0].at + format::RECORD as u64 + 4;
+            let mut other = None;
+            let mut older = |done: u64, total: u64| {
+                if done == total && other.is_none() {
+                    flip(path, at);
+                    other = Some(check(path, f.password, Check::Chunks));
+                    flip(path, at);
+                }
+            };
+            verification::check(&mut open(path, f.password), Check::Chunks, &mut older, &|| false).unwrap();
+            let e = other.unwrap().expect_err("the other check cannot have passed");
+            if !e.contains("Another program") {
+                refused(gate(path, f.password), "failed", "a failure another check reported was lost");
+            }
+            // Once the first has ended another runs, and what it finds stays.
+            flip(path, at);
+            check(path, f.password, Check::Chunks).unwrap_err();
+            flip(path, at);
+            refused(gate(&after_a_restart(&f), f.password), "failed", "after a restart");
+        }
+    }
+
+    /// A cancelled read puts back what the record said before it. That must not be written
+    /// over what another check reported meanwhile.
+    #[test]
+    fn a_cancelled_read_does_not_put_a_pass_back_over_a_failure() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let at = late_in_the_archive(path, f.password);
+            let stop = std::cell::Cell::new(false);
+            let mut other = None;
+            let mut reading = |_, _| {
+                if other.is_none() {
+                    flip(path, at);
+                    other = Some(check(path, f.password, Check::Chunks));
+                    flip(path, at);
+                    stop.set(true);
+                }
+            };
+            verification::before_writing(&mut open(path, f.password), &mut reading, &|| stop.get()).unwrap_err();
+            let e = other.unwrap().expect_err("the other check cannot have passed");
+            if !e.contains("Another program") {
+                refused(gate(path, f.password), "failed", "a failure another check reported was lost");
+            }
+        }
+    }
+
+    const HOLD: &str = "DSB_TEST_HOLD";
+
+    /// The other program in the test below: checks the archive named in the environment and
+    /// stays inside the check until told to go on. Does nothing in an ordinary test run.
+    #[test]
+    fn another_program_that_is_checking() {
+        let Ok(path) = std::env::var(HOLD) else { return };
+        let path = PathBuf::from(path);
+        let (inside, go) = (path.with_extension("inside"), path.with_extension("go"));
+        let mut held = false;
+        let mut hold = |_, _| {
+            if std::mem::replace(&mut held, true) {
+                return;
+            }
+            std::fs::write(&inside, b"").unwrap();
+            let since = std::time::Instant::now();
+            while !go.exists() && since.elapsed().as_secs() < 120 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        verification::check(&mut open(&path, None), Check::Chunks, &mut hold, &|| false).unwrap();
+    }
+
+    /// Killed with the test, so a failing one leaves no process behind.
+    struct Other(std::process::Child);
+    impl Drop for Other {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_second_process_cannot_check_or_restore_while_one_is_checking() {
+        let f = fixture(false, 0);
+        let path = &f.made.path;
+        check(path, None, Check::Chunks).unwrap();
+        let (inside, go) = (path.with_extension("inside"), path.with_extension("go"));
+        for ends in ["finishes", "is killed"] {
+            let _ = std::fs::remove_file(&inside);
+            let _ = std::fs::remove_file(&go);
+            let mut other = Other(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "backup::safety_tests::gate::another_program_that_is_checking"])
+                    .env(HOLD, path)
+                    .spawn()
+                    .unwrap(),
+            );
+            let child = &mut other.0;
+            let since = std::time::Instant::now();
+            while !inside.exists() {
+                assert!(since.elapsed().as_secs() < 60 && child.try_wait().unwrap().is_none(), "the other program did not start checking");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            refused(check(path, None, Check::Chunks), "Another program", ends);
+            refused(check(path, None, Check::Structure), "Another program", ends);
+            refused(verification::before_writing(&mut open(path, None), &mut |_, _| {}, &|| false), "Another program", ends);
+            gate(path, None).expect_err("while it is being checked");
+            if ends == "finishes" {
+                std::fs::write(&go, b"").unwrap();
+                assert!(child.wait().unwrap().success());
+                gate(path, None).unwrap();
+            } else {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                // Its check never finished, and it holds nothing any more.
+                refused(gate(path, None), "never finished", ends);
+                check(path, None, Check::Chunks).unwrap();
+                gate(path, None).unwrap();
+            }
         }
     }
 
@@ -1476,7 +1618,7 @@ mod older_versions {
         use super::super::engine;
         let (f, first) = not_passed(false, archive::MIN_SPLIT);
         let mut a = Archive::open(&first).unwrap();
-        verification::record(&a, verification::Check::Chunks, Err("x")).unwrap();
+        verification::begin(&a, verification::Check::Chunks).unwrap().record(&a, Err("x")).unwrap();
         a.structure(&mut |_, _| {}, &|| false, false).unwrap_err();
         drop(a);
         let finished = names(&f.made.dir, "B.dsb");

@@ -319,6 +319,14 @@ can be written and check it there; in the recovery environment, allowing writing
 disk that holds the archive also works. Opening, browsing, extracting and salvage do not
 need the record.
 
+**One program at a time.** The app and `dsb` can be pointed at the same archive. A check, a
+restore test and the read before writing hold `NAME.dsb.verify.lock` from before they look
+at anything until their result is written; a second one is refused ("Another program is
+checking or restoring this backup"), so no result is written over one its writer did not
+see. Windows removes that file when it is closed, however the program ends. This relies on
+Windows share modes: a network server that does not keep them has not been tested and should
+not be trusted to keep two computers apart.
+
 ### What earlier versions do
 
 Versions before these rules do not know the record. Nothing written now can stop them

@@ -11,6 +11,10 @@
 //! written, and flushed, before anything is looked at, and where that cannot be done nothing
 //! is checked and nothing is restored: an older pass must never outlive a failure.
 //!
+//! One program at a time works on a record: the app and `dsb` can be pointed at the same
+//! backup. It is locked from before a check looks at anything until what it found is
+//! written, so no result is ever written over one the writer did not see.
+//!
 //! An archive that is not encrypted has no key: its record is protected against damage
 //! and mix-ups, not against someone who can rewrite files, who could as well rewrite the
 //! archive itself.
@@ -192,7 +196,47 @@ fn save(path: &Path, text: &[u8]) -> Result<(), String> {
     written.map_err(|e| e.to_string())
 }
 
-/// Puts one check's state into the archive's record.
+const BUSY: &str = "Another program is checking or restoring this backup. Wait for it to finish, then try again.";
+
+/// The right to rewrite a record: a file beside it that no one else can open while this is
+/// held, and that Windows removes when it is closed, however the program ends.
+struct Lock(#[allow(dead_code)] std::fs::File);
+
+fn lock(a: &Archive) -> Result<Lock, String> {
+    let record = record_path(a);
+    authorize(&record).map_err(|e| cannot_save(a, &e))?;
+    let path = PathBuf::from(format!("{}.lock", record.display()));
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        how.share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let mut tries = 0;
+    loop {
+        let e = match how.open(&path) {
+            Ok(file) => return Ok(Lock(file)),
+            Err(e) => e,
+        };
+        // A virus scanner can hold a file just made, or just removed, for a moment.
+        tries += 1;
+        if tries < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+        // Held by someone: refused for sharing, or being removed as they let it go.
+        let there = !matches!(std::fs::metadata(&path), Err(m) if m.kind() == std::io::ErrorKind::NotFound);
+        return Err(match e.raw_os_error() {
+            Some(32) => BUSY.into(),
+            Some(5) if there => BUSY.into(),
+            _ => cannot_save(a, &e.to_string()),
+        });
+    }
+}
+
+/// Puts one check's state into the archive's record. Only the holder of the lock calls it.
 fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> Result<(), String> {
     // Without the key nothing can be signed, so a pass is never written. What is written
     // then (started, failed) only ever blocks.
@@ -214,40 +258,52 @@ fn put(a: &Archive, check: Check, outcome: Outcome, detail: &str) -> Result<(), 
     save(&record_path(a), &text).map_err(|e| cannot_save(a, &e))
 }
 
-/// What the record held before a check began, to put back if the check turns out to say
-/// nothing: a cancelled read, or one without the key that found nothing wrong.
-pub struct Before(Option<Vec<u8>>);
+/// A check that has started, and the record locked for it. Dropped without an answer, the
+/// record goes on saying that the check was started, which blocks.
+pub struct Started {
+    check: Check,
+    /// What the record held before, to put back if the check turns out to say nothing: a
+    /// cancelled read, or one without the key that found nothing wrong.
+    before: Option<Vec<u8>>,
+    _lock: Lock,
+}
 
-/// Marks a check as started, before it looks at anything. Until `record` answers it, the
-/// archive is not restorable. Fails where the record cannot be written: the check must then
-/// not run, or what it found could be forgotten while an older pass stayed.
-pub fn begin(a: &Archive, check: Check) -> Result<Before, String> {
+/// Marks a check as started, before it looks at anything. Until it is answered, the archive
+/// is not restorable. Fails where the record cannot be written, or another program holds
+/// it: the check must then not run, or what it found could be forgotten.
+pub fn begin(a: &Archive, check: Check) -> Result<Started, String> {
+    start(a, check, lock(a)?)
+}
+
+fn start(a: &Archive, check: Check, lock: Lock) -> Result<Started, String> {
     let before = match std::fs::read(record_path(a)) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(cannot_save(a, &e.to_string())),
     };
     put(a, check, Outcome::Checking, "")?;
-    Ok(Before(before))
+    Ok(Started { check, before, _lock: lock })
 }
 
-/// Puts back what was there before the check. Where that fails the record goes on saying
-/// "started", which blocks.
-fn withdraw(a: &Archive, before: Before) -> Result<(), String> {
-    let path = record_path(a);
-    match before.0 {
-        Some(text) => save(&path, &text),
-        None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+impl Started {
+    /// Records how the check ended. Where it cannot be written, the record goes on saying
+    /// that the check was started.
+    pub fn record(self, a: &Archive, result: Result<(), &str>) -> Result<(), String> {
+        match result {
+            Ok(()) => put(a, self.check, Outcome::Passed, ""),
+            Err(e) => put(a, self.check, Outcome::Failed, e),
+        }
     }
-    .map_err(|e| cannot_save(a, &e))
-}
 
-/// Records how a check ended. Where it cannot be written, the record goes on saying that
-/// the check was started.
-pub fn record(a: &Archive, check: Check, result: Result<(), &str>) -> Result<(), String> {
-    match result {
-        Ok(()) => put(a, check, Outcome::Passed, ""),
-        Err(e) => put(a, check, Outcome::Failed, e),
+    /// Puts back what was there before the check. Where that fails the record goes on
+    /// saying "started", which blocks.
+    fn withdraw(self, a: &Archive) -> Result<(), String> {
+        let path = record_path(a);
+        match &self.before {
+            Some(text) => save(&path, text),
+            None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+        }
+        .map_err(|e| cannot_save(a, &e))
     }
 }
 
@@ -261,13 +317,13 @@ pub fn check(a: &mut Archive, check: Check, progress: &mut dyn FnMut(u64, u64), 
     if (a.trailer.is_none() && !lost_trailer) || (chunks && a.locked()) {
         return a.structure(progress, cancelled, chunks);
     }
-    let before = begin(a, check)?;
+    let started = begin(a, check)?;
     let r = a.structure(progress, cancelled, chunks);
     // A result that cannot be written leaves "started" on record; restorable() says so.
     let _ = match &r {
-        Ok(_) if a.locked() => withdraw(a, before),
-        Ok(_) => record(a, check, Ok(())),
-        Err(e) if !cancelled() => record(a, check, Err(e)),
+        Ok(_) if a.locked() => started.withdraw(a),
+        Ok(_) => started.record(a, Ok(())),
+        Err(e) if !cancelled() => started.record(a, Err(e)),
         Err(_) => Ok(()),
     };
     r
@@ -348,18 +404,20 @@ fn recorded(a: &Archive) -> Result<(), String> {
 /// changed or damaged after it passed is refused with the destination untouched. The pass
 /// is taken back before the first byte is read, so what is found cannot be lost.
 pub fn before_writing(a: &mut Archive, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    // Locked first: what the record says must still be so when the read is marked started.
+    let held = lock(a)?;
     restorable(a)?;
-    let before = begin(a, Check::Structure)?;
+    let started = start(a, Check::Structure, held)?;
     match a.structure(progress, cancelled, false) {
-        Ok(_) => record(a, Check::Structure, Ok(())),
+        Ok(_) => started.record(a, Ok(())),
         // Only the cancellation itself says nothing. A read that failed while Stop was being
         // pressed is still a failure.
         Err(e) if e == "Cancelled." => {
-            let _ = withdraw(a, before);
+            let _ = started.withdraw(a);
             Err(e)
         }
         Err(e) => {
-            let _ = record(a, Check::Structure, Err(&e));
+            let _ = started.record(a, Err(&e));
             Err(format!("The archive is damaged or was changed since it was checked, so nothing was written: {e}"))
         }
     }
