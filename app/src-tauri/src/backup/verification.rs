@@ -352,7 +352,9 @@ pub fn before_writing(a: &mut Archive, progress: &mut dyn FnMut(u64, u64), cance
     let before = begin(a, Check::Structure)?;
     match a.structure(progress, cancelled, false) {
         Ok(_) => record(a, Check::Structure, Ok(())),
-        Err(e) if cancelled() => {
+        // Only the cancellation itself says nothing. A read that failed while Stop was being
+        // pressed is still a failure.
+        Err(e) if e == "Cancelled." => {
             let _ = withdraw(a, before);
             Err(e)
         }

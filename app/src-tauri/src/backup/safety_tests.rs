@@ -618,6 +618,31 @@ mod gate {
         gate(&f.made.path, None).unwrap();
     }
 
+    /// Stop pressed while a read is failing: what was found is not a cancellation, and the
+    /// earlier pass must not come back, even if the bytes read well the next time.
+    #[test]
+    fn a_failure_found_while_cancelling_does_not_bring_the_pass_back() {
+        for encrypted in [false, true] {
+            let f = fixture(encrypted, 0);
+            let path = &f.made.path;
+            check(path, f.password, Check::Chunks).unwrap();
+            let at = late_in_the_archive(path, f.password);
+            flip(path, at);
+            // Stop is seen only after the damaged record has been looked at.
+            let read = std::cell::Cell::new(0);
+            let looked = std::cell::Cell::new(0);
+            let stop = || {
+                looked.set(looked.get() + 1);
+                looked.get() > read.get() + 1
+            };
+            let e = verification::before_writing(&mut open(path, f.password), &mut |_, _| read.set(read.get() + 1), &stop).unwrap_err();
+            assert!(e.contains("damaged"), "{e}");
+            flip(path, at);
+            refused(gate(&after_a_restart(&f), f.password), "failed", "after a restart");
+            refused(gate(path, f.password), "failed", "in the same run");
+        }
+    }
+
     #[test]
     fn a_locked_structure_check_that_passes_leaves_the_record_as_it_was() {
         let f = fixture(true, 0);
