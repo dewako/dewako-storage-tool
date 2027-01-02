@@ -26,8 +26,10 @@ This document is the specification; `app/src-tauri/src/backup/format.rs` and
 - **A verification result is not part of the archive.** It is kept beside it in
   `NAME.dsb.verify` (JSON), which names the archive by identifier, header hash and trailer
   hash. Restoring to a disk needs a record that every chunk passed
-  ([BACKUP.md](BACKUP.md#which-archives-can-be-restored)). Readers that do not know the
-  record ignore it; the archive's bytes and version are unchanged.
+  ([BACKUP.md](BACKUP.md#which-archives-can-be-restored)). `NAME.dsb.verify.failed` beside
+  it says the archive once did not open, and `NAME.dsb.verify.lock` exists only while a
+  check or restore holds the record. Readers that do not know these files ignore them; the
+  archive's bytes and version are unchanged.
 - **Versioned.** A reader refuses a different major version and any unknown bit of
   `required`; it ignores unknown bits of `optional`.
 
