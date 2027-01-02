@@ -195,7 +195,7 @@ fn backup(destination: String, method: &str) -> Result<String, String> {
         "source": { "disk": source["number"], "disk_id": source["id"], "whole_disk": true, "method": method, "raw_allowed": true, "live": "offline" },
         "destination": destination, "split_mb": 0, "description": "gate", "tags": [],
         "compression": crate::backup::codec::Compression::RECOMMENDED,
-        "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "none", "restore_test": false,
+        "perf_mode": "auto", "perf": null, "on_error": "stop", "verify": "chunks", "restore_test": false,
     });
     crate::backup::engine::backup_start(serde_json::from_value(request).unwrap())?;
     wait_job()
@@ -294,7 +294,8 @@ fn replacement_step() {
     match expect.as_str() {
         "refused" => {
             let why = result.expect_err("must be refused");
-            assert!(["write-protected", "read-only", "removed or replaced", "medium in the drive changed"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
+            // "repair" is refused outright in the recovery environment, allowed or not.
+            assert!(["write-protected", "read-only", "removed or replaced", "medium in the drive changed", "not done in the recovery environment"].iter().any(|w| why.contains(w)), "refused for another reason: {why}");
             assert_eq!(before, after, "a refused operation changed the disk");
         }
         "run" => {

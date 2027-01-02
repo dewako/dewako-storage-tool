@@ -96,7 +96,7 @@ export default function Restore({ initialArchive = "" }: { initialArchive?: stri
 
   const archiveProblems = [
     ...(!info ? ["Open an archive."] : []),
-    ...(info && info.completeness !== "complete" ? ["Only a complete archive can be restored."] : []),
+    ...(info?.restore_blocked ? [info.restore_blocked] : info && info.completeness !== "complete" ? ["Only a complete archive can be restored."] : []),
     ...(info && info.encrypted && !info.unlocked ? ["Unlock the archive first."] : []),
     ...(m && m.kind === "files" ? ["This archive holds files: extract them from the Archives screen."] : []),
   ];

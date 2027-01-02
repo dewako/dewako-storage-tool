@@ -559,8 +559,8 @@ export default function Backup() {
         {step === 8 && (
           <>
             {([
-              ["none", "None", "The archive is written and closed; nothing is read back."],
-              ["structure", "Structure", "Every record's checksum, the records' root hash and the trailer (and, when encrypted, their authentication)."],
+              ["none", "None", "The archive is written and closed; nothing is read back. It cannot be restored to a disk until Archives → Check every chunk passes."],
+              ["structure", "Structure", "Every record's checksum, the records' root hash and the trailer (and, when encrypted, their authentication). Not enough to restore to a disk: check every chunk first."],
               ["chunks", "Every chunk", "Structure, plus every chunk authenticated, decompressed and matched against its content hash."],
               ["readback", "Read-back", "Every chunk, plus each chunk compared with the source read again while the snapshot or lock still holds it."],
             ] as const).map(([v, t, why]) => (

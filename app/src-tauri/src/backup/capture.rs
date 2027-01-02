@@ -233,6 +233,23 @@ fn read_robust(dev: &dyn Device, at: u64, buf: &mut [u8], disk_at: u64, stop_on_
     Ok(())
 }
 
+/// Reads again, for read-back, what the capture could read: like `read_robust`, in halves
+/// down to one sector where a larger read fails. It stops at the first sector that still
+/// fails and returns where that is in `buf`; nothing is stored as zeros in its place.
+pub(super) fn read_again(dev: &dyn Device, at: u64, buf: &mut [u8]) -> Result<(), u64> {
+    if dev.read_at(at, buf).is_ok() {
+        return Ok(());
+    }
+    let s = dev.sector().max(512) as usize;
+    if buf.len() <= s {
+        return Err(0);
+    }
+    let half = (buf.len() / 2).div_ceil(s) * s;
+    let (a, b) = buf.split_at_mut(half);
+    read_again(dev, at, a)?;
+    read_again(dev, at + half as u64, b).map_err(|within| half as u64 + within)
+}
+
 pub type Opener = Arc<dyn Fn(usize) -> Result<Box<dyn Device>, String> + Send + Sync>;
 
 /// The source of a stretch that is stored as zeros on purpose: reading it gives zeros, from

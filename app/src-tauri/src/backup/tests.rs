@@ -15,7 +15,7 @@ use crate::storage::table::{self, BASIC_DATA};
 use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
 
-const MIB: u64 = 1 << 20;
+pub(super) const MIB: u64 = 1 << 20;
 
 struct Shared(Arc<dyn Device>);
 impl Device for Shared {
@@ -56,7 +56,7 @@ const LAYOUT: [(u64, u64, &str); 3] = [(MIB, 24 * MIB, "NTFS"), (25 * MIB, 40 * 
 /// A 96 MiB disk with NTFS, FAT32 and exFAT, and some "files": data written into
 /// clusters the file systems do not mark as used (so they must NOT come back) and
 /// recognisable bytes in the used metadata regions.
-fn source_disk(gpt: bool, sector: u64) -> Memory {
+pub(super) fn source_disk(gpt: bool, sector: u64) -> Memory {
     let d = Memory::new(96 * MIB, sector);
     if gpt {
         table::build::gpt(&d, &LAYOUT.iter().map(|(o, l, _)| (*o, *l, BASIC_DATA)).collect::<Vec<_>>());
@@ -71,7 +71,7 @@ fn source_disk(gpt: bool, sector: u64) -> Memory {
 
 /// Fills 30..64 MiB (free clusters at the back of the FAT32 partition) with data that
 /// does not compress, so archives of this disk are big enough to split.
-fn add_noise(d: &Memory) {
+pub(super) fn add_noise(d: &Memory) {
     let mut x = 0x2545_F491_4F6C_DD1Du64;
     let noise: Vec<u8> = (0..34 * MIB)
         .map(|_| {
@@ -84,7 +84,7 @@ fn add_noise(d: &Memory) {
     d.write_at(30 * MIB, &noise).unwrap();
 }
 
-fn manifest(d: &dyn Device, t: &table::Table, b: &source::Built, kind: &str, compression: Compression, chunk: u32, pieces: &[capture::Extent]) -> Manifest {
+pub(super) fn manifest(d: &dyn Device, t: &table::Table, b: &source::Built, kind: &str, compression: Compression, chunk: u32, pieces: &[capture::Extent]) -> Manifest {
     Manifest {
         format: "DSB 1.0".into(),
         tool: TOOL.into(),
@@ -107,13 +107,13 @@ fn manifest(d: &dyn Device, t: &table::Table, b: &source::Built, kind: &str, com
     }
 }
 
-fn opener(dev: Arc<dyn Device>) -> Opener {
+pub(super) fn opener(dev: Arc<dyn Device>) -> Opener {
     Arc::new(move |_| Ok(Box::new(Shared(dev.clone())) as Box<dyn Device>))
 }
 
-struct Made {
-    path: std::path::PathBuf,
-    dir: std::path::PathBuf,
+pub(super) struct Made {
+    pub(super) path: std::path::PathBuf,
+    pub(super) dir: std::path::PathBuf,
 }
 impl Drop for Made {
     fn drop(&mut self) {
@@ -121,7 +121,7 @@ impl Drop for Made {
     }
 }
 
-fn tmpdir(name: &str) -> std::path::PathBuf {
+pub(super) fn tmpdir(name: &str) -> std::path::PathBuf {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let d = std::env::temp_dir().join(format!("dsb-test-{}-{name}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
@@ -149,7 +149,7 @@ fn make_archive(src: Arc<dyn Device>, whole: bool, choice: Choice, password: Opt
         stats: Arc::new(Stats::default()),
         cancel: &AtomicBool::new(false),
     };
-    backup(job, &mut |_, _, _| {}).unwrap();
+    backup(job, &mut |_, _, _| {}).unwrap().0.publish().unwrap();
     (Made { path, dir }, m)
 }
 
@@ -367,14 +367,15 @@ fn interrupted_backup_resumes_after_checking_the_source() {
         cancel: &AtomicBool::new(false),
     };
     assert!(backup(job, &mut |_, _, _| {}).is_err());
-    let partial = dir.join("R.dsb.partial");
+    let partial = dir.join("R.dsb.unverified");
     assert!(partial.exists() && !path.exists(), "kept as incomplete, never as a backup");
     let a = Archive::open(&partial).unwrap();
     assert_eq!(a.completeness, Completeness::Incomplete);
     // Continue it (wrong password first).
     let cancel = AtomicBool::new(false);
     assert!(resume(&partial, Some("bad"), &pieces, &m.plan_hash, &perf, opener(src.clone()), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).is_err());
-    let (paths, _) = resume(&partial, Some("pw"), &pieces, &m.plan_hash, &perf, opener(src.clone()), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).unwrap();
+    let (sealed, _) = resume(&partial, Some("pw"), &pieces, &m.plan_hash, &perf, opener(src.clone()), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).unwrap();
+    let paths = sealed.publish().unwrap();
     assert_eq!(paths, vec![path.clone()]);
     let (mut a, m2, idx) = load(&path, Some("pw"));
     assert_eq!(idx.len(), pieces.len());
@@ -392,7 +393,7 @@ fn interrupted_backup_resumes_after_checking_the_source() {
     let job = Job { path: &path2, split: 0, secrets: None, manifest: m.clone(), pieces: pieces.clone(), perf: perf.clone(), open: failing, stats: Arc::new(Stats::default()), cancel: &cancel };
     assert!(backup(job, &mut |_, _, _| {}).is_err());
     src_mem.write_at(2 * MIB, &[0x55; 4096]).unwrap();
-    let e = resume(&dir2.join("S.dsb.partial"), None, &pieces, &m.plan_hash, &perf, opener(src), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).unwrap_err();
+    let e = resume(&dir2.join("S.dsb.unverified"), None, &pieces, &m.plan_hash, &perf, opener(src), Arc::new(Stats::default()), &cancel, &mut |_, _, _| {}, &mut |_, _, _| {}).err().unwrap();
     assert!(e.contains("source changed"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(dir2);
@@ -578,7 +579,7 @@ fn file_archives_back_up_and_extract_safely() {
         perf: Performance { chunk_size: chunk as u32, workers: 2, readers: 2, window: 4, background: false, on_error: "stop".into() },
         open, stats: Arc::new(Stats::default()), cancel: &AtomicBool::new(false),
     };
-    backup(job, &mut |_, _, _| {}).unwrap();
+    backup(job, &mut |_, _, _| {}).unwrap().0.publish().unwrap();
     let (mut a, m, idx) = load(&path, None);
     let out = dir.join("out");
     let r = files::extract(&mut a, &m.files, &idx, &[], &out, false, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
@@ -804,7 +805,8 @@ impl FileBackup {
             stats: Arc::new(Stats::default()),
             cancel: &AtomicBool::new(false),
         };
-        let (_, results) = backup(job, &mut |_, _, _| {}).unwrap();
+        let (sealed, results) = backup(job, &mut |_, _, _| {}).unwrap();
+        sealed.publish().unwrap();
         let (_, _, idx) = load(&made.path, None);
         FileBackup { made, files, pieces, idx, results }
     }
@@ -851,38 +853,38 @@ fn a_bad_sector_in_one_file_never_excuses_a_difference_in_another() {
     }
 }
 
-/// The bad sector's own file is still treated as a disk is: the piece that holds the sector is
-/// not failed when it differs or cannot be read, and is counted; every other piece of that file
-/// is compared and fails.
+/// The bad sector's own file is treated as a disk is: the listed sector alone is not compared,
+/// and the piece that holds it is counted; every other byte, of that piece too, is compared.
 #[test]
-fn a_bad_sector_excuses_only_the_piece_of_its_own_file_that_holds_it() {
+fn a_bad_sector_excuses_only_itself_in_its_own_file() {
     // In the second piece of file 1.
     let b = FileBackup::with(one_bad(1, FILE_PIECE + 100, 100));
     assert_eq!(b.results.unreadable_files, vec![super::manifest::FileRange { file: 1, offset: FILE_PIECE, length: 512 }]);
     // The list by number alone does not say where: it is kept only for its count.
     assert_eq!(b.results.unreadable.len(), 1);
 
-    // The sector reads at read-back, so the piece differs from the zeros that were stored.
+    // The sector reads at read-back: it is not looked at, and the rest of its piece matches.
     let rb = b.read_back_with_change(NONE_BAD, None).unwrap();
-    assert_eq!((rb.pieces, rb.matched_pieces, rb.overlap_pieces, rb.overlap_bytes, rb.unreadable_pieces), (6, 5, 1, FILE_PIECE, 0), "{rb:?}");
+    assert_eq!((rb.pieces, rb.matched_pieces, rb.partial_pieces, rb.partial_bytes, rb.listed_bytes), (6, 5, 1, FILE_PIECE, 512), "{rb:?}");
     let t = rb.text();
-    assert!(t.starts_with("NOT every chunk was compared") && t.contains("overlap a range listed as unreadable"), "{t}");
+    assert!(t.starts_with("NOT every byte was compared") && t.contains("512 byte(s)"), "{t}");
     assert!(!t.contains("every chunk's content matched"), "{t}");
     assert_eq!(super::engine::achieved_level("readback", true, Some(&rb)), "chunks (read-back incomplete)");
 
-    // The sector still fails: not compared, and known to be listed.
-    let rb = b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap();
-    assert_eq!((rb.matched_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (5, 1, 0, 0), "{rb:?}");
-    assert!(rb.text().contains("all overlap ranges listed as unreadable"), "{}", rb.text());
+    // The sector still fails: the same result.
+    assert_eq!(b.read_back_with_change(one_bad(1, FILE_PIECE + 100, 100), None).unwrap(), rb);
+    // A change inside the listed sector is not seen; one outside it, in the same piece, fails.
+    assert_eq!(b.read_back_with_change(NONE_BAD, Some((1, FILE_PIECE + 100))).unwrap(), rb);
+    let e = b.read_back_with_change(NONE_BAD, Some((1, FILE_PIECE + 1000))).unwrap_err();
+    assert!(e.contains("file number 1 ") && e.contains(&format!("at byte {FILE_PIECE} of that file")), "{e}");
 
     // The other piece of the same file has no bad sector: a difference there fails.
     let e = b.read_back_with_change(NONE_BAD, Some((1, 1000))).unwrap_err();
     assert!(e.contains("file number 1 ") && e.contains("at byte 0 of that file"), "{e}");
 
-    // A piece of another file that becomes unreadable is not excused as listed.
-    let rb = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap();
-    assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces), (1, 1), "{rb:?}");
-    assert!(rb.text().contains("the backup could read them"), "{}", rb.text());
+    // A piece of another file that becomes unreadable fails: the backup could read it.
+    let e = b.read_back_with_change(one_bad(2, FILE_PIECE + 100, 100), None).unwrap_err();
+    assert!(e.contains("could not read file number 2 ") && e.contains(&format!("at byte {FILE_PIECE} of that file")), "{e}");
 }
 
 /// Healthy files: nothing is listed, the read-back is complete and says so, and a difference fails.

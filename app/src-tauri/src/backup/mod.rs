@@ -29,12 +29,14 @@ pub mod source;
 pub mod vhd;
 #[cfg(windows)]
 pub mod vss;
+pub mod verification;
+pub mod salvage;
 
-use archive::{Checkpoint, NewArchive, Secrets, Writer};
+use archive::{Checkpoint, NewArchive, Sealed, Secrets, Writer};
 use capture::{Extent, Opener, Performance, Run, Stats};
 use format::Kind;
 use manifest::{Manifest, Results};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -64,9 +66,10 @@ pub fn public_info(m: &Manifest, encrypted: bool) -> serde_json::Value {
     }
 }
 
-/// Runs a whole backup: header, manifest, every piece, index, results, trailer.
+/// Runs a whole backup: header, manifest, every piece, index, results. The archive comes
+/// back sealed: it is not a finished backup until it is published.
 /// `checkpoint` gets each durable position, for the journal.
-pub fn backup(job: Job, checkpoint: &mut dyn FnMut(&Path, Checkpoint, usize)) -> Result<(Vec<PathBuf>, Results), String> {
+pub fn backup(job: Job, checkpoint: &mut dyn FnMut(&Path, Checkpoint, usize)) -> Result<(Sealed, Results), String> {
     let started = std::time::Instant::now();
     let cpu0 = cpu_time();
     let encrypted = job.secrets.is_some();
@@ -98,8 +101,8 @@ pub fn backup(job: Job, checkpoint: &mut dyn FnMut(&Path, Checkpoint, usize)) ->
     let mut results = results_of(&job.stats, started, cpu0, 1);
     results.consistency = consistency_of(&job.manifest);
     let n = job.pieces.len() as u64;
-    let paths = w.finish(manifest_at, n + 1, &serde_json::to_value(&results).map_err(|e| e.to_string())?)?;
-    Ok((paths, results))
+    let sealed = w.seal(manifest_at, n + 1, &serde_json::to_value(&results).map_err(|e| e.to_string())?)?;
+    Ok((sealed, results))
 }
 
 /// One line per captured partition (or the file selection) on how it was kept still.
@@ -196,7 +199,7 @@ pub fn resume(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str, u64, u64),
     checkpoint: &mut dyn FnMut(&Path, Checkpoint, usize),
-) -> Result<(Vec<PathBuf>, Results), String> {
+) -> Result<(Sealed, Results), String> {
     let started = std::time::Instant::now();
     let cpu0 = cpu_time();
     let mut a = archive::Archive::open(partial)?;
@@ -206,6 +209,12 @@ pub fn resume(
     if a.header.encrypted() {
         a.unlock_password(unlock.ok_or("Enter the archive's password to continue it.")?)?;
     }
+    // Whatever happens next, no older version may continue this archive any more.
+    let held = archive::hold_back(&a)?;
+    let partial = held.as_path();
+    let keys = a.keys.take();
+    let mut a = archive::Archive::open(partial)?;
+    a.keys = keys;
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| format!("The manifest cannot be read: {e}"))?;
     if m.plan_hash != plan_hash {
         return Err("The source's layout or the backup settings changed since the backup was interrupted. Start a fresh backup.".into());
@@ -241,10 +250,19 @@ pub fn resume(
         stats.original_written.fetch_add(piece.length, Relaxed);
         progress("Checking the source against the archive", i as u64 + 1, n as u64);
     }
+    // Continue after the last chunk (or the manifest). An index, results or trailer left
+    // by an interrupted finish are written again, so they must not be kept.
+    let end = match scan.chunk_records.last() {
+        Some((_, at, plen)) => at + format::RECORD as u64 + u64::from(*plen),
+        None => {
+            let at = a.header.len() as u64;
+            at + format::RECORD as u64 + u64::from(a.record_at(at)?.0.payload_len)
+        }
+    };
     let dek_keys = a.keys.take();
     let final_path = partial.with_file_name(archive::base_of(partial)?.1);
     let first_part = a.paths()[0].clone();
-    let mut w = Writer::resume(a, None, scan.end, index, &final_path)?;
+    let mut w = Writer::resume(a, None, end, index, &final_path)?;
     w.keys = dek_keys.map(Arc::new);
     let run = Run { pieces, first: n, seq0: 1, open, perf, compression: m.compression, stats: stats.clone(), cancel };
     capture::run(&mut w, run, &mut |c, k| checkpoint(&first_part, c, k))?;
@@ -253,9 +271,11 @@ pub fn resume(
     results.consistency.push("Continued after an interruption; the pieces written before it were re-read from the source and matched.".into());
     let total = pieces.len() as u64;
     let manifest_at = w.header.len() as u64;
-    let paths = w.finish(manifest_at, total + 1, &serde_json::to_value(&results).map_err(|e| e.to_string())?)?;
-    Ok((paths, results))
+    let sealed = w.seal(manifest_at, total + 1, &serde_json::to_value(&results).map_err(|e| e.to_string())?)?;
+    Ok((sealed, results))
 }
 
+#[cfg(test)]
+mod safety_tests;
 #[cfg(test)]
 mod tests;

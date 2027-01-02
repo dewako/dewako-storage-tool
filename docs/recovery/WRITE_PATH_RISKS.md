@@ -31,6 +31,8 @@ Nothing here was tested on a real card reader, USB stick or physical PC.
 | 14 | PowerShell storage-service changes | none | none | Refused in the recovery environment |
 | 15 | Third-party recovery programs started from the app | D | Possibly writes to their source | Destination checks apply; their own writes are not controlled. Not re-reviewed in this round |
 | 16 | The desktop edition on installed Windows | D | Any disk | By design there is no source protection there; screens and confirmations only |
+| 17 | Verification record `NAME.dsb.verify` and the two files beside it: written for a check, restore test, restore or backup; `.failed` also when a backup that has a record does not open, whatever it was opened for | C | Creates or replaces small files next to the archive: the record through a temporary file, a lock file that Windows removes on close, and the failure marker; before allowing a restore it also creates and removes an empty probe file there | The destination is authorized by name just before. A refusal (protected source disk, read-only media) means the check does not run and the archive is not restored; a failure to open that cannot be marked there is reported instead. **Low** |
+| 18 | Salvage output: a new `SALVAGED-UNVERIFIED` folder chosen by the user | C | Creates files on a disk | Authorized by name before the folder is made; only new files are created, never an existing one and never a raw disk. The medium is not re-checked while a long salvage runs. **Medium** |
 
 ## Classification of what is left
 
@@ -38,6 +40,7 @@ Nothing here was tested on a real card reader, USB stick or physical PC.
   Windows counts a card swap inside a reader. All need a real reader and disposable media
   (`PHYSICAL_VALIDATION.md`).
 * **Open, accepted for virtual-disk validation:** rows 4, 6, 9.
+* **Added with the B-1 fix, not yet reviewed by the owner:** rows 17 (low) and 18 (medium).
 * **Closed or low:** rows 1 to 3, 5, 7, 8, 10, 11, 14.
 * **Out of the program's control:** rows 13, 15, 16. They stay documented limitations.
 

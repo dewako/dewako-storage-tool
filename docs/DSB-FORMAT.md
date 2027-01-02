@@ -18,7 +18,18 @@ This document is the specification; `app/src-tauri/src/backup/format.rs` and
   `malformed_archives_never_crash` feeds truncated, bit-flipped and random archives.
 - **Interrupted writes are obvious.** An archive without a valid trailer is
   "incomplete" and is never offered for restore. While being written its files end in
-  `.partial` and are renamed only after the trailer is on disk and synced.
+  `.unverified` (earlier versions used `.partial`, which is still read). The trailer is
+  written, synced and the files given their final names, the first part last, only after
+  the verification chosen for the backup has passed. A stop between those renames leaves
+  some later parts with their final names; a reader of the unfinished archive accepts them
+  if their part header names this archive.
+- **A verification result is not part of the archive.** It is kept beside it in
+  `NAME.dsb.verify` (JSON), which names the archive by identifier, header hash and trailer
+  hash. Restoring to a disk needs a record that every chunk passed
+  ([BACKUP.md](BACKUP.md#which-archives-can-be-restored)). `NAME.dsb.verify.failed` beside
+  it says the archive once did not open, and `NAME.dsb.verify.lock` exists only while a
+  check or restore holds the record. Readers that do not know these files ignore them; the
+  archive's bytes and version are unchanged.
 - **Versioned.** A reader refuses a different major version and any unknown bit of
   `required`; it ignores unknown bits of `optional`.
 

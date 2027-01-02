@@ -9,15 +9,17 @@
 //!
 //! Passwords and keys are never logged, journaled or put in a status: the journal keeps
 //! the request with its secrets removed.
-use super::archive::{Archive, Completeness, Secrets};
+use super::archive::{Archive, Completeness, Sealed, Secrets};
 use super::capture::{self, Choice, Opener, Performance, Stats};
 use super::codec::Compression;
 use super::crypto;
 use super::files;
 use super::format::IndexEntry;
-use super::manifest::{FileEntry, FileRange, Manifest, Method, PartEntry, SourceDisk};
+use super::manifest::{FileEntry, FileRange, Manifest, Method, PartEntry, Results, SourceDisk};
 use super::restore::{self, Mapping, RestorePlan, Scope};
 use super::source::{self, Selection, Volume};
+use super::verification::{self, Check};
+use super::salvage;
 use super::{vhd, vss, Job, TOOL};
 use crate::storage::device::{Device, Disk};
 use crate::storage::fs::{self as sfs, FsKind};
@@ -248,8 +250,9 @@ pub fn backup_interrupted() -> Vec<Value> {
         if e.path().extension().is_some_and(|x| x == "json") {
             let mut v = v;
             if v["kind"] == "backup" {
-                let partial = v["partial"].as_str().unwrap_or("").to_string();
-                v["partial_exists"] = json!(Path::new(&partial).exists());
+                let partial = unfinished_file(Path::new(v["partial"].as_str().unwrap_or("")));
+                v["partial_exists"] = json!(partial.exists());
+                v["partial"] = json!(partial.display().to_string());
             }
             out.push(v);
         }
@@ -258,8 +261,48 @@ pub fn backup_interrupted() -> Vec<Value> {
     out
 }
 
+/// The first part of an unfinished backup, from the name its journal holds. That is the
+/// `.partial` one older versions wrote; this version's parts end in `.unverified`, and an
+/// older version reading the journal then finds nothing to continue.
+pub(super) fn unfinished_file(partial: &Path) -> PathBuf {
+    let held = partial.with_extension("unverified");
+    if !partial.exists() && held.exists() { held } else { partial.to_path_buf() }
+}
+
+fn is_unfinished(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x == "partial" || x == "unverified")
+}
+
+/// Deletes the unfinished files of the backup whose journal names `partial`, and their
+/// verification record. A finished archive of the same name, and its record, stay.
+pub(super) fn delete_unfinished(partial: &Path) -> Result<(), String> {
+    let partial = unfinished_file(partial);
+    if !is_unfinished(&partial) {
+        return Ok(());
+    }
+    if let Ok(a) = Archive::open(&partial) {
+        // Later parts that already have their final names are this archive's too, as long
+        // as no finished first part stands beside them.
+        let published = super::archive::base_of(&partial).is_ok_and(|(dir, base, _)| dir.join(base).is_file());
+        for p in a.paths() {
+            if is_unfinished(&p) || !published {
+                std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
+    } else if partial.exists() {
+        std::fs::remove_file(&partial).map_err(|e| e.to_string())?;
+    }
+    // Its record, unless a finished archive of the same name owns it.
+    if let Ok((dir, base, _)) = super::archive::base_of(&partial) {
+        if !dir.join(&base).exists() {
+            let _ = std::fs::remove_file(dir.join(format!("{base}.verify")));
+        }
+    }
+    Ok(())
+}
+
 /// Forgets an interrupted job. For a backup, `delete_partial` also deletes its
-/// incomplete `.partial` files (only files of that archive, by name).
+/// incomplete `.partial` or `.unverified` files (only files of that archive, by name).
 #[tauri::command]
 pub fn backup_forget(id: String, delete_partial: bool) -> Result<(), String> {
     if BUSY.load(Relaxed) {
@@ -267,18 +310,7 @@ pub fn backup_forget(id: String, delete_partial: bool) -> Result<(), String> {
     }
     let v: Value = journal_load(&id)?;
     if delete_partial && v["kind"] == "backup" {
-        let partial = PathBuf::from(v["partial"].as_str().unwrap_or(""));
-        if partial.extension().is_some_and(|x| x == "partial") {
-            if let Ok(a) = Archive::open(&partial) {
-                for p in a.paths() {
-                    if p.to_string_lossy().ends_with(".partial") {
-                        std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    }
-                }
-            } else if partial.exists() {
-                std::fs::remove_file(&partial).map_err(|e| e.to_string())?;
-            }
-        }
+        delete_unfinished(Path::new(v["partial"].as_str().unwrap_or("")))?;
     }
     journal_delete(&id);
     Ok(())
@@ -832,7 +864,7 @@ pub fn backup_destination(path: String, source_disk: Option<u32>, locked_parts: 
         d.errors.push("The folder does not exist.".into());
     }
     if let Ok((dir, base, _)) = super::archive::base_of(&p) {
-        d.exists = dir.join(&base).exists() || dir.join(format!("{base}.partial")).exists() || dir.join(format!("{base}.002")).exists();
+        d.exists = [&base, &format!("{base}.partial"), &format!("{base}.unverified"), &format!("{base}.002")].into_iter().any(|n| dir.join(n).exists());
     }
     if d.exists {
         d.errors.push("An archive with that name is already there. Choose another name; archives never replace files.".into());
@@ -1064,13 +1096,13 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     };
     watching.store(false, Relaxed);
     let _ = watcher.join();
-    let (paths, results) = match result {
+    let (sealed, results) = match result {
         Ok(r) => r,
         Err(e) => {
             drop(keep);
-            let kept = partial.exists();
-            return Err(if kept {
-                format!("{e} The incomplete archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", partial.display())
+            let at = unfinished_file(&partial);
+            return Err(if at.exists() {
+                format!("{e} The incomplete archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", at.display())
             } else {
                 e
             });
@@ -1082,8 +1114,6 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         results.stored_bytes >> 20,
         results.unreadable.len()
     ));
-    // Verification, while the snapshot or lock still holds the source still.
-    let mut verification = json!({ "level": req.verify });
     let exclusions: Vec<Value> = manifest_base
         .partitions
         .iter()
@@ -1091,6 +1121,37 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
             p.exclusions.iter().map(move |x| json!({ "partition": p.number, "what": x.what, "offset": x.offset, "length": x.length, "stored_as": "zeros", "why": x.why }))
         })
         .collect();
+    let finished = verify_then_publish(sealed, &req, unlock_pw.as_deref().map(String::as_str), exclusions, &pieces, &open, &results, keep).map_err(|e| {
+        format!("{e} The archive was kept as {} and is never treated as a backup. Continue it from Backup → Interrupted, or delete it there.", unfinished_file(&partial).display())
+    })?;
+    journal_delete(id);
+    Ok(json!({ "paths": finished.paths, "results": results, "verification": finished.verification, "restore_test": finished.restore_test }))
+}
+
+/// A backup that passed what was asked of it.
+pub(super) struct Finished {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) verification: Value,
+    pub(super) restore_test: Value,
+}
+
+/// Verifies a sealed archive while the snapshot or lock still holds the source (`keep`),
+/// runs the restore test, and only then writes the trailer and the final names. Anything
+/// that fails or is cancelled leaves an incomplete archive.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_then_publish(
+    sealed: Sealed,
+    req: &BackupRequest,
+    unlock_pw: Option<&str>,
+    exclusions: Vec<Value>,
+    pieces: &[capture::Extent],
+    open: &Opener,
+    results: &Results,
+    keep: Box<dyn std::any::Any + Send>,
+) -> Result<Finished, String> {
+    let total: u64 = pieces.iter().map(|p| p.length).sum();
+    // Verification, while the snapshot or lock still holds the source still.
+    let mut verification = json!({ "level": req.verify });
     if !exclusions.is_empty() {
         verification["exclusions"] = json!(exclusions);
         verification["image"] = json!("live snapshot: not a sector-for-sector image; the snapshot's own storage is stored as zeros and listed under exclusions");
@@ -1098,16 +1159,17 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     verification["requested"] = json!(req.verify);
     let mut compared: Option<ReadBack> = None;
     if req.verify != "none" {
-        let mut a = Archive::open(&paths[0])?;
+        let mut a = sealed.archive()?;
         if a.header.encrypted() {
-            if let Some(pw) = &unlock_pw {
+            if let Some(pw) = unlock_pw {
                 stage("Unlocking the new archive to check it");
                 a.unlock_password(pw)?;
             }
         }
         let chunks = req.verify != "structure" && (a.keys.is_some() || !a.header.encrypted());
         stage(if chunks { "Checking every chunk (authentication, decompression, content hash)" } else { "Checking the archive structure" });
-        let r = a.structure(&mut |d, t| progress(d, t), &cancelled, chunks)?;
+        let check = if chunks { Check::Chunks } else { Check::Structure };
+        let r = verification::check(&mut a, check, &mut |d, t| progress(d, t), &cancelled)?;
         verification["structure"] = json!(format!("{} records, root hash and trailer match", r.records));
         if chunks {
             verification["chunks"] = json!(format!("{} chunks authenticated and their content hashes matched", r.chunks));
@@ -1117,7 +1179,15 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
         if req.verify == "readback" {
             stage("Comparing the archive with the source");
             let idx = a.index()?;
-            let coverage = read_back(&idx, &pieces, &open, &results.unreadable, &results.unreadable_files, total)?;
+            let coverage = match read_back(&idx, pieces, open, &results.unreadable, &results.unreadable_files, total) {
+                Ok(c) => c,
+                Err(e) => {
+                    // The archive holds what was read, but not what the source holds.
+                    // Should this not be saved, the archive is still not a finished one.
+                    let _ = verification::begin(&a, Check::Chunks).and_then(|s| s.record(&a, Err(&format!("read-back: {e}"))));
+                    return Err(e);
+                }
+            };
             verification["readback"] = json!(coverage.text());
             verification["readback_coverage"] = json!(coverage);
             compared = Some(coverage);
@@ -1127,20 +1197,20 @@ fn run_backup(id: &str, req: BackupRequest, secrets: Option<Secrets>, perf: Perf
     drop(keep); // snapshots deleted, locks released
     let mut test = Value::Null;
     if req.restore_test {
-        let mut a = Archive::open(&paths[0])?;
+        let mut a = sealed.archive()?;
         if a.header.encrypted() {
-            a.unlock_password(unlock_pw.as_deref().ok_or("The restore test needs the password.")?)?;
+            a.unlock_password(unlock_pw.ok_or("The restore test needs the password.")?)?;
         }
         let folder = req.restore_test_folder.clone().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         test = restore_test_run(&mut a, &folder)?;
     }
-    journal_delete(id);
-    Ok(json!({ "paths": paths, "results": results, "verification": verification, "restore_test": test }))
+    let paths = sealed.publish()?;
+    Ok(Finished { paths, verification, restore_test: test })
 }
 
 /// The verification level a backup actually reached, which may be less than the one asked for:
 /// chunks are not checked without the archive's key, and a read-back that did not compare every
-/// chunk has not reached "readback".
+/// byte has not reached "readback".
 pub(super) fn achieved_level(requested: &str, chunks_checked: bool, readback: Option<&ReadBack>) -> String {
     if requested == "none" || requested == "structure" {
         return requested.to_string();
@@ -1153,9 +1223,9 @@ pub(super) fn achieved_level(requested: &str, chunks_checked: bool, readback: Op
     }
 }
 
-/// What a read-back actually compared. Every piece is in exactly one of `matched`, `zeroed`,
-/// `unreadable` or `overlap`, so the four add up to `pieces`; a piece that differed anywhere
-/// else is an error and never reaches this count.
+/// What a read-back actually compared. Every piece is in exactly one of `matched`, `zeroed` or
+/// `partial`, so the three add up to `pieces`; a piece that differed, or that the backup could
+/// read and the read-back could not, is an error and never reaches this count.
 #[derive(Default, Debug, Clone, PartialEq, Serialize)]
 pub struct ReadBack {
     pub pieces: u64,
@@ -1166,27 +1236,22 @@ pub struct ReadBack {
     /// Stored as zeros on purpose (see the exclusions): compared with zeros, not with the source.
     pub zeroed_pieces: u64,
     pub zeroed_bytes: u64,
-    /// Could not be read again, so not compared at all.
-    pub unreadable_pieces: u64,
-    pub unreadable_bytes: u64,
-    /// Of those, the ones that overlap no range listed as unreadable when backing up: the backup
-    /// could read them and the read-back could not.
-    pub unreadable_unlisted_pieces: u64,
-    pub unreadable_unlisted_bytes: u64,
-    /// Read again and different, but overlapping a range listed as unreadable when backing up:
-    /// not counted as a failure.
-    pub overlap_pieces: u64,
-    pub overlap_bytes: u64,
+    /// Hold ranges listed as unreadable when backing up. Everything else in them was read again
+    /// and matched.
+    pub partial_pieces: u64,
+    pub partial_bytes: u64,
+    /// The bytes in those ranges: stored as zeros, and compared with nothing.
+    pub listed_bytes: u64,
 }
 
 impl ReadBack {
-    /// Whether every piece was compared (with the source, or with zeros where zeros were meant).
+    /// Whether every byte was compared (with the source, or with zeros where zeros were meant).
     pub fn complete(&self) -> bool {
-        self.unreadable_pieces == 0 && self.overlap_pieces == 0
+        self.partial_pieces == 0
     }
 
     /// What the result says about the read-back. It claims that every chunk matched only when
-    /// every chunk was compared.
+    /// every byte was compared.
     pub fn text(&self) -> String {
         let zeroed = if self.zeroed_pieces > 0 {
             format!(
@@ -1213,7 +1278,7 @@ impl ReadBack {
             };
         }
         let mut t = format!(
-            "NOT every chunk was compared with the source. Of {} chunk(s) ({}), {} ({}) matched the source",
+            "NOT every byte was compared with the source. Of {} chunk(s) ({}), {} ({}) matched the source",
             self.pieces,
             size_text(self.bytes),
             self.matched_pieces,
@@ -1222,41 +1287,23 @@ impl ReadBack {
         if !zeroed.is_empty() {
             t += &format!("; {zeroed}");
         }
-        if self.unreadable_pieces > 0 {
-            t += &format!(
-                "; {} chunk(s) ({}) could not be read again and were not compared",
-                self.unreadable_pieces,
-                size_text(self.unreadable_bytes)
-            );
-            if self.unreadable_unlisted_pieces > 0 {
-                t += &format!(
-                    " ({} chunk(s), {}, are not in the list of unreadable ranges: the backup could read them)",
-                    self.unreadable_unlisted_pieces,
-                    size_text(self.unreadable_unlisted_bytes)
-                );
-            }
-            if self.unreadable_unlisted_pieces == 0 {
-                t += " (all overlap ranges listed as unreadable when backing up)";
-            }
-        }
-        if self.overlap_pieces > 0 {
-            t += &format!(
-                "; {} chunk(s) ({}) differed from the source but overlap a range listed as unreadable when backing up, so the difference was not counted as a failure",
-                self.overlap_pieces,
-                size_text(self.overlap_bytes)
-            );
-        }
-        t + "."
+        t + &format!(
+            "; {} chunk(s) ({}) hold ranges listed as unreadable when backing up: {} byte(s) of them are stored as zeros and were not compared, and everything else in those chunks matched the source.",
+            self.partial_pieces,
+            size_text(self.partial_bytes),
+            self.listed_bytes
+        )
     }
 }
 
 /// Reads every piece again from its source and compares it with what the archive recorded for
-/// it, and returns what was compared. A piece that differs fails the read-back unless it overlaps
-/// a range listed as unreadable; a piece that cannot be read again is not compared. Neither of
-/// those two is a failure, and neither is hidden: both are counted in the result. A piece stored
-/// as zeros on purpose has the zero source, so it is compared with zeros.
+/// it, and returns what was compared. The ranges listed as unreadable when backing up were stored
+/// as zeros: they are not read, zeros are put in their place, and the piece must then match. So a
+/// difference anywhere outside them fails the read-back, and so does a byte outside them that can
+/// no longer be read. A piece stored as zeros on purpose has the zero source, so it is compared
+/// with zeros.
 ///
-/// Which ranges can excuse a piece depends on what it is a piece of. A piece of a disk has its
+/// Which ranges belong to a piece depends on what it is a piece of. A piece of a disk has its
 /// place on the disk as `offset` and is matched against `unreadable`. A piece of a file has the
 /// file's number there, not a place: it is matched only against `unreadable_files`, the ranges of
 /// that same file, by the place in the file. A range of one file never excuses another.
@@ -1281,39 +1328,52 @@ pub(super) fn read_back(
         seen.pieces += 1;
         seen.bytes += p.length;
         let of_a_file = p.part == super::files::FILE_PART;
-        let listed = if of_a_file {
-            unreadable_files.iter().any(|r| r.file == p.offset && r.offset < p.source_offset + p.length && p.source_offset < r.offset + r.length)
+        // Where the piece starts, as the listed ranges count, and those of them that fall in it,
+        // by their place in the piece.
+        let base = if of_a_file { p.source_offset } else { p.offset };
+        let inside = |start: u64, length: u64| start < base + p.length && base < start + length;
+        let within = |start: u64, length: u64| {
+            let from = start.saturating_sub(base);
+            (from, (start + length - base).min(p.length) - from)
+        };
+        let mut listed: Vec<(u64, u64)> = if of_a_file {
+            unreadable_files.iter().filter(|r| r.file == p.offset && inside(r.offset, r.length)).map(|r| within(r.offset, r.length)).collect()
         } else {
-            unreadable.iter().any(|(s, l)| *s < p.offset + p.length && p.offset < s + l)
+            unreadable.iter().filter(|(s, l)| inside(*s, *l)).map(|&(s, l)| within(s, l)).collect()
         };
-        let data = match devs[&p.source].read_vec(p.source_offset, p.length as usize) {
-            Ok(d) => d,
-            Err(_) => {
-                // Not compared. Counted, so the result does not say that it was.
-                seen.unreadable_pieces += 1;
-                seen.unreadable_bytes += p.length;
-                if !listed {
-                    // Its own ranges would have matched, so the backup did read it.
-                    seen.unreadable_unlisted_pieces += 1;
-                    seen.unreadable_unlisted_bytes += p.length;
-                }
-                done += p.length;
-                continue;
-            }
-        };
-        if blake3::hash(&data).as_bytes() != &e.prelude.hash {
-            if !listed {
+        listed.sort_unstable();
+        // Zeros stay where the listed ranges are; everything else is read again.
+        let mut data = vec![0u8; p.length as usize];
+        let mut compared = 0u64;
+        for (from, length) in capture::subtract(&[(0, p.length)], &listed) {
+            let into = &mut data[from as usize..(from + length) as usize];
+            if let Err(at) = capture::read_again(devs[&p.source].as_ref(), p.source_offset + from, into) {
                 return Err(if of_a_file {
                     format!(
-                        "Read-back found a difference in file number {} of the selection, at byte {} of that file: the archive does not match the file there.",
-                        p.offset, p.source_offset
+                        "Read-back could not read file number {} of the selection again at byte {} of that file, though the backup read it: the archive was not compared with the file there, so the backup is not verified.",
+                        p.offset,
+                        base + from + at
                     )
                 } else {
-                    format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset)
+                    format!("Read-back could not read byte {} of the source again, though the backup read it: the archive was not compared with the source there, so the backup is not verified.", base + from + at)
                 });
             }
-            seen.overlap_pieces += 1;
-            seen.overlap_bytes += p.length;
+            compared += length;
+        }
+        if blake3::hash(&data).as_bytes() != &e.prelude.hash {
+            return Err(if of_a_file {
+                format!(
+                    "Read-back found a difference in file number {} of the selection, at byte {} of that file: the archive does not match the file there.",
+                    p.offset, p.source_offset
+                )
+            } else {
+                format!("Read-back found a difference at byte {} of the source: the archive does not match the source there.", p.offset)
+            });
+        }
+        if !listed.is_empty() {
+            seen.partial_pieces += 1;
+            seen.partial_bytes += p.length;
+            seen.listed_bytes += p.length - compared;
         } else if p.source == capture::ZERO_SOURCE {
             seen.zeroed_pieces += 1;
             seen.zeroed_bytes += p.length;
@@ -1333,7 +1393,7 @@ pub fn backup_resume(id: String, password: Option<String>) -> Result<String, Str
     let req = jr.request.clone();
     let perf = performance(&req.perf_mode, req.perf.clone(), &req.on_error)?;
     let split = split_bytes(req.split_mb)?;
-    let partial = PathBuf::from(&jr.partial);
+    let partial = unfinished_file(Path::new(&jr.partial));
     if !partial.exists() {
         return Err("The incomplete archive is no longer there; it cannot be continued.".into());
     }
@@ -1356,15 +1416,40 @@ fn archive_key(path: &Path) -> Result<String, String> {
     Ok(dir.join(base).to_string_lossy().to_lowercase())
 }
 
+/// A failure to open or read a finished archive: its earlier pass is taken back, and the
+/// message says so where that could not be done.
+fn not_opened(path: &Path, why: String) -> String {
+    match verification::failed_to_open(path, &why) {
+        Ok(()) => why,
+        Err(e) => format!("{why} Its earlier check result could not be taken back ({e}): run Check every chunk before restoring it."),
+    }
+}
+
+/// Opens an archive for any use.
+fn opened(path: &Path) -> Result<Archive, String> {
+    let mut a = Archive::open(path).map_err(|e| not_opened(path, e))?;
+    if !a.partial && a.completeness != Completeness::Complete {
+        let found = format!("It was not whole. {}", a.problems.join(" "));
+        let said = not_opened(path, found.clone());
+        if said != found {
+            a.problems.push(said);
+        }
+    }
+    Ok(a)
+}
+
 /// Opens an archive with its keys if it was unlocked in this session.
 pub fn open_archive(path: &Path, need_keys: bool) -> Result<Archive, String> {
-    let mut a = Archive::open(path)?;
+    let mut a = opened(path)?;
     if a.header.encrypted() {
         let k = UNLOCKED.lock().unwrap().as_ref().and_then(|m| m.get(&archive_key(path).ok()?).cloned());
         match k {
             Some(k) => a.keys = Some(k),
             None if need_keys => return Err("The archive is encrypted. Unlock it first.".into()),
             None => {}
+        }
+        if !verification::authentic(&a) {
+            not_opened(path, "Its authentication failed.".into());
         }
     }
     Ok(a)
@@ -1393,6 +1478,9 @@ pub struct ArchiveInfo {
     pub chunks: Option<u64>,
     pub original_bytes: Option<u64>,
     pub notes: Vec<String>,
+    /// Why a disk or partition archive cannot be restored to a disk now. None when it
+    /// can, when it holds files, or when it is still locked.
+    pub restore_blocked: Option<String>,
 }
 
 fn info(path: &Path, a: &mut Archive) -> ArchiveInfo {
@@ -1412,12 +1500,15 @@ fn info(path: &Path, a: &mut Archive) -> ArchiveInfo {
     };
     let results = if unlocked && a.trailer.is_some() { a.results_raw().ok().and_then(|r| serde_json::from_slice(&r).ok()) } else { None };
     if a.completeness == Completeness::Incomplete {
-        notes.push("This archive is incomplete (interrupted or still being written). It is not a backup; data in it cannot be restored.".into());
+        notes.push("This archive is incomplete (interrupted, failed its check, or still being written). It is not a backup and cannot be restored to a disk; Salvage can recover data from it.".into());
     }
     if !a.header.encrypted() {
         notes.push("This archive is not encrypted: anyone with the file can read its data.".into());
     }
+    let files = manifest.as_ref().is_some_and(|m| m.kind == "files");
+    let restore_blocked = (unlocked && !files).then(|| verification::restorable(a).err()).flatten();
     ArchiveInfo {
+        restore_blocked,
         path: path.display().to_string(),
         size: parts.iter().map(|p| p.1).sum(),
         parts,
@@ -1455,14 +1546,24 @@ pub fn archive_open(path: String) -> Result<ArchiveInfo, String> {
 pub fn archive_unlock(path: String, secret: String, kind: String) -> Result<ArchiveInfo, String> {
     let secret = Zeroizing::new(secret);
     let p = PathBuf::from(&path);
-    let mut a = Archive::open(&p)?;
+    let mut a = opened(&p)?;
     if !a.header.encrypted() {
         return Ok(info(&p, &mut a));
     }
-    match kind.as_str() {
-        "password" => a.unlock_password(&secret)?,
-        "recovery" => a.unlock_recovery(&secret)?,
-        _ => return Err("Unknown unlock method.".into()),
+    let unlock = |a: &mut Archive| match kind.as_str() {
+        "password" => a.unlock_password(&secret),
+        "recovery" => a.unlock_recovery(&secret),
+        _ => Err("Unknown unlock method.".to_string()),
+    };
+    if let Err(e) = unlock(&mut a) {
+        // A damaged trailer must not keep the data from salvage. Restoring checks the
+        // trailer again with these keys and refuses.
+        if a.trailer.is_none() || !e.contains("trailer") {
+            return Err(e);
+        }
+        not_opened(&p, e);
+        a.ignore_trailer();
+        unlock(&mut a)?;
     }
     let keys = a.keys.clone().ok_or("Unlocking failed.")?;
     UNLOCKED.lock().unwrap().get_or_insert_with(HashMap::new).insert(archive_key(&p)?, keys);
@@ -1490,26 +1591,34 @@ pub fn archive_validate(path: String, level: String) -> Result<String, String> {
     };
     let mut a = open_archive(&p, chunks)?;
     spawn("validate", format!("Check {}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), move || {
-        if a.completeness != Completeness::Complete {
-            return Err(match a.completeness {
-                Completeness::MissingParts => format!("Parts are missing: {:?}. {}", a.missing_parts, a.problems.join(" ")),
-                _ => "The archive is incomplete: it has no valid trailer, so it is not a finished backup.".into(),
-            });
+        match a.completeness {
+            Completeness::MissingParts => return Err(format!("Parts are missing: {:?}. {}", a.missing_parts, a.problems.join(" "))),
+            Completeness::Incomplete if a.partial => return Err("The archive is incomplete: it has no valid trailer, so it is not a finished backup.".into()),
+            // A finished name without a readable trailer goes on to the check, which records it.
+            _ => {}
         }
         stage(if chunks { "Checking every chunk" } else { "Checking the structure" });
-        let r = a.structure(&mut |d, t| progress(d, t), &cancelled, chunks)?;
+        let check = if chunks { Check::Chunks } else { Check::Structure };
+        let r = verification::check(&mut a, check, &mut |d, t| progress(d, t), &cancelled)?;
+        let image = a.manifest_raw().ok().and_then(|r| serde_json::from_slice::<Manifest>(&r).ok()).is_some_and(|m| m.kind != "files");
+        let after = match verification::restorable(&mut a) {
+            _ if !image => String::new(),
+            Ok(()) => " It can be restored to a disk.".into(),
+            Err(why) => format!(" Restore to a disk: {why}"),
+        };
         Ok(json!({
             "level": level,
             "records": r.records,
             "chunks": r.chunks,
             "original": r.original,
             "authenticated": a.keys.is_some(),
+            "after": after,
             "summary": if chunks {
                 format!("Valid: {} records; all {} chunks authenticated, decompressed and matched their content hashes.", r.records, r.chunks)
             } else {
                 format!("Structure valid: {} records, every record checksum, the records' root hash and the trailer match{}.", r.records,
                     if a.keys.is_some() { "; header and trailer authenticated" } else if a.header.encrypted() { " (unlock to also authenticate the header and trailer)" } else { "" })
-            },
+            } + &after,
         }))
     })
 }
@@ -1545,6 +1654,24 @@ pub fn archive_extract(path: String, wanted: Vec<String>, dest: String, overwrit
         stage("Extracting");
         let r = files::extract(&mut a, &m.files, &idx, &wanted, Path::new(&dest), overwrite, &CANCEL, &mut |d, t| progress(d, t))?;
         Ok(serde_json::to_value(r).map_err(|e| e.to_string())?)
+    })
+}
+
+/// Writes what can still be read from an archive into a new folder: never to a disk.
+#[tauri::command]
+pub fn archive_salvage(path: String, dest: String) -> Result<String, String> {
+    let mut a = open_archive(Path::new(&path), true)?;
+    spawn("salvage", format!("Salvage into {dest}"), move || {
+        stage("Salvaging what can still be read");
+        let r = salvage::salvage(&mut a, Path::new(&dest), &CANCEL, &mut |d, t| progress(d, t))?;
+        let mut v = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+        v["summary"] = json!(format!(
+            "Salvaged {} chunk(s) into {}. This data is unverified.{}",
+            r.chunks,
+            r.folder.display(),
+            r.missing.map_or(" How much is missing cannot be told.".to_string(), |n| format!(" {n} chunk(s) are missing."))
+        ));
+        Ok(v)
     })
 }
 
@@ -1885,16 +2012,17 @@ fn digest(plan: &RestorePlan) -> String {
     h.finalize().to_hex().to_string()
 }
 
-fn load_for_restore(req: &RestoreRequest) -> Result<(Archive, Manifest, Vec<IndexEntry>), String> {
-    let mut a = open_archive(Path::new(&req.archive), true)?;
-    if a.completeness != Completeness::Complete {
-        return Err("Only a complete archive can be restored.".into());
-    }
-    let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| format!("The manifest cannot be read: {e}"))?;
+/// The only way an archive reaches a restore to a disk: planning, starting and continuing
+/// one all come through here, from the app, `dsb` and the recovery environment alike.
+pub(super) fn load_for_restore(req: &RestoreRequest) -> Result<(Archive, Manifest, Vec<IndexEntry>), String> {
+    let path = Path::new(&req.archive);
+    let mut a = open_archive(path, true)?;
+    verification::restorable(&mut a)?;
+    let m: Manifest = a.manifest_raw().and_then(|r| serde_json::from_slice(&r).map_err(|e| format!("The manifest cannot be read: {e}"))).map_err(|e| not_opened(path, e))?;
     if m.kind == "files" {
         return Err("This archive holds files: extract them from the Archives screen.".into());
     }
-    let idx = a.index()?;
+    let idx = a.index().map_err(|e| not_opened(path, e))?;
     Ok((a, m, idx))
 }
 
@@ -1954,9 +2082,14 @@ pub(crate) fn resumable_destination(original: &str, current: &str, written: &[&s
         || written.iter().any(|w| !w.is_empty() && t1.eq_ignore_ascii_case(w))
 }
 
-fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
+pub(super) fn run_restore(id: &str, mut req: RestoreRequest, resume: Option<RestoreJournal>) -> Result<Value, String> {
     stage("Checking the archive and the destination");
     let (mut a, m, idx) = load_for_restore(&req)?;
+    // Before the destination is looked at, let alone written: the archive is read through
+    // once, so one that changed since it was checked is not half restored.
+    stage("Checking the whole archive before writing");
+    verification::before_writing(&mut a, &mut |d, t| progress(d, t), &cancelled)?;
+    stage("Checking the destination");
     if let Some(j) = &resume {
         // The interrupted restore has already changed the destination's partition table,
         // so its id differs from the one chosen; accept only the changes it can have made.
@@ -2301,11 +2434,36 @@ fn volume_online(volume: &str) {
 /// Restores the archive into a disposable virtual disk in `folder`, verifies it, and
 /// deletes the virtual disk. A real disk is never written.
 pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String> {
+    let mut started = None;
+    let r = restore_test_into(a, folder, &mut started);
+    // Only a test that got as far as restoring says anything about the archive: not one
+    // that found no room, or could not make its virtual disk. A cancelled one stays
+    // recorded as unfinished.
+    if let Some(started) = started {
+        match &r {
+            Ok(_) => {
+                if let Err(why) = started.record(a, Ok(())) {
+                    note(why);
+                }
+            }
+            // Where this cannot be saved the record goes on saying the test was started.
+            Err(e) if !cancelled() => {
+                let _ = started.record(a, Err(e));
+            }
+            Err(_) => {}
+        }
+    }
+    r
+}
+
+/// The restore test itself. `started` is set once the archive's data is being restored.
+fn restore_test_into(a: &mut Archive, folder: &Path, started: &mut Option<verification::Started>) -> Result<Value, String> {
     let m: Manifest = serde_json::from_slice(&a.manifest_raw()?).map_err(|e| e.to_string())?;
     let idx = a.index()?;
     if m.kind == "files" {
         stage("Restore test: extracting every file to a temporary folder");
         let dir = folder.join(format!("dewako-restore-test-{}", vhd::hex(&crypto::random::<6>())));
+        *started = Some(verification::begin(a, Check::RestoreTest)?);
         let r = files::extract(a, &m.files, &idx, &[], &dir, false, &CANCEL, &mut |d, t| progress(d, t));
         let _ = std::fs::remove_dir_all(&dir);
         let r = r?;
@@ -2341,6 +2499,7 @@ pub fn restore_test_run(a: &mut Archive, folder: &Path) -> Result<Value, String>
     crate::disks::authorize(&dev.file, own)?;
     let plan = restore::plan(&m, &idx, &scope, dev.len(), dev.sector())?;
     stage("Restore test: restoring into the virtual disk");
+    *started = Some(verification::begin(a, Check::RestoreTest)?);
     let t = Instant::now();
     let done = restore::execute(a, &plan, &dev, 0, plan.new_identity.then(crate::clone::random_guid), &mut |b, t| progress(b, t), &mut |_| {}, &CANCEL)?;
     let restore_ms = t.elapsed().as_millis() as u64;
@@ -2670,86 +2829,140 @@ mod tests {
         let total = pieces.iter().map(|p| p.length).sum();
         // With a stretch stored as zeros: two matched the source, one was compared with zeros.
         let rb = read_back(&index, &pieces, &open, &[], &[], total).unwrap();
-        assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.overlap_pieces), (3, 2, 1, 0, 0));
+        assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces, rb.partial_pieces, rb.listed_bytes), (3, 2, 1, 0, 0));
         assert_eq!((rb.bytes, rb.matched_bytes, rb.zeroed_bytes), (3 * P, 2 * P, P));
         assert!(rb.complete());
         let t = rb.text();
         assert!(t.starts_with("every chunk's content matched the source") && t.contains("except the listed exclusions") && t.contains("compared with zeros, not with the source"), "{t}");
-        assert!(!t.contains("NOT every chunk"), "{t}");
+        assert!(!t.contains("NOT every byte"), "{t}");
         // Without one: every chunk matched, and nothing is excepted.
         let (data_pieces, data_index): (Vec<_>, Vec<_>) = pieces.iter().zip(index.iter()).enumerate().filter(|(i, _)| *i != 1).map(|(_, (p, e))| (*p, *e)).unzip();
         let rb = read_back(&data_index, &data_pieces, &open, &[], &[], 2 * P).unwrap();
         assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces), (2, 2, 0));
         let t = rb.text();
-        assert!(t.starts_with("every chunk's content matched the source") && !t.contains("except") && !t.contains("NOT every chunk"), "{t}");
+        assert!(t.starts_with("every chunk's content matched the source") && !t.contains("except") && !t.contains("NOT every byte"), "{t}");
         // The numbers go to the result as they are.
         let j = json!(rb);
-        assert_eq!((j["pieces"].as_u64(), j["matched_pieces"].as_u64(), j["unreadable_pieces"].as_u64(), j["overlap_pieces"].as_u64()), (Some(2), Some(2), Some(0), Some(0)));
+        assert_eq!((j["pieces"].as_u64(), j["matched_pieces"].as_u64(), j["partial_pieces"].as_u64(), j["listed_bytes"].as_u64()), (Some(2), Some(2), Some(0), Some(0)));
     }
 
-    /// A piece that cannot be read again is not compared. That is still not a failure (read-back
-    /// behaves as it always did), but it is counted, split into the pieces that overlap a range
-    /// listed as unreadable when backing up and those that do not, and never called a match.
+    /// What the capture records for piece `i` when the stretches `ranges` of it (place in the
+    /// piece, length) could not be read: zeros there.
+    fn stored_with_zeros(source: &Memory, index: &mut [IndexEntry], i: usize, ranges: &[(usize, usize)]) {
+        const P: usize = 64 * 1024;
+        let mut data = source.snapshot()[i * P..(i + 1) * P].to_vec();
+        for &(at, length) in ranges {
+            data[at..at + length].fill(0);
+        }
+        index[i].prelude.hash = *blake3::hash(&data).as_bytes();
+    }
+
+    /// The backup read it, the read-back cannot: nothing was compared there, so it is a failure.
     #[test]
-    fn a_chunk_that_cannot_be_read_again_is_counted_and_the_result_does_not_claim_it_matched() {
+    fn read_back_fails_when_what_the_backup_read_cannot_be_read_again() {
         const P: u64 = 64 * 1024;
-        let (source, pieces, index) = readback_fixture();
+        let (source, pieces, mut index) = readback_fixture();
         let total = pieces.iter().map(|p| p.length).sum();
         let open = readback_opener_failing(&source, (2 * P + 10, 20));
-        // Not in the list of unreadable ranges: the backup could read it, the read-back could not.
-        let rb = read_back(&index, &pieces, &open, &[], &[], total).unwrap();
-        assert_eq!((rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.overlap_pieces), (1, 1, 1, 1, 0));
-        assert_eq!((rb.unreadable_bytes, rb.unreadable_unlisted_bytes), (P, P));
-        assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces, rb.pieces);
-        assert!(!rb.complete());
-        let t = rb.text();
-        assert!(t.starts_with("NOT every chunk was compared") && t.contains("1 chunk(s)") && t.contains("could not be read again") && t.contains("not in the list of unreadable ranges"), "{t}");
-        assert!(!t.contains("every chunk's content matched"), "{t}");
-        // Listed as unreadable when backing up: the same count, but not "unlisted".
-        let rb = read_back(&index, &pieces, &open, &[(2 * P + 10, 20)], &[], total).unwrap();
-        assert_eq!((rb.unreadable_pieces, rb.unreadable_unlisted_pieces, rb.unreadable_unlisted_bytes), (1, 0, 0));
-        let t = rb.text();
-        assert!(t.starts_with("NOT every chunk was compared") && t.contains("all overlap ranges listed as unreadable") && !t.contains("not in the list"), "{t}");
-        assert_eq!(json!(rb)["unreadable_pieces"].as_u64(), Some(1));
+        let e = read_back(&index, &pieces, &open, &[], &[], total).unwrap_err();
+        assert!(e.contains("could not read byte 131072 ") && e.contains("not verified"), "{e}");
+        // A listed range in the same piece excuses its own bytes only, not the sector that fails.
+        stored_with_zeros(&source, &mut index, 2, &[(4096, 512)]);
+        let e = read_back(&index, &pieces, &open, &[(2 * P + 4096, 512)], &[], total).unwrap_err();
+        assert!(e.contains("could not read byte 131072 "), "{e}");
     }
 
-    /// A piece that differs but overlaps a range listed as unreadable is not failed, as before; it
-    /// is counted apart from the unreadable ones, and the result does not claim a match. A piece
-    /// that differs anywhere else still fails.
+    /// The listed ranges are neither read nor compared; every other byte of their pieces is.
     #[test]
-    fn a_chunk_that_differs_over_a_listed_unreadable_range_is_counted_and_not_called_a_match() {
+    fn read_back_compares_everything_outside_the_listed_ranges_and_never_calls_that_complete() {
         const P: u64 = 64 * 1024;
-        let (source, pieces, index) = readback_fixture();
+        let (source, pieces, mut index) = readback_fixture();
         let open = readback_opener(&source);
         let total = pieces.iter().map(|p| p.length).sum();
-        source.data.lock().unwrap()[1000] ^= 0x40; // inside piece 0
-        // Unlisted: still an error, as before.
-        assert!(read_back(&index, &pieces, &open, &[], &[], total).unwrap_err().contains("byte 0 "));
-        // Listed (the range lies elsewhere in the same piece): not an error, and counted.
-        let rb = read_back(&index, &pieces, &open, &[(30_000, 100)], &[], total).unwrap();
-        assert_eq!((rb.matched_pieces, rb.zeroed_pieces, rb.unreadable_pieces, rb.overlap_pieces, rb.overlap_bytes), (1, 1, 0, 1, P));
-        assert_eq!(rb.matched_pieces + rb.zeroed_pieces + rb.unreadable_pieces + rb.overlap_pieces, rb.pieces);
+        // Two ranges in piece 0, listed out of order.
+        stored_with_zeros(&source, &mut index, 0, &[(29_696, 512), (40_960, 512)]);
+        let listed = [(40_960, 512), (29_696, 512)];
+        let rb = read_back(&index, &pieces, &open, &listed, &[], total).unwrap();
+        assert_eq!((rb.pieces, rb.matched_pieces, rb.zeroed_pieces, rb.partial_pieces), (3, 1, 1, 1), "{rb:?}");
+        assert_eq!((rb.partial_bytes, rb.listed_bytes), (P, 1024));
         assert!(!rb.complete());
         let t = rb.text();
-        assert!(t.starts_with("NOT every chunk was compared") && t.contains("differed from the source but overlap a range listed as unreadable"), "{t}");
-        assert!(!t.contains("every chunk's content matched") && !t.contains("could not be read again"), "{t}");
-        assert_eq!(json!(rb)["overlap_pieces"].as_u64(), Some(1));
+        assert!(t.starts_with("NOT every byte was compared") && t.contains("1024 byte(s)") && t.contains("not compared"), "{t}");
+        assert!(!t.contains("every chunk's content matched"), "{t}");
+        assert_eq!(json!(rb)["listed_bytes"].as_u64(), Some(1024));
+        // Still unreadable there, or different there: the same result, as it is not looked at.
+        let still_bad = readback_opener_failing(&source, (29_696, 512));
+        assert_eq!(read_back(&index, &pieces, &still_bad, &listed, &[], total).unwrap(), rb);
+        source.data.lock().unwrap()[29_700] ^= 0x40;
+        assert_eq!(read_back(&index, &pieces, &open, &listed, &[], total).unwrap(), rb);
+        // Any byte outside them that differs fails, right up to their edges.
+        for position in [1000, 29_695, 30_208, 40_959, 41_472, 65_535] {
+            source.data.lock().unwrap()[position] ^= 0x40;
+            let e = read_back(&index, &pieces, &open, &listed, &[], total).unwrap_err();
+            assert!(e.contains("difference at byte 0 "), "{position}: {e}");
+            source.data.lock().unwrap()[position] ^= 0x40;
+        }
+    }
+
+    /// A range that runs from one piece into the next is taken out of both.
+    #[test]
+    fn a_listed_range_across_two_pieces_counts_in_both() {
+        const P: u64 = 64 * 1024;
+        let (source, pieces, mut index) = readback_fixture();
+        let open = readback_opener(&source);
+        let total = pieces.iter().map(|p| p.length).sum();
+        stored_with_zeros(&source, &mut index, 2, &[(0, 512)]);
+        let rb = read_back(&index, &pieces, &open, &[(2 * P - 512, 1024)], &[], total).unwrap();
+        assert_eq!((rb.matched_pieces, rb.zeroed_pieces, rb.partial_pieces, rb.listed_bytes), (1, 0, 2, 1024), "{rb:?}");
+    }
+
+    /// The capture splits a failed read down to sectors; so does the read-back, so a drive that
+    /// answers only small requests does not fail it.
+    #[test]
+    fn read_back_splits_a_failed_read_as_the_capture_does() {
+        struct SmallOnly(Arc<Memory>);
+        impl Device for SmallOnly {
+            fn read_at(&self, o: u64, b: &mut [u8]) -> std::io::Result<()> {
+                if b.len() > 4096 {
+                    return Err(std::io::Error::other("too long"));
+                }
+                self.0.read_at(o, b)
+            }
+            fn write_at(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::Error::other("read only"))
+            }
+            fn flush(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn len(&self) -> u64 {
+                self.0.len()
+            }
+            fn sector(&self) -> u64 {
+                512
+            }
+        }
+        let (source, pieces, index) = readback_fixture();
+        let total = pieces.iter().map(|p| p.length).sum();
+        let shared = source.clone();
+        let open: Opener = Arc::new(move |_| Ok(Box::new(SmallOnly(shared.clone())) as Box<dyn Device>));
+        // Without the zeroed piece, which has no drive behind it.
+        let (data_pieces, data_index): (Vec<_>, Vec<_>) = pieces.iter().zip(index.iter()).enumerate().filter(|(i, _)| *i != 1).map(|(_, (p, e))| (*p, *e)).unzip();
+        let rb = read_back(&data_index, &data_pieces, &open, &[], &[], total).unwrap();
+        assert_eq!((rb.matched_pieces, rb.partial_pieces), (2, 0));
+        assert!(rb.complete());
     }
 
     /// The level in the result is the one reached, not the one asked for.
     #[test]
     fn the_verification_level_is_the_one_reached() {
         let full = ReadBack { pieces: 1, matched_pieces: 1, ..Default::default() };
-        let partial = ReadBack { pieces: 1, unreadable_pieces: 1, ..Default::default() };
-        let overlap = ReadBack { pieces: 1, overlap_pieces: 1, ..Default::default() };
+        let partial = ReadBack { pieces: 1, partial_pieces: 1, ..Default::default() };
         assert_eq!(achieved_level("none", false, None), "none");
         assert_eq!(achieved_level("structure", false, None), "structure");
         assert_eq!(achieved_level("chunks", true, None), "chunks");
         assert_eq!(achieved_level("chunks", false, None), "structure");
         assert_eq!(achieved_level("readback", true, Some(&full)), "readback");
-        for r in [partial, overlap] {
-            assert_eq!(achieved_level("readback", true, Some(&r)), "chunks (read-back incomplete)", "{r:?}");
-        }
+        assert_eq!(achieved_level("readback", true, Some(&partial)), "chunks (read-back incomplete)");
     }
 
     #[test]

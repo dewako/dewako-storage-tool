@@ -1,4 +1,4 @@
-# The ignored tests (39, then 41, now 42) and the timing-test failure
+# The ignored tests (39, then 41, 42, now 43) and the timing-test failure
 
 Counted with `--list --ignored` at the head that carries this file. An ignored test does not
 run in CI or in a plain `cargo test`; it needs `--ignored`, usually elevated, and many need a
@@ -84,6 +84,20 @@ resize tests, `real_plan_engine` (in a clean VM only), `real_crash_during_move` 
 `real_fast_clone`, the clone tests, the backup tests, `real_refs_extend`, `real_shrink_volume`,
 `real_extend_over_recovery`, `real_offline_copy`, `real_windows_disk_path`, the benchmarks.
 The final validation plan (`PHASE_1_ACCEPTANCE.md`) runs them.
+
+## Round 12: all ignored tests at `19bdf00` (2026-12-31 to 2027-01-02)
+
+43 counted with `--list --ignored`; `usbdb::real_usb_database` (read only) was missing from the
+lists above. **41 ran and passed; 2 did not.** Everything that writes ran on virtual disks in a VM.
+
+| Where | Tests | Result |
+|---|---|---|
+| Full VM matrix | `real_vss_exclusion_covers_everything_that_changes`, `real_vss_backup_restore_validation`, `real_backup_and_restore` (10 runs), `real_4kn_partitions_and_resume`, `real_benchmark` | Passed (5) |
+| VM, one at a time | `real_partition_changes`, `real_native_changes`, `real_own_formats`, `real_resize`, `real_exfat_resize`, `real_windows_disk_path`, `real_fast_clone`, `real_disk_clone`, `real_partition_clone`, `real_plan_engine`, `real_crash_during_move`, `real_move_child` (helper, nothing to do alone), `real_extend_over_recovery`, `real_exfat_rollback` (after a real interrupted resize), `real_shrink_volume` (prints its result: `Ok(())`), `real_clone_bench`, `real_disk_attributes`, `real_protect_disk` | Passed (18) |
+| VM, read only | `real_disk_plan`, `real_check`, `overlapped::real_read_only`, `real_disk_read_only`, `real_read_bench`, `real_details`, `real_smart_all` (smartmontools not installed, so SMART output was not exercised), `print_layout`, `probe_disk`, `time_disk_lists`, `print_disposable`, `every_listed_disk_carries_its_windows_model`, `analyze_all_disks`, `dump_ui_fixture`, `real_undelete_volume` (4 of 4 files byte-exact) | Passed (15) |
+| Development PC, read only | `real_usb_database` | Passed (1) |
+| VM booted from the ISO | `gatecheck::step` (every gate scenario), `real_offline_copy` | Passed (2) |
+| Not passed | `real_refs_extend`: **blocked**, Windows did not make a ReFS volume of a size the guard allows. `hidden_photorec_recovers_from_an_image`: **not run**, PhotoRec 7.2 was not present | 2 |
 
 ## The timing-test failure
 

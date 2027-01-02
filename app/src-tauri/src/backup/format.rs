@@ -498,8 +498,8 @@ impl PartHeader {
 }
 
 /// File name of part `number` (1-based) for an archive named `base` ("X.dsb"): the first
-/// part is X.dsb itself, the next X.dsb.002, X.dsb.003, … While the archive is being
-/// written each name ends in ".partial".
+/// part is X.dsb itself, the next X.dsb.002, X.dsb.003, … `partial` asks for the ending
+/// older versions gave a part being written.
 pub fn part_name(base: &str, number: u32, partial: bool) -> String {
     let name = if number <= 1 { base.to_string() } else { format!("{base}.{number:03}") };
     if partial { format!("{name}.partial") } else { name }

@@ -120,6 +120,17 @@ pub fn formatter_offered(winpe: bool) -> Result<(), &'static str> {
     }
 }
 
+/// Whether chkdsk may repair a volume. It opens the volume by its letter and writes to it
+/// on its own, so it cannot be tied to the disk that was allowed. Not in the recovery
+/// environment; the read-only check is offered everywhere.
+pub fn repair_offered(winpe: bool) -> Result<(), &'static str> {
+    if winpe {
+        Err("Repairing a file system with chkdsk is not done in the recovery environment: it cannot be tied to the disk you allowed. Copy off anything important first, then repair the volume in an installed Windows.")
+    } else {
+        Ok(())
+    }
+}
+
 /// Test only: forgets every allowance, as a replaced disk looks to the check.
 #[cfg(test)]
 pub fn revoke_all() {
@@ -600,6 +611,9 @@ mod tests {
     fn windows_formatter_is_not_used_in_the_recovery_environment() {
         assert!(formatter_offered(false).is_ok());
         assert!(formatter_offered(true).is_err());
+        // chkdsk's repair is opened by letter too.
+        assert!(repair_offered(false).is_ok());
+        assert!(repair_offered(true).unwrap_err().contains("not done in the recovery environment"));
     }
 
     #[test]

@@ -159,6 +159,7 @@ mod ui {
     const ID_R_LETTERS: i32 = 310;
     const ID_R_PLAN: i32 = 311;
     const ID_R_CHECK: i32 = 312;
+    const ID_R_SALVAGE: i32 = 314;
     const ID_R_PLANTEXT: i32 = 313;
     const ID_R_START: i32 = 316;
 
@@ -199,7 +200,7 @@ mod ui {
     const ID_J_TEXT: i32 = 604;
     const ID_J_CLOSE: i32 = 605;
 
-    const ACTIONS: [(&str, &str); 12] = [
+    const ACTIONS: [(&str, &str); 11] = [
         ("initialize", "Initialize a blank disk (GPT or MBR)"),
         ("create", "Create a partition in the selected unallocated space"),
         ("format", "Format the selected partition"),
@@ -210,8 +211,8 @@ mod ui {
         ("resize", "Resize the selected partition (NTFS, exFAT)"),
         ("split", "Split a new partition off the selected one (NTFS, exFAT)"),
         ("online", "Bring the disk online (an offline copy gets a disk ID of its own)"),
+        // No repair: chkdsk writes by drive letter, which cannot be tied to the allowed disk.
         ("check", "Check the file system (read-only)"),
-        ("repair", "Check the file system and repair it"),
     ];
 
     #[derive(Clone, Copy, PartialEq)]
@@ -988,8 +989,10 @@ mod ui {
         if path.is_empty() {
             return error("Choose an archive first (Browse...).");
         }
+        let mut blocked = String::new();
         match engine::archive_open(path.clone()) {
             Ok(i) => {
+                blocked = i.restore_blocked.clone().unwrap_or_default();
                 let mut t = format!("DSB {}  {:?}  {} in {} file(s)", i.version, i.completeness, gb(i.size), i.parts.len());
                 if let Some(m) = &i.manifest {
                     t += &format!("\r\n{}: {} {} ({}-byte sectors, {}), {} partition(s)", m.kind, m.source.model.trim(), gb(m.source.size), m.source.logical_sector, m.source.style, m.partitions.len());
@@ -1011,7 +1014,7 @@ mod ui {
                 error(&e);
             }
         }
-        set_text(ID_R_PLANTEXT, "");
+        set_text(ID_R_PLANTEXT, &blocked);
     }
 
     fn opened_archive() -> Option<String> {
@@ -1105,6 +1108,25 @@ mod ui {
         }
     }
 
+    /// Writes what can still be read from a damaged or unfinished archive into a folder,
+    /// as files. Never to a disk.
+    fn restore_salvage() {
+        if busy() {
+            return;
+        }
+        let Some(path) = opened_archive() else { return };
+        // The file dialog is what WinPE has: the folder of the name typed is used.
+        let Some(name) = file_dialog(true, "All files\0*.*\0\0", "Salvage into which folder? Go there and type any name", "salvage") else { return };
+        let Some(folder) = std::path::Path::new(&name).parent().map(|p| p.display().to_string()) else { return };
+        if !ask(&format!("Salvage from this archive into {folder}?\n\nA new folder named SALVAGED-UNVERIFIED is made there. What is in it has not been verified. No disk is restored.")) {
+            return;
+        }
+        begin(Active::Job, "Salvage");
+        if let Err(e) = engine::archive_salvage(path, folder) {
+            end(&format!("The salvage did not start: {e}"), true);
+        }
+    }
+
     /// Whether a disk holds the folder for logs and journals, which must outlive whatever
     /// is done to the disk. Says so when it does.
     fn holds_logs(d: &Value) -> bool {
@@ -1184,8 +1206,8 @@ mod ui {
                 None => return error("Select a partition in the list first."),
             }
         };
-        if matches!(action, "check" | "repair") {
-            return check_start(part.as_ref(), action == "repair");
+        if action == "check" {
+            return check_start(part.as_ref());
         }
         let Ok(size_mb) = megabytes(ID_P_SIZE) else { return };
         let fs = ["NTFS", "exFAT", "FAT32"][combo_sel(ID_P_FS).unwrap_or(0).min(2)];
@@ -1238,22 +1260,14 @@ mod ui {
         });
     }
 
-    fn check_start(part: Option<&Value>, repair: bool) {
+    fn check_start(part: Option<&Value>) {
         let Some(letter) = part.and_then(|p| p["letter"].as_str()).filter(|l| !l.is_empty()).map(String::from) else {
             return error("This partition has no drive letter. Assign one first, then check it.");
         };
-        if repair {
-            if letter.chars().next().and_then(disk_of_letter).is_some_and(|d| is_protected(&d)) {
-                return;
-            }
-            if !ask(&format!("Check {letter}: and repair what is wrong?\n\nIf the drive itself is failing, back it up or clone it first: a repair writes to it, and files damaged beyond repair can be lost.")) {
-                return;
-            }
-        }
-        begin(Active::Partition, &format!("{} {letter}: with chkdsk", if repair { "Repairing" } else { "Checking" }));
+        begin(Active::Partition, &format!("Checking {letter}: with chkdsk"));
         *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = None;
         std::thread::spawn(move || {
-            let r = ops::check_volume(&letter, repair);
+            let r = ops::check_volume(&letter, false);
             *PART_RESULT.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
         });
     }
@@ -1594,6 +1608,7 @@ mod ui {
         b.check("Give the restored volumes drive letters", F, 310, 630, ID_R_LETTERS);
         b.button("Check plan", F, 342, 150, 32, ID_R_PLAN);
         b.button("Verify archive", F + 160, 342, 150, 32, ID_R_CHECK);
+        b.button("Salvage...", F + 320, 342, 150, 32, ID_R_SALVAGE);
         b.note(ID_R_PLANTEXT, "", F, 380, 630, 74);
         b.main_button("Start restore", F + 410, 452, 220, ID_R_START);
 
@@ -1717,6 +1732,7 @@ mod ui {
                         }
                     }
                     ID_R_CHECK => restore_check_archive(),
+                    ID_R_SALVAGE => restore_salvage(),
                     ID_R_START => restore_start(),
                     ID_C_START => clone_start(),
                     ID_P_DISK if code == 1 => fill_partitions(), // CBN_SELCHANGE

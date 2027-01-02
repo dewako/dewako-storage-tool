@@ -24,9 +24,10 @@ fn usage() -> ! {
          dsb disks\n\
          dsb allow-writing N     (recovery environment: disks start write-protected)\n\
          dsb info    <archive>\n\
-         dsb verify  <archive> [--chunks]\n\
+         dsb verify  <archive> [--chunks]      (a restore needs a passed --chunks check)\n\
          dsb restore <archive> --disk N [--keep-id] [--no-verify] [--letters]\n\
          dsb test    <archive> --folder <folder>\n\
+         dsb salvage <archive> --to <folder>   (unverified data, written as files; never to a disk)\n\
          dsb backup  --disk N --to <file.dsb> [--parts OFFSET,...] [--every-sector]\n\
          \x20           [--encrypt] [--split MB] [--zstd LEVEL | --lz4 | --store] [--force-dismount]\n\
          dsb resume  [ID]\n"
@@ -192,6 +193,12 @@ fn info(path: &str) {
     for n in i.notes.iter().chain(i.problems.iter()) {
         println!("Note      {n}");
     }
+    if i.manifest.as_ref().is_none_or(|m| m.kind != "files") {
+        match &i.restore_blocked {
+            Some(why) => println!("Restore   refused: {why}"),
+            None => println!("Restore   allowed: every chunk was checked"),
+        }
+    }
 }
 
 fn main() {
@@ -237,6 +244,14 @@ fn main() {
             engine::restore_test(path, folder).unwrap_or_else(|e| fail(e));
             let r = wait();
             println!("{}", r["level"].as_str().unwrap_or(""));
+        }
+        "salvage" => {
+            let path = args.get(1).unwrap_or_else(|| usage()).clone();
+            let folder = value(&args, "--to").unwrap_or_else(|| usage());
+            unlock(&path);
+            engine::archive_salvage(path, folder).unwrap_or_else(|e| fail(e));
+            let r = wait();
+            println!("{}", r["summary"].as_str().unwrap_or(""));
         }
         "restore" => {
             let path = args.get(1).unwrap_or_else(|| usage()).clone();
