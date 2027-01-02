@@ -11,22 +11,22 @@ final commit), **Owner** (needs the owner's hardware or decision).
 
 ## Criteria
 
-| # | Criterion | Status at `19bdf00` |
+| # | Criterion | Status at `a780e55` |
 |---|---|---|
-| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | **Met** for the ISO built from `19bdf00` (SHA-256 `9eb8623bfbf2b29cb1adde1b9c1934a8a3779c0f0b91dd6de90d2361b1d0daee`): 18 runs (3 file systems, UEFI with Secure Boot and BIOS, boot, open and recover) all identical; parent disks unchanged; 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries. Virtual disks only |
-| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | **Met** in a VM booted from that ISO, with a test build of the same commit (see "Final validation at `19bdf00`"). Byte-identical means no write by this program: Windows itself writes to a mounted NTFS volume on a disk that is allowed to be written |
+| A1 | Booting the recovery image, opening the app and recovering files leave NTFS, FAT32 and exFAT source disks byte-identical, with Secure Boot, in UEFI and in BIOS mode | **Met** for the ISO built from `a780e55` (SHA-256 `bd2f3dc4b5d5a5ed2361cbc6ea8b9cef2354e275b19f446e09e70090226bef04`): 18 runs (3 file systems, UEFI with Secure Boot and BIOS, boot, open and recover) all identical; parent disks unchanged; 4 of 4 deleted files recovered byte-exact in each of the 6 recoveries. Virtual disks only |
+| A2 | Every raw or table write needs an allowance for that exact device and medium; a refused attempt leaves the disk byte-identical; a replacement disk does not inherit the allowance | **Met for `19bdf00`** in a VM booted from its ISO, with a test build of the same commit (see "Final validation at `19bdf00`"). Not repeated for `a780e55`, whose only code change is in salvage, which writes files and never a disk. Byte-identical means no write by this program: Windows itself writes to a mounted NTFS volume on a disk that is allowed to be written |
 | A3 | A medium changed in the same reader stops writes | Simulated only. **Owner** (real reader) |
 | A4 | Every remaining write path is listed and classified (`WRITE_PATH_RISKS.md`), and nothing is described as covered that is not | Met by that file (corrected after the review of `2b82050`); its review by someone else is **Owner**, including rows 17 and 18 |
 | B1 | Deleted files are recovered byte-exact, and writing the destination asks first | **Met**: all 6 recoveries from the ISO, each asking before it wrote the destination |
 | C1 | Destructive tests cannot be pointed at a physical, large or system disk | Rule unit-tested (it reads the model Windows reported, never the name a screen shows; a unit test covers a nickname). **Partly**: of the 22 destructive tests, 21 passed through it at `19bdf00`; `real_refs_extend` is blocked (`IGNORED_TESTS.md`, round 12) |
-| D1 | All unit tests pass, CI passes, the integration scenarios pass | **Met for `19bdf00`**: 359 passed, 43 ignored, plus the timing test alone on the development PC; 360 passed in the VM; CI passed (run 52978567186); the integration scenarios below. For any later commit read CI from the pull request |
-| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `19bdf00`**: clean clone, no uncommitted changes, locked dependencies, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. Later commits change documents only |
+| D1 | All unit tests pass, CI passes, the integration scenarios pass | **Met for `a780e55`**: 361 passed, 43 ignored, plus the timing test alone on the development PC; 362 passed in the VM. The integration scenarios ran in full at `19bdf00`; at `a780e55` only those that salvage touches were repeated (below). Read CI from the pull request |
+| E1 | The ISO is built from a clean clone of the final commit with locked dependencies; its SHA-256 is recorded; test hooks are absent from the shipped programs | **Met for `a780e55`**: clean clone, no uncommitted changes, locked dependencies, SHA-256 above, no `GATE_` or `DEWAKO_TEST` strings in the three programs. Later commits change documents only |
 | F1 | A USB stick and a memory card in a real reader, disposable media only, boot and survive unchanged (`PHYSICAL_VALIDATION.md`) | **Owner** |
 | G1 | Someone other than the author reviews the final code | **Owner**. The acceptance review of pull request #4 was made by its author and does not count |
 | H1 | The documents and the pull request description match what was run | Met as of the commit that records this validation |
 | I1 | No destructive test ran on a physical disk or on existing user data | Observed throughout |
 
-**Current verdict: not complete, and not completable without the owner.** Met for `19bdf00`: A1, A2 (with the note in its row), A4 (as written), B1, D1, E1, H1, I1. Partly: C1 (one test blocked). Open for the owner: A3, F1 and G1. Blockers B-1 and U-1 below have a fix in pull request #4 that is not merged and not accepted.
+**Current verdict: not complete, and not completable without the owner.** Met: A1, A2 (for `19bdf00`, with the notes in its row), A4 (as written), B1, D1, E1, H1, I1. Partly: C1 (one test blocked). Open for the owner: A3, F1 and G1. Blockers B-1 and U-1 below have a fix in pull request #4 that is not merged and not accepted.
 
 ## Blockers
 
@@ -202,6 +202,35 @@ version recorded as failed.
 * Not exercised: SMART output (no smartmontools in the VM), PhotoRec, ReFS extend.
 
 **Not run:** physical disks and real card readers; a review by anyone else.
+
+### Found by the automated review of pull request #4 (2027-01-02), fixed in `a780e55`
+
+Both are in salvage, and each was shown by a test first.
+
+| Found | Fix |
+|---|---|
+| Where the destination has no sparse files (FAT32, exFAT), `disk.img` stayed shorter than the disk when no recovered piece reached the disk's end | It is extended to the disk's size; where it cannot be, the report says so |
+| A file was reported complete when the lengths of its recovered pieces added up to its size, which overlapping pieces can do across a gap. Ordinary backups do not write overlapping pieces | Whole only if the pieces follow one another from the first byte to the last |
+
+Its three other remarks changed nothing: the reason an archive cannot be restored is shown in the
+error dialog when Start restore is pressed, and `backup` and `resume` return a sealed archive on
+purpose, so that no caller gets the paths before the check has passed.
+
+**Validation after the fix** (virtual disks only):
+
+* Full local regression: passed. The recovery environment's tests did not compile on the first
+  attempt (Windows would not let the compiler remove its own temporary file) and passed on the
+  second.
+* Test VM, release builds: the whole library suite, backup and restore, damaged and cut-off
+  archives, and salvage onto FAT32 and exFAT. With an archive that had lost its end, `19bdf00`
+  left the image short on both; `a780e55` made it the size of the disk, or on a volume too small
+  said in the report that it is shorter. The first run of this new check failed because it used
+  a whole archive, whose last piece already reaches the end of the disk; the cut-off archive was
+  added and what is required of the new build stayed the same.
+* ISO rebuilt from a clean clone: 18 of 18 boot, open and recover runs, and `dsb salvage` inside
+  it onto an exFAT volume made the image the size of the disk.
+* **Not repeated** after this change: the full VM matrix, the gate scenarios and the ignored
+  tests. Their results are those of `19bdf00`.
 
 ## Final ISO validation plan (disposable virtual disks only)
 
